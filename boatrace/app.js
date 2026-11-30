@@ -1,0 +1,1180 @@
+/* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
+"use strict";
+
+const BRANCH_TO_JCDS = {
+  "群馬": ["01"], "埼玉": ["02"], "東京": ["03", "04", "05"], "静岡": ["06"],
+  "愛知": ["07", "08"], "三重": ["09"], "福井": ["10"], "滋賀": ["11"],
+  "大阪": ["12"], "兵庫": ["13"], "徳島": ["14"], "香川": ["15"],
+  "岡山": ["16"], "広島": ["17"], "山口": ["18", "19"], "福岡": ["20", "21", "22"],
+  "佐賀": ["23"], "長崎": ["24"],
+};
+
+const QUICK_RACER_IDS = [4320, 4238, 4418, 3941, 4502, 4571, 4926, 3415];
+const QUICK_STADIUM_JCDS = ["24", "19", "21", "02", "03", "04", "12", "16"];
+
+// Convert half-width katakana (from official fan-book) and hiragana to normalized hiragana for effortless search
+const HW_KATA_MAP = {
+  "ｱ":"ア","ｲ":"イ","ｳ":"ウ","ｴ":"エ","ｵ":"オ","ｶ":"カ","ｷ":"キ","ｸ":"ク","ｹ":"ケ","ｺ":"コ",
+  "ｻ":"サ","ｼ":"シ","ｽ":"ス","ｾ":"セ","ｿ":"ソ","ﾀ":"タ","ﾁ":"チ","ﾂ":"ツ","ﾃ":"テ","ﾄ":"ト",
+  "ﾅ":"ナ","ﾆ":"ニ","ﾇ":"ヌ","ﾈ":"ネ","ﾉ":"ノ","ﾊ":"ハ","ﾋ":"ヒ","ﾌ":"フ","ﾍ":"ヘ","ﾎ":"ホ",
+  "ﾏ":"マ","ﾐ":"ミ","ﾑ":"ム","ﾒ":"メ","ﾓ":"モ","ﾔ":"ヤ","ﾕ":"ユ","ﾖ":"ヨ",
+  "ﾗ":"ラ","ﾘ":"リ","ﾙ":"ル","ﾚ":"レ","ﾛ":"ロ","ﾜ":"ワ","ｦ":"ヲ","ﾝ":"ン",
+  "ｧ":"ァ","ｨ":"ィ","ｩ":"ゥ","ｪ":"ェ","ｫ":"ォ","ｯ":"ッ","ｬ":"ャ","ｭ":"ュ","ｮ":"ョ","ｰ":"ー",
+  "ｶﾞ":"ガ","ｷﾞ":"ギ","ｸﾞ":"グ","ｹﾞ":"ゲ","ｺﾞ":"ゴ","ｻﾞ":"ザ","ｼﾞ":"ジ","ｽﾞ":"ズ","ｾﾞ":"ゼ","ｿﾞ":"ゾ",
+  "ﾀﾞ":"ダ","ﾁﾞ":"ヂ","ﾂﾞ":"ヅ","ﾃﾞ":"デ","ﾄﾞ":"ド","ﾊﾞ":"バ","ﾋﾞ":"ビ","ﾌﾞ":"ブ","ﾍﾞ":"ベ","ﾎﾞ":"ボ",
+  "ﾊﾟ":"パ","ﾋﾟ":"ピ","ﾌﾟ":"プ","ﾍﾟ":"ペ","ﾎﾟ":"ポ","ｳﾞ":"ヴ"
+};
+
+function normSearch(str) {
+  if (!str) return "";
+  let s = String(str).replace(/[\s　]+/g, "");
+  // Half-width katakana with dakuten/handakuten
+  s = s.replace(/[ｦ-ﾟ][ﾞﾟ]?/g, ch => HW_KATA_MAP[ch] || HW_KATA_MAP[ch[0]] || ch);
+  // Katakana to Hiragana
+  s = s.replace(/[\u30a1-\u30f6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+  return s.toLowerCase();
+}
+
+const clip = (p, e = 1e-4) => Math.max(e, Math.min(1 - e, p));
+const logit = (p) => { const c = clip(p); return Math.log(c / (1 - c)); };
+const sigmoid = (x) => (x >= 0 ? 1 / (1 + Math.exp(-x)) : Math.exp(x) / (1 + Math.exp(x)));
+
+let DATA = null;
+let LOCAL = {}; // loaded asynchronously after initial render
+let racerById = new Map();
+let stadiumById = new Map();
+let searchIndex = [];
+
+const appState = {
+  view: "predict",
+  racerId: 4320,
+  jcd: "24",
+  course: 1,
+  term: "1y",
+  season: "",
+  wind: "",
+  exhRank: "",
+  motor2ren: null,
+  raceJcd: "24",
+  raceSeason: "",
+  raceWind: "",
+  trifectaHead: "all",
+  raceSlots: [
+    { reg: 4320, motor: null, exh: null },
+    { reg: 4238, motor: null, exh: null },
+    { reg: 4418, motor: null, exh: null },
+    { reg: 3941, motor: null, exh: null },
+    { reg: 4350, motor: null, exh: null },
+    { reg: 3897, motor: null, exh: null },
+  ],
+};
+
+function unpackRacer(arr) {
+  return {
+    reg: arr[0],
+    name: arr[1],
+    kana: arr[2],
+    branch: arr[3],
+    grade: arr[4],
+    gender: arr[5],
+    age: arr[6],
+    ability: arr[7],
+    wr1y: arr[8],
+    eff_wr: arr[9],
+    st1y: arr[10],
+    courses: arr[11], // [n_eff, kw, k2, k3, eff_st, r1_1y, n_1y, t2_1y, t3_1y, r1_6m, n_6m, r1_3y, n_3y]
+    adv: arr[12],     // [c1_nige, c1_sasare, c1_makurare, c2_nigashi, maezuke]
+  };
+}
+
+function predictOne(racer, jcd, course, opts = {}) {
+  const s = stadiumById.get(jcd);
+  const ci = course - 1;
+  const cs = String(course);
+  const P = DATA.params;
+  const isHome = (BRANCH_TO_JCDS[racer.branch] || []).includes(jcd) ? 1.0 : 0.0;
+  const locArr = LOCAL[String(racer.reg)]?.[jcd] || null; // [n, r1, t2, t3, avg_st, d_loc_w, d_loc_2, d_loc_3]
+
+  const season = opts.season || "";
+  const wind = opts.wind || "";
+  const exhRank = opts.exhRank || ""; // "best" | "close" | "slow" | ""
+  const motor2ren = opts.motor2ren;   // number | null
+
+  const probs = {};
+  let breakdown = null;
+
+  ["win", "top2", "top3"].forEach((tgt, ti) => {
+    const pNat = P.nat_baseline[cs][tgt];
+    const L0 = logit(pNat);
+
+    const anArr = ti === 0 ? s.an_w : (ti === 1 ? s.an_2 : s.an_3);
+    const r3Arr = ti === 0 ? s.r3_w : (ti === 1 ? s.r3_2 : s.r3_3);
+    let pVen = (0.7 * anArr[ci] + 0.3 * r3Arr[ci]) / 100;
+    if (ti === 0 && season && s.seas[season]) {
+      pVen = 0.55 * pVen + 0.45 * (s.seas[season][ci] / 100);
+    }
+    const dVen = logit(pVen) - L0;
+
+    // Optional wind shift
+    let dWind = 0;
+    if (wind && DATA.wind[wind]) {
+      const natW = DATA.nat[cs].win_pct / 100;
+      const windW = DATA.wind[wind][ci] / 100;
+      const scale = ti === 0 ? 0.7 : (ti === 1 ? 0.45 : 0.3);
+      dWind = scale * (logit(windW) - logit(natW));
+    }
+
+    // Optional exhibition time rank shift (empirical 28,233-race lift, conservatively scaled by 0.65)
+    let dExh = 0;
+    if (exhRank && DATA.exh[cs]) {
+      const keyMap = { best: "1位(一番時計)", close: "僅差(+0.01~0.03)", slow: "それ以外" };
+      const ek = keyMap[exhRank];
+      if (ek && DATA.exh[cs][ek]) {
+        const pKey = ti === 2 ? "top3_pct" : "win_pct";
+        const natRef = ti === 2 ? DATA.nat[cs].top3_pct : DATA.nat[cs].win_pct;
+        const empP = DATA.exh[cs][ek][pKey] / 100;
+        const scale = ti === 0 ? 0.65 : (ti === 1 ? 0.50 : 0.55);
+        dExh = scale * (logit(empP) - logit(natRef / 100));
+      }
+    }
+
+    // Optional motor 2-ren rate shift (centered at 35.0%, conservative empirical slope 0.018/pt)
+    let dMotor = 0;
+    if (typeof motor2ren === "number" && !Number.isNaN(motor2ren)) {
+      const clamped = Math.max(0, Math.min(80, motor2ren));
+      const slopeM = ti === 0 ? 0.018 : (ti === 1 ? 0.016 : 0.014);
+      dMotor = slopeM * (clamped - 35.0);
+    }
+
+    const cData = racer.courses[ci];
+    const nEff = cData[0];
+    const kEff = ti === 0 ? cData[1] : (ti === 1 ? cData[2] : cData[3]);
+    const effSt = cData[4];
+    const effWr = racer.eff_wr;
+
+    const slope = P.prior_wr_slope[tgt][cs];
+    const pPrior = sigmoid(L0 + slope * (effWr - 5.45));
+    const tau = P.tau_by_course[cs];
+    const pEb = (kEff + tau * pPrior) / (nEff + tau);
+    const dRacer = logit(pEb) - L0;
+    const dWr = effWr - 5.45;
+    const dAb = racer.ability > 0 ? (racer.ability - 55.0) / 10.0 : 0.0;
+    const dSt = (P.course_avg_st[cs] - effSt) * 10.0;
+    const dLocal = locArr ? locArr[5 + ti] : 0.0;
+
+    const w = P.weights[tgt][cs];
+    const cRacer = w.w_racer_eb * dRacer + w.w_wr * dWr + w.w_ability * dAb;
+    const cVenue = w.w_venue * dVen;
+    const cSt = w.w_st * dSt;
+    const cLocal = w.w_local * dLocal;
+    const cHome = w.w_home * isHome;
+
+    const z = L0 + w.intercept_adj + cRacer + cVenue + cSt + cLocal + cHome + dWind + dExh + dMotor;
+    probs[tgt] = sigmoid(z) * 100;
+
+    if (tgt === "win") {
+      const se = Math.sqrt(1.0 / Math.max(10.0, nEff + tau) + 0.025);
+      breakdown = {
+        pNat: pNat * 100,
+        pVen: pVen * 100,
+        pEb: pEb * 100,
+        nEff,
+        effSt,
+        isHome: Boolean(isHome),
+        locArr,
+        ciLo: sigmoid(z - 1.28 * se) * 100,
+        ciHi: sigmoid(z + 1.28 * se) * 100,
+        terms: [
+          { label: "選手コース実力", val: cRacer },
+          { label: `${s.name} ${course}C水面`, val: cVenue },
+          { label: `ST力 (推定${effSt.toFixed(3)})`, val: cSt },
+          { label: "当地相性 (6ヶ月)", val: cLocal },
+          { label: "地元支部効果", val: cHome },
+          { label: "風・展示・機力補正", val: dWind + dExh + dMotor },
+        ],
+      };
+    }
+  });
+
+  if (probs.top2 < probs.win) probs.top2 = probs.win;
+  if (probs.top3 < probs.top2) probs.top3 = probs.top2;
+  return { win: probs.win, top2: probs.top2, top3: probs.top3, breakdown };
+}
+
+function buildVerdict(racer, stadium, course, res) {
+  const w = res.win;
+  const nat = res.breakdown.pNat;
+  const diff = w - nat;
+  const venDiff = res.breakdown.pVen - nat;
+  const parts = [];
+
+  if (course === 1) {
+    if (w >= 78) parts.push(`<strong>鉄板クラスの逃げ信頼度</strong>です。${racer.name}の1コース地力が全国平均(${nat.toFixed(1)}%)を大きく引き上げています。`);
+    else if (w >= 62) parts.push(`<strong>軸として信頼できるイン水準</strong>です。選手力と水面のバランスが良好です。`);
+    else if (w >= 46) parts.push(`<strong>標準〜やや警戒が必要なイン戦</strong>です。2・3コースの攻めや展示気配を合わせて確認したい水準です。`);
+    else parts.push(`<strong>波乱含みのイン戦（逃げ苦戦傾向）</strong>です。差し・捲りの頭まで視野に入ります。`);
+  } else {
+    if (diff >= 6) parts.push(`<strong>${course}コース巧者として明確な上積み（全国比+${diff.toFixed(1)}pt）</strong>があります。1着頭・連対軸として妙味十分です。`);
+    else if (diff >= 2) parts.push(`全国平均(${nat.toFixed(1)}%)を上回る好相性コースです。3連対率${res.top3.toFixed(1)}%で舟券の軸候補になります。`);
+    else if (diff <= -3) parts.push(`${course}コースでは全国平均を下回る苦戦傾向です。展開待ちや紐評価が現実的です。`);
+    else parts.push(`${course}コースの標準的な実力帯です。モーター気配や展示タイム次第で着順が動きます。`);
+  }
+
+  if (venDiff >= 3) parts.push(`${stadium.name}の${course}Cは全国屈指の追い風水面(${res.breakdown.pVen.toFixed(1)}%)。`);
+  else if (venDiff <= -4) parts.push(`${stadium.name}の${course}Cは全国より厳しい水面(${res.breakdown.pVen.toFixed(1)}%)のため割引反映済み。`);
+
+  if (res.breakdown.isHome) parts.push(`地元支部(${racer.branch})の水面アドバンテージが加点されています。`);
+  return parts.join(" ");
+}
+
+/* ---------- Autocomplete Helper (Works for both Main & 6-Boat Slots) ---------- */
+function attachRacerAutocomplete(inputEl, listEl, onSelect) {
+  let hiIdx = -1;
+  let currentMatches = [];
+
+  function renderList(query) {
+    const q = normSearch(query);
+    if (!q) {
+      // Show top 12 by win_rate
+      currentMatches = searchIndex.slice(0, 12);
+    } else {
+      const exact = [];
+      const prefix = [];
+      const partial = [];
+      for (let i = 0; i < searchIndex.length; i++) {
+        const item = searchIndex[i];
+        if (item.regStr === q || item.nName === q) exact.push(item);
+        else if (item.regStr.startsWith(q) || item.nName.startsWith(q) || item.nKana.startsWith(q)) prefix.push(item);
+        else if (item.haystack.includes(q)) partial.push(item);
+        if (exact.length + prefix.length + partial.length >= 40) break;
+      }
+      currentMatches = [...exact, ...prefix, ...partial].slice(0, 14);
+    }
+
+    hiIdx = currentMatches.length > 0 ? 0 : -1;
+    if (currentMatches.length === 0) {
+      listEl.innerHTML = `<div class="ac-item"><span class="ac-item-meta">該当する選手が見つかりません</span></div>`;
+    } else {
+      listEl.innerHTML = currentMatches.map((m, idx) => `
+        <button type="button" class="ac-item ${idx === hiIdx ? "is-hi" : ""}" data-idx="${idx}" role="option">
+          <span class="ac-item-main">
+            <span class="grade-tag g-${m.grade}">${m.grade}</span>
+            <span class="ac-item-name">${m.name}</span>
+            <span class="ac-item-meta mono">${m.reg}</span>
+          </span>
+          <span class="ac-item-meta num">${m.branch}${m.gender === "F" ? "・女" : ""} / ${m.wr.toFixed(2)}</span>
+        </button>
+      `).join("");
+      listEl.querySelectorAll(".ac-item[data-idx]").forEach(btn => {
+        btn.onmousedown = (ev) => {
+          ev.preventDefault();
+          pick(Number(btn.dataset.idx));
+        };
+      });
+    }
+    listEl.classList.add("is-open");
+    inputEl.setAttribute("aria-expanded", "true");
+  }
+
+  function closeList() {
+    listEl.classList.remove("is-open");
+    inputEl.setAttribute("aria-expanded", "false");
+  }
+
+  function pick(idx) {
+    if (idx < 0 || idx >= currentMatches.length) return;
+    const item = currentMatches[idx];
+    inputEl.value = `${item.name} (${item.reg})`;
+    closeList();
+    onSelect(item.reg);
+  }
+
+  inputEl.addEventListener("focus", () => {
+    inputEl.select();
+    renderList("");
+  });
+  inputEl.addEventListener("input", () => renderList(inputEl.value));
+  inputEl.addEventListener("blur", () => setTimeout(closeList, 140));
+  inputEl.addEventListener("keydown", (e) => {
+    if (!listEl.classList.contains("is-open")) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      hiIdx = Math.min(currentMatches.length - 1, hiIdx + 1);
+      updateHi();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      hiIdx = Math.max(0, hiIdx - 1);
+      updateHi();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      pick(hiIdx);
+    } else if (e.key === "Escape") {
+      closeList();
+    }
+  });
+
+  function updateHi() {
+    listEl.querySelectorAll(".ac-item[data-idx]").forEach((el, i) => {
+      el.classList.toggle("is-hi", i === hiIdx);
+      if (i === hiIdx) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+}
+
+/* ---------- View 1: Single Predictor Rendering ---------- */
+function renderCourseButtons() {
+  const wrap = document.getElementById("course-grid");
+  wrap.innerHTML = "";
+  for (let c = 1; c <= 6; c++) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `course-btn ${appState.course === c ? "is-active" : ""}`;
+    btn.setAttribute("aria-pressed", String(appState.course === c));
+    btn.innerHTML = `<span class="boat-pill b${c}">${c}</span>`;
+    btn.onclick = () => {
+      appState.course = c;
+      renderCourseButtons();
+      renderSinglePrediction();
+      syncUrl();
+    };
+    wrap.appendChild(btn);
+  }
+  const nat = DATA.params.nat_baseline[String(appState.course)].win * 100;
+  document.getElementById("course-nat-hint").textContent = `全国平均 ${nat.toFixed(1)}%`;
+}
+
+function renderQuickChips() {
+  const rWrap = document.getElementById("quick-racers");
+  rWrap.innerHTML = QUICK_RACER_IDS.filter(id => racerById.has(id)).map(id => {
+    const r = racerById.get(id);
+    return `<button type="button" class="chip-btn ${appState.racerId === id ? "is-active" : ""}" data-rid="${id}">${r.name}</button>`;
+  }).join("");
+  rWrap.querySelectorAll(".chip-btn").forEach(btn => {
+    btn.onclick = () => selectMainRacer(Number(btn.dataset.rid));
+  });
+
+  const sWrap = document.getElementById("quick-stadiums");
+  sWrap.innerHTML = QUICK_STADIUM_JCDS.filter(j => stadiumById.has(j)).map(j => {
+    const s = stadiumById.get(j);
+    return `<button type="button" class="chip-btn ${appState.jcd === j ? "is-active" : ""}" data-jcd="${j}">${s.name}</button>`;
+  }).join("");
+  sWrap.querySelectorAll(".chip-btn").forEach(btn => {
+    btn.onclick = () => selectMainStadium(btn.dataset.jcd);
+  });
+}
+
+function selectMainRacer(regId) {
+  if (!racerById.has(regId)) return;
+  appState.racerId = regId;
+  const r = racerById.get(regId);
+  document.getElementById("racer-input").value = `${r.name} (${r.reg})`;
+  renderQuickChips();
+  renderSinglePrediction();
+  syncUrl();
+}
+
+function selectMainStadium(jcd) {
+  if (!stadiumById.has(jcd)) return;
+  appState.jcd = jcd;
+  document.getElementById("stadium-select").value = jcd;
+  renderQuickChips();
+  renderSinglePrediction();
+  syncUrl();
+}
+
+function renderSinglePrediction() {
+  const r = racerById.get(appState.racerId);
+  const s = stadiumById.get(appState.jcd);
+  if (!r || !s) return;
+
+  const res = predictOne(r, appState.jcd, appState.course, {
+    season: appState.season,
+    wind: appState.wind,
+    exhRank: appState.exhRank,
+    motor2ren: appState.motor2ren,
+  });
+  const b = res.breakdown;
+
+  document.getElementById("stadium-quick-meta").textContent = `${s.water} / 1C ${s.an_w[0].toFixed(1)}%`;
+
+  // Header
+  const pill = document.getElementById("res-course-pill");
+  pill.className = `boat-pill boat-pill-lg b${appState.course}`;
+  pill.textContent = appState.course;
+  document.getElementById("res-title").textContent = `${r.name} × ${s.name} × ${appState.course}コース`;
+
+  const badges = [
+    `<span class="grade-tag g-${r.grade}">${r.grade}</span>`,
+    `<span class="badge-soft mono">登番 ${r.reg}</span>`,
+    `<span class="badge-soft">${r.branch}支部${r.gender === "F" ? "・女子" : ""}</span>`,
+    `<span class="badge-soft num">1年勝率 ${r.wr1y.toFixed(2)}</span>`,
+    `<span class="badge-soft num">能力指数 ${r.ability}</span>`,
+  ];
+  if (b.isHome) badges.push(`<span class="badge-soft badge-home">地元水面</span>`);
+  document.getElementById("res-badges").innerHTML = badges.join("");
+
+  // Ring Gauge (circumference = 2 * pi * 50 = 314.16)
+  const C = 314.16;
+  const offset = C * (1 - Math.max(0, Math.min(100, res.win)) / 100);
+  const arc = document.getElementById("win-ring-arc");
+  arc.style.strokeDashoffset = offset.toFixed(2);
+  arc.style.stroke = res.win >= 60 ? "var(--up)" : (res.win >= 20 ? "var(--teal)" : "var(--navy)");
+
+  document.getElementById("res-win-val").textContent = res.win.toFixed(1);
+  document.getElementById("res-top2-val").textContent = `${res.top2.toFixed(1)}%`;
+  document.getElementById("res-top3-val").textContent = `${res.top3.toFixed(1)}%`;
+
+  const natT2 = DATA.params.nat_baseline[String(appState.course)].top2 * 100;
+  const natT3 = DATA.params.nat_baseline[String(appState.course)].top3 * 100;
+  const d2 = res.top2 - natT2;
+  const d3 = res.top3 - natT3;
+  document.getElementById("res-top2-diff").innerHTML = `全国比 <span class="${d2 >= 0 ? "is-up" : "is-down"}">${d2 >= 0 ? "+" : ""}${d2.toFixed(1)}pt</span>`;
+  document.getElementById("res-top3-diff").innerHTML = `全国比 <span class="${d3 >= 0 ? "is-up" : "is-down"}">${d3 >= 0 ? "+" : ""}${d3.toFixed(1)}pt</span>`;
+
+  const fairOdds = (75 / Math.max(res.win, 0.1)).toFixed(2);
+  document.getElementById("res-meta-line").innerHTML = `
+    <span>80%信頼区間: <strong>${b.ciLo.toFixed(1)}〜${b.ciHi.toFixed(1)}%</strong></span>
+    <span>理論単勝オッズ: <strong>${fairOdds}倍</strong></span>
+    <span>有効進入数: <strong>${b.nEff.toFixed(1)}走</strong></span>
+  `;
+
+  document.getElementById("res-verdict").innerHTML = buildVerdict(r, s, appState.course, res);
+
+  // Diverging Factor Bars
+  document.getElementById("res-nat-base").textContent = `全国${appState.course}C基準 ${b.pNat.toFixed(1)}% → 場基準 ${b.pVen.toFixed(1)}%`;
+  const maxAbs = Math.max(1.1, ...b.terms.map(t => Math.abs(t.val)));
+  document.getElementById("factor-list").innerHTML = b.terms.map(t => {
+    const halfPct = Math.min(48, (Math.abs(t.val) / maxAbs) * 48);
+    const pos = t.val >= 0;
+    const isZero = Math.abs(t.val) < 0.004;
+    const style = pos ? `left:50%;width:${halfPct.toFixed(1)}%` : `left:${(50 - halfPct).toFixed(1)}%;width:${halfPct.toFixed(1)}%`;
+    return `
+      <div class="factor-row">
+        <span class="factor-name">${t.label}</span>
+        <div class="div-bar-track">
+          <span class="div-bar-axis"></span>
+          ${isZero ? "" : `<span class="div-bar-fill ${pos ? "is-pos" : "is-neg"}" style="${style}"></span>`}
+        </div>
+        <span class="factor-val mono ${isZero ? "is-flat" : (pos ? "is-up" : "is-down")}">${t.val >= 0 ? "+" : ""}${t.val.toFixed(3)}</span>
+      </div>`;
+  }).join("");
+
+  // Left Detail Card: Racer 6-Course Table
+  document.getElementById("racer-detail-title").textContent = `${r.name} コース別公式実績`;
+  document.getElementById("racer-detail-sub").textContent = `全体平均ST ${r.st1y.toFixed(3)} / 年齢 ${r.age}歳`;
+
+  document.getElementById("racer-courses-list").innerHTML = r.courses.map((cd, idx) => {
+    const c = idx + 1;
+    let wCnt, nCnt;
+    if (appState.term === "6m") { wCnt = cd[9]; nCnt = cd[10]; }
+    else if (appState.term === "3y") { wCnt = cd[11]; nCnt = cd[12]; }
+    else { wCnt = cd[5]; nCnt = cd[6]; }
+    const winP = nCnt > 0 ? (wCnt / nCnt) * 100 : 0;
+    const t3P = cd[6] > 0 ? (cd[8] / cd[6]) * 100 : 0;
+    const sel = c === appState.course;
+    return `
+      <div class="c-row ${sel ? "is-selected" : ""}" style="cursor:pointer;" data-pick-course="${c}">
+        <span class="boat-pill b${c}">${c}</span>
+        <div>
+          <div class="c-row-top num">
+            <span><strong>${winP.toFixed(1)}%</strong> <span class="c-row-sub">(${wCnt}勝/${nCnt}走)</span></span>
+            <span class="c-row-sub">1年3連 ${t3P.toFixed(0)}% ・ ST ${cd[4].toFixed(2)}</span>
+          </div>
+          <div class="bar-bg"><div class="bar-fg" style="width:${Math.min(100, winP).toFixed(1)}%"></div></div>
+        </div>
+      </div>`;
+  }).join("");
+
+  document.querySelectorAll("#racer-courses-list [data-pick-course]").forEach(el => {
+    el.onclick = () => {
+      appState.course = Number(el.dataset.pickCourse);
+      renderCourseButtons();
+      renderSinglePrediction();
+      syncUrl();
+    };
+  });
+
+  const [nige, sasare, makurare, nigashi, maezuke] = r.adv;
+  const locHtml = b.locArr
+    ? `<div><strong>直近6ヶ月 ${s.name} 当地実測:</strong> ${b.locArr[1]}勝/${b.locArr[0]}走 (${(b.locArr[1]/b.locArr[0]*100).toFixed(1)}%) ・ 3連対 ${(b.locArr[3]/b.locArr[0]*100).toFixed(1)}% ・ ST ${b.locArr[4].toFixed(3)}</div>`
+    : `<div><strong>直近6ヶ月 ${s.name} 当地実測:</strong> 出走データなし（全国コース実力＋場特性で算出）</div>`;
+  document.getElementById("racer-extra-info").innerHTML = `
+    <div><strong>直近6ヶ月独自指標:</strong> 1C逃げ ${nige ?? "-"}%（差され ${sasare ?? "-"}% / 捲られ ${makurare ?? "-"}%）</div>
+    <div>2C逃がし率 <strong>${nigashi ?? "-"}%</strong> ｜ 外枠前付け率 <strong>${maezuke ?? 0}%</strong></div>
+    ${locHtml}
+  `;
+
+  // Right Detail Card: Stadium 6-Course Profile
+  document.getElementById("stadium-detail-title").textContent = `${s.name}ボートレース場 コース特性`;
+  document.getElementById("stadium-detail-sub").textContent = `${s.area}地区 ・ ${s.water} ・ 干満差${s.tide} ・ ${s.motor}モーター`;
+  document.getElementById("stadium-manshu-badge").textContent = `万舟率 ${s.manshu.toFixed(1)}% / 平均 ${s.avg3t.toLocaleString()}円`;
+
+  document.getElementById("stadium-courses-list").innerHTML = s.an_w.map((v, idx) => {
+    const c = idx + 1;
+    const sel = c === appState.course;
+    return `
+      <div class="c-row ${sel ? "is-selected" : ""}">
+        <span class="boat-pill b${c}">${c}</span>
+        <div>
+          <div class="c-row-top num">
+            <span>通年 <strong>${v.toFixed(1)}%</strong> <span class="c-row-sub">(3ヶ月 ${s.r3_w[idx].toFixed(1)}%)</span></span>
+            <span class="c-row-sub">2連 ${s.an_2[idx].toFixed(1)}% ・ 3連 ${s.an_3[idx].toFixed(1)}%</span>
+          </div>
+          <div class="bar-bg"><div class="bar-fg" style="width:${Math.min(100, v).toFixed(1)}%"></div></div>
+        </div>
+      </div>`;
+  }).join("");
+
+  document.getElementById("stadium-season-grid").innerHTML = [
+    ["春 1C", s.seas.spring[0]],
+    ["夏 1C", s.seas.summer[0]],
+    ["秋 1C", s.seas.autumn[0]],
+    ["冬 1C", s.seas.winter[0]],
+  ].map(([lbl, val]) => `
+    <div class="season-cell">
+      <div class="season-cell-label">${lbl}</div>
+      <div class="season-cell-val">${val.toFixed(1)}%</div>
+    </div>`).join("");
+
+  document.getElementById("stadium-extra-info").innerHTML = `
+    <div><strong>決まり手傾向:</strong> 1C逃げ ${s.km[0]}% / 2C差し ${s.km[1]}%・捲り ${s.km[2]}% / 3C捲り ${s.km[3]}%・捲差 ${s.km[4]}% / 4C捲り ${s.km[5]}%</div>
+    <div><strong>気象・配当実測:</strong> 平均風速 ${s.wind}m ・ 平均波高 ${s.wave}cm ・ 3連単1番人気的中 ${s.pop1}%</div>
+  `;
+}
+
+/* ---------- View 2: 6-Boat Full Race Simulator ---------- */
+function renderRaceSlots() {
+  const wrap = document.getElementById("race-slots");
+  wrap.innerHTML = "";
+  appState.raceSlots.forEach((slot, idx) => {
+    const c = idx + 1;
+    const r = racerById.get(slot.reg) || racerById.get(4320);
+    const el = document.createElement("div");
+    el.className = "race-slot";
+    el.innerHTML = `
+      <div class="race-slot-top">
+        <span class="boat-pill b${c}">${c}</span>
+        <div class="ac-wrap">
+          <input type="text" class="search-input" id="race-in-${c}" value="${r.name} (${r.reg})" autocomplete="off" aria-label="${c}コース選手検索" />
+          <div class="ac-list" id="race-ac-${c}" role="listbox"></div>
+        </div>
+      </div>
+      <div class="race-slot-meta">
+        <label class="slot-mini-field"><span>モーター</span><input type="number" step="0.1" min="0" max="100" id="race-m-${c}" value="${slot.motor ?? ""}" placeholder="35.0" class="num" /><span>%</span></label>
+        <label class="slot-mini-field"><span>展示</span><input type="number" step="0.01" min="6.00" max="7.60" id="race-e-${c}" value="${slot.exh ?? ""}" placeholder="6.80" class="num" /><span>秒</span></label>
+      </div>
+    `;
+    wrap.appendChild(el);
+
+    attachRacerAutocomplete(
+      el.querySelector(`#race-in-${c}`),
+      el.querySelector(`#race-ac-${c}`),
+      (regId) => {
+        appState.raceSlots[idx].reg = regId;
+        renderRaceSimulation();
+      }
+    );
+    el.querySelector(`#race-m-${c}`).addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      appState.raceSlots[idx].motor = Number.isFinite(v) ? v : null;
+      renderRaceSimulation();
+    });
+    el.querySelector(`#race-e-${c}`).addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      appState.raceSlots[idx].exh = Number.isFinite(v) ? v : null;
+      renderRaceSimulation();
+    });
+  });
+}
+
+function renderRaceSimulation() {
+  // Determine relative exhibition ranks automatically if at least 2 boats have exhibition times
+  const validExhs = appState.raceSlots.map(s => s.exh).filter(v => typeof v === "number" && v > 5.0);
+  const minExh = validExhs.length >= 2 ? Math.min(...validExhs) : null;
+
+  const indiv = appState.raceSlots.map((slot, idx) => {
+    const r = racerById.get(slot.reg) || racerById.get(4320);
+    let exhRank = "";
+    if (minExh !== null && typeof slot.exh === "number" && slot.exh > 5.0) {
+      const diff = slot.exh - minExh;
+      exhRank = diff <= 0.001 ? "best" : (diff <= 0.035 ? "close" : "slow");
+    }
+    const pred = predictOne(r, appState.raceJcd, idx + 1, {
+      season: appState.raceSeason,
+      wind: appState.raceWind,
+      exhRank,
+      motor2ren: slot.motor,
+    });
+    return { course: idx + 1, racer: r, exhRank, motor: slot.motor, exh: slot.exh, ...pred };
+  });
+
+  // Logit-shift normalization so sum(sigmoid(logit(p_i) + c)) == 1
+  const rawLogits = indiv.map(x => logit(x.win / 100));
+  let lo = -10, hi = 10;
+  for (let it = 0; it < 50; it++) {
+    const mid = 0.5 * (lo + hi);
+    const sum = rawLogits.reduce((acc, l) => acc + sigmoid(l + mid), 0);
+    if (sum > 1) hi = mid; else lo = mid;
+  }
+  const shift = 0.5 * (lo + hi);
+  let norm = rawLogits.map(l => sigmoid(l + shift));
+  const sumN = norm.reduce((a, b) => a + b, 0) || 1;
+  norm = norm.map(v => v / sumN);
+
+  const rows = indiv.map((x, i) => {
+    const p = norm[i] * 100;
+    const odds = (75 / Math.max(p, 0.1)).toFixed(1);
+    const exhTag = x.exhRank === "best" ? ` <span class="badge-soft badge-home">一番時計</span>` : "";
+    return `
+      <tr>
+        <td><span class="boat-pill b${x.course}">${x.course}</span></td>
+        <td><strong>${x.racer.name}</strong> <span class="grade-tag g-${x.racer.grade}">${x.racer.grade}</span>${exhTag}</td>
+        <td class="r num" style="color:var(--ink-3);">${x.win.toFixed(1)}%</td>
+        <td class="r num"><strong style="color:var(--teal);">${p.toFixed(2)}%</strong></td>
+        <td class="r num">${odds}倍</td>
+        <td class="r num">${x.top2.toFixed(1)}%</td>
+        <td class="r num">${x.top3.toFixed(1)}%</td>
+      </tr>`;
+  }).join("");
+
+  document.getElementById("race-table-wrap").innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>C</th><th>選手</th><th class="r">単体1着</th><th class="r">相対1着率</th>
+          <th class="r">理論単勝</th><th class="r">2連対率</th><th class="r">3連対率</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+
+  // Harville 2-ren & 3-ren probabilities
+  const exactas = [];
+  const trifectas = [];
+  for (let i = 0; i < 6; i++) {
+    const rem1 = 1 - norm[i];
+    if (rem1 <= 1e-9) continue;
+    for (let j = 0; j < 6; j++) {
+      if (j === i) continue;
+      const pij = norm[i] * (norm[j] / rem1);
+      exactas.push([`${i + 1}-${j + 1}`, pij, i + 1]);
+      const rem2 = rem1 - norm[j];
+      if (rem2 <= 1e-9) continue;
+      for (let k = 0; k < 6; k++) {
+        if (k === i || k === j) continue;
+        trifectas.push([`${i + 1}-${j + 1}-${k + 1}`, pij * (norm[k] / rem2), i + 1]);
+      }
+    }
+  }
+  exactas.sort((a, b) => b[1] - a[1]);
+  trifectas.sort((a, b) => b[1] - a[1]);
+
+  const headF = appState.trifectaHead;
+  const filteredTri = headF === "all" ? trifectas : trifectas.filter(x => String(x[2]) === headF);
+  document.getElementById("race-trifecta-grid").innerHTML = filteredTri.slice(0, 12).map(([code, p], idx) => `
+    <div class="combo-item">
+      <span class="combo-code mono">${idx + 1}. ${code}</span>
+      <span><span class="combo-prob">${(p * 100).toFixed(2)}%</span><span class="combo-odds">${(0.75 / Math.max(p, 1e-5)).toFixed(1)}倍</span></span>
+    </div>`).join("");
+
+  document.getElementById("race-exacta-grid").innerHTML = exactas.slice(0, 6).map(([code, p], idx) => `
+    <div class="combo-item">
+      <span class="combo-code mono">${idx + 1}. ${code}</span>
+      <span><span class="combo-prob">${(p * 100).toFixed(2)}%</span><span class="combo-odds">${(0.75 / Math.max(p, 1e-5)).toFixed(1)}倍</span></span>
+    </div>`).join("");
+}
+
+function applyPasteText() {
+  const raw = document.getElementById("race-paste-area").value.trim();
+  if (!raw) return;
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 6);
+  let matched = 0;
+  lines.forEach((line, idx) => {
+    const tokens = line.split(/[\s,、\t]+/).filter(Boolean);
+    let foundReg = null, foundMotor = null, foundExh = null;
+    for (const tk of tokens) {
+      if (!foundReg && /^\d{4}$/.test(tk) && racerById.has(Number(tk))) {
+        foundReg = Number(tk);
+      } else if (/^\d\.\d{2}$/.test(tk) && parseFloat(tk) >= 6.0 && parseFloat(tk) <= 7.8) {
+        foundExh = parseFloat(tk);
+      } else if (/^\d{1,2}(\.\d+)?%?$/.test(tk) && parseFloat(tk) >= 5 && parseFloat(tk) <= 95 && !/^[1-6]$/.test(tk)) {
+        foundMotor = parseFloat(tk);
+      } else if (!foundReg && tk.length >= 2 && !/^\d+$/.test(tk)) {
+        const nq = normSearch(tk);
+        const hit = searchIndex.find(x => x.nName === nq || x.nName.includes(nq));
+        if (hit) foundReg = hit.reg;
+      }
+    }
+    if (foundReg) {
+      appState.raceSlots[idx] = { reg: foundReg, motor: foundMotor, exh: foundExh };
+      matched++;
+    }
+  });
+  renderRaceSlots();
+  renderRaceSimulation();
+  showToast(`${matched}艇分の出走表データを反映しました`);
+}
+
+/* ---------- View 3: 24-Stadium Heatmap ---------- */
+function renderHeatmap() {
+  const metric = document.getElementById("hm-metric").value;
+  const area = document.getElementById("hm-area").value;
+  const sort = document.getElementById("hm-sort").value;
+
+  let list = DATA.stadiums.filter(s => area === "all" || s.area === area);
+  if (sort === "c1_desc") list.sort((a, b) => b.an_w[0] - a.an_w[0]);
+  else if (sort === "c1_asc") list.sort((a, b) => a.an_w[0] - b.an_w[0]);
+  else if (sort === "manshu_desc") list.sort((a, b) => b.manshu - a.manshu);
+  else list.sort((a, b) => a.jcd.localeCompare(b.jcd));
+
+  const isSeas = metric === "seas";
+  const headers = isSeas ? ["春1C", "夏1C", "秋1C", "冬1C", "季節差"] : ["1C", "2C", "3C", "4C", "5C", "6C"];
+  const mins = isSeas ? [40, 40, 40, 40, 1] : (metric === "an_3" ? [73, 54, 52, 44, 33, 15] : (metric === "an_2" ? [61, 34, 32, 23, 15, 4] : [42, 9.5, 10, 7, 3.5, 0.8]));
+  const maxs = isSeas ? [66, 66, 66, 66, 11] : (metric === "an_3" ? [88, 63, 58, 51, 43, 28] : (metric === "an_2" ? [81, 42, 39, 31, 24, 11] : [65, 20, 18, 15, 9, 4.3]));
+
+  const cellStyle = (v, i) => {
+    const t = Math.max(0, Math.min(1, (v - mins[i]) / Math.max(0.1, maxs[i] - mins[i])));
+    return `background: hsla(194, 80%, 38%, ${(0.05 + t * 0.28).toFixed(2)});`;
+  };
+
+  const rows = list.map(s => {
+    const vals = isSeas
+      ? [s.seas.spring[0], s.seas.summer[0], s.seas.autumn[0], s.seas.winter[0], +(Math.max(s.seas.spring[0], s.seas.summer[0], s.seas.autumn[0], s.seas.winter[0]) - Math.min(s.seas.spring[0], s.seas.summer[0], s.seas.autumn[0], s.seas.winter[0])).toFixed(1)]
+      : s[metric];
+    const tds = vals.map((v, i) =>
+      `<td class="r num" style="${cellStyle(v, i)}font-weight:700;">${v.toFixed(1)}${isSeas && i === 4 ? "pt" : "%"}</td>`
+    ).join("");
+    return `
+      <tr class="clickable" data-hm-jcd="${s.jcd}">
+        <td><strong class="mono" style="color:var(--ink-3);margin-right:6px;">${s.jcd}</strong><strong>${s.name}</strong></td>
+        <td style="color:var(--ink-2);">${s.area}・${s.water}</td>
+        ${tds}
+        <td class="r num">${s.manshu.toFixed(1)}%</td>
+        <td class="r num">${s.avg3t.toLocaleString()}円</td>
+      </tr>`;
+  }).join("");
+
+  document.getElementById("hm-table-wrap").innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>競艇場</th><th>地区・水質</th>
+          ${headers.map(h => `<th class="r">${h}</th>`).join("")}
+          <th class="r">万舟率</th><th class="r">平均3連単</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+
+  document.querySelectorAll("[data-hm-jcd]").forEach(tr => {
+    tr.onclick = () => {
+      selectMainStadium(tr.dataset.hmJcd);
+      switchView("predict");
+      showToast(`${stadiumById.get(tr.dataset.hmJcd).name}を勝率予測にセットしました`);
+    };
+  });
+}
+
+/* ---------- View 4: Analytics, Rankings & Validation ---------- */
+function renderRankings() {
+  const key = document.getElementById("rank-select").value;
+  const list = DATA.rankings[key] || [];
+  let head = "", body = "";
+
+  if (key === "overall" || key === "women") {
+    head = `<tr><th>順位</th><th>選手</th><th>支部</th><th class="r">勝率</th><th class="r">1着率</th><th class="r">3連対率</th><th class="r">平均ST</th><th class="r">出走</th></tr>`;
+    body = list.map((x, i) => `
+      <tr class="clickable" data-rk-reg="${x.reg_no}">
+        <td class="mono">${i + 1}</td>
+        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
+        <td>${x.branch}</td>
+        <td class="r num"><strong>${x.win_rate.toFixed(2)}</strong></td>
+        <td class="r num">${x.win_pct.toFixed(1)}%</td>
+        <td class="r num">${x.top3_pct.toFixed(1)}%</td>
+        <td class="r num">${x.avg_st.toFixed(3)}</td>
+        <td class="r num">${x.starts}</td>
+      </tr>`).join("");
+  } else if (key.startsWith("c")) {
+    const crs = Number(key.slice(1));
+    head = `<tr><th>順位</th><th>選手</th><th>支部</th><th class="r">${crs}C 1着率</th><th class="r">2連対率</th><th class="r">3連対率</th><th class="r">進入数</th><th class="r">平均ST</th></tr>`;
+    body = list.map((x, i) => `
+      <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-crs="${crs}">
+        <td class="mono">${i + 1}</td>
+        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
+        <td>${x.branch}</td>
+        <td class="r num"><strong style="color:var(--teal);">${x.win_pct.toFixed(1)}%</strong></td>
+        <td class="r num">${x.top2_pct.toFixed(1)}%</td>
+        <td class="r num">${x.top3_pct.toFixed(1)}%</td>
+        <td class="r num">${x.entries}</td>
+        <td class="r num">${x.avg_st.toFixed(3)}</td>
+      </tr>`).join("");
+  } else if (key === "nigashi_high" || key === "nigashi_low") {
+    head = `<tr><th>順位</th><th>選手</th><th>支部</th><th class="r">2C逃がし率</th><th class="r">2C差し率</th><th class="r">2C捲り率</th><th class="r">2C走数(6m)</th></tr>`;
+    body = list.map((x, i) => `
+      <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-crs="2">
+        <td class="mono">${i + 1}</td>
+        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
+        <td>${x.branch}</td>
+        <td class="r num"><strong>${x.nigashi_pct.toFixed(1)}%</strong></td>
+        <td class="r num">${x.sashi_pct.toFixed(1)}%</td>
+        <td class="r num">${x.makuri_pct.toFixed(1)}%</td>
+        <td class="r num">${x.c2_n}</td>
+      </tr>`).join("");
+  } else if (key === "maezuke") {
+    head = `<tr><th>順位</th><th>選手</th><th>支部</th><th class="r">外枠前付け率</th><th class="r">4〜6枠出走数(6m)</th></tr>`;
+    body = list.map((x, i) => `
+      <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-crs="1">
+        <td class="mono">${i + 1}</td>
+        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
+        <td>${x.branch}</td>
+        <td class="r num"><strong style="color:var(--teal);">${x.maezuke_pct.toFixed(1)}%</strong></td>
+        <td class="r num">${x.outer_n}</td>
+      </tr>`).join("");
+  } else if (key === "local_kings") {
+    head = `<tr><th>順位</th><th>選手</th><th>得意場</th><th class="r">当地実測1着</th><th class="r">期待勝率</th><th class="r">超過幅</th><th class="r">3連対率</th><th class="r">走数</th></tr>`;
+    body = list.map((x, i) => {
+      const stObj = DATA.stadiums.find(s => s.name === x.stadium);
+      return `
+        <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-jcd="${stObj ? stObj.jcd : ""}">
+          <td class="mono">${i + 1}</td>
+          <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
+          <td><strong>${x.stadium}</strong></td>
+          <td class="r num">${x.obs_win_pct.toFixed(1)}%</td>
+          <td class="r num" style="color:var(--ink-3);">${x.exp_win_pct.toFixed(1)}%</td>
+          <td class="r num is-up"><strong>+${x.diff_pt.toFixed(1)}pt</strong></td>
+          <td class="r num">${x.top3_pct.toFixed(1)}%</td>
+          <td class="r num">${x.n}</td>
+        </tr>`;
+    }).join("");
+  }
+
+  document.getElementById("rank-table-wrap").innerHTML = `<table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
+  document.querySelectorAll("#rank-table-wrap [data-rk-reg]").forEach(tr => {
+    tr.onclick = () => {
+      const rid = Number(tr.dataset.rkReg);
+      if (tr.dataset.rkCrs) appState.course = Number(tr.dataset.rkCrs);
+      if (tr.dataset.rkJcd) selectMainStadium(tr.dataset.rkJcd);
+      renderCourseButtons();
+      selectMainRacer(rid);
+      switchView("predict");
+      showToast(`${racerById.get(rid).name}を勝率予測にセットしました`);
+    };
+  });
+}
+
+function renderStaticAnalytics() {
+  // Wind shift bars
+  document.getElementById("wind-bars-wrap").innerHTML = Object.entries(DATA.wind).map(([lbl, arr]) => `
+    <div class="wind-row">
+      <div class="wind-head num">
+        <span>${lbl}</span>
+        <span style="color:var(--teal);">1C ${arr[0].toFixed(2)}% / 4C ${arr[3].toFixed(2)}%</span>
+      </div>
+      <div class="wind-stack">
+        ${arr.map((v, i) => `<div class="b${i + 1}" style="width:${v}%;border:none;" title="${i + 1}C: ${v}%"></div>`).join("")}
+      </div>
+      <div class="wind-legend num">
+        ${arr.map((v, i) => `<span>${i + 1}C:${v.toFixed(1)}%</span>`).join("")}
+      </div>
+    </div>`).join("");
+
+  // Exhibition & ST impact table
+  const exhRows = [1, 2, 3, 4, 5, 6].map(c => {
+    const cs = String(c);
+    const e1 = DATA.exh[cs]["1位(一番時計)"].win_pct;
+    const e0 = DATA.exh[cs]["それ以外"].win_pct;
+    const s1 = DATA.st_impact[cs]["トップST"].win_pct;
+    const s0 = DATA.st_impact[cs]["出遅れ(+0.04以上)"].win_pct;
+    return `
+      <tr>
+        <td><span class="boat-pill b${c}">${c}</span></td>
+        <td class="r num"><strong>${e1.toFixed(1)}%</strong></td>
+        <td class="r num" style="color:var(--ink-3);">${e0.toFixed(1)}%</td>
+        <td class="r num" style="color:var(--teal);font-weight:700;">${(e1 / e0).toFixed(2)}倍</td>
+        <td class="r num"><strong>${s1.toFixed(1)}%</strong></td>
+        <td class="r num" style="color:var(--ink-3);">${s0.toFixed(1)}%</td>
+        <td class="r num is-up" style="font-weight:700;">${(s1 / s0).toFixed(2)}倍</td>
+      </tr>`;
+  }).join("");
+
+  document.getElementById("exh-st-wrap").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>C</th><th class="r">展示1位</th><th class="r">他</th><th class="r">倍率</th><th class="r">トップST</th><th class="r">出遅れ</th><th class="r">倍率</th></tr></thead>
+      <tbody>${exhRows}</tbody>
+    </table>`;
+
+  // Validation table
+  const ew = DATA.eval.win;
+  const e2 = DATA.eval.top2;
+  const e3 = DATA.eval.top3;
+  document.getElementById("eval-table-wrap").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>モデル（1着率 WIN）</th><th class="r">LogLoss ↓</th><th class="r">Brier ↓</th><th class="r">AUC ↑</th><th class="r">ECE ↓</th></tr></thead>
+      <tbody class="num">
+        <tr><td>コース平均のみ</td><td class="r">${ew.nat.log_loss.toFixed(5)}</td><td class="r">${ew.nat.brier.toFixed(5)}</td><td class="r">${ew.nat.auc.toFixed(5)}</td><td class="r">—</td></tr>
+        <tr><td>競艇場 × コース平均</td><td class="r">${ew.ven.log_loss.toFixed(5)}</td><td class="r">${ew.ven.brier.toFixed(5)}</td><td class="r">${ew.ven.auc.toFixed(5)}</td><td class="r">—</td></tr>
+        <tr><td>選手1年コース単純実績</td><td class="r">${ew.raw.log_loss.toFixed(5)}</td><td class="r">${ew.raw.brier.toFixed(5)}</td><td class="r">${ew.raw.auc.toFixed(5)}</td><td class="r">${ew.raw.ece_pct.toFixed(2)}%</td></tr>
+        <tr style="font-weight:800;color:var(--up);"><td>本モデル（ゼロリーク階層EB）</td><td class="r">${ew.mod.log_loss.toFixed(5)}</td><td class="r">${ew.mod.brier.toFixed(5)}</td><td class="r">${ew.mod.auc.toFixed(5)}</td><td class="r">${ew.mod.ece_pct.toFixed(2)}%</td></tr>
+      </tbody>
+    </table>`;
+  document.getElementById("eval-footnote").innerHTML = `
+    <div><strong>2連対率 (TOP2):</strong> AUC ${e2.mod.auc.toFixed(4)} / ECE ${e2.mod.ece_pct.toFixed(2)}% ｜ <strong>3連対率 (TOP3):</strong> AUC ${e3.mod.auc.toFixed(4)} / ECE ${e3.mod.ece_pct.toFixed(2)}%</div>
+    <div><strong>6艇レース単位 (${ew.race.races_evaluated.toLocaleString()}R):</strong> 予測1位的中 ${ew.race.model_top1_acc_pct}%（常に1C ${ew.race.always_1c_acc_pct}%） / 上位2艇内 ${ew.race.model_top2_acc_pct}%</div>
+  `;
+
+  // Grade matrix & top sanrentan combos
+  const gRows = ["A1", "A2", "B1", "B2"].map(g => {
+    const row = DATA.racer_grades[g];
+    return `<tr><td><span class="grade-tag g-${g}">${g}</span></td>${[1, 2, 3, 4, 5, 6].map(c =>
+      `<td class="r num"><strong>${row[c].win_pct.toFixed(1)}%</strong><div style="font-size:11px;color:var(--ink-3);">3連${row[c].top3_pct.toFixed(0)}</div></td>`
+    ).join("")}</tr>`;
+  }).join("");
+  document.getElementById("grade-table-wrap").innerHTML = `
+    <table class="data-table">
+      <thead><tr><th>級</th><th class="r">1C</th><th class="r">2C</th><th class="r">3C</th><th class="r">4C</th><th class="r">5C</th><th class="r">6C</th></tr></thead>
+      <tbody>${gRows}</tbody>
+    </table>`;
+
+  document.getElementById("top-combos-wrap").innerHTML = DATA.top_combos.slice(0, 8).map((c, idx) => `
+    <div class="combo-item">
+      <span class="combo-code mono">${idx + 1}. ${c.combo}</span>
+      <span><span class="combo-prob">${c.pct.toFixed(2)}%</span><span class="combo-odds">平均${Math.round(c.avg_pay).toLocaleString()}円</span></span>
+    </div>`).join("");
+}
+
+/* ---------- Navigation, Theme, URL Sync & Toast ---------- */
+function switchView(viewName) {
+  appState.view = viewName;
+  document.querySelectorAll(".view-panel").forEach(p => {
+    p.classList.toggle("is-active", p.id === `view-${viewName}`);
+  });
+  document.querySelectorAll(".nav-btn").forEach(btn => {
+    const active = btn.dataset.view === viewName;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function syncUrl() {
+  const url = new URL(window.location.href);
+  url.searchParams.set("r", String(appState.racerId));
+  url.searchParams.set("s", appState.jcd);
+  url.searchParams.set("c", String(appState.course));
+  window.history.replaceState(null, "", url.toString());
+}
+
+function readInitialUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const r = Number(params.get("r"));
+  const s = params.get("s");
+  const c = Number(params.get("c"));
+  if (r && racerById.has(r)) appState.racerId = r;
+  if (s && stadiumById.has(s.padStart(2, "0"))) appState.jcd = s.padStart(2, "0");
+  if (c >= 1 && c <= 6) appState.course = c;
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("is-show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("is-show"), 2200);
+}
+
+function initTheme() {
+  const saved = localStorage.getItem("boatrate_theme");
+  const dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(dark);
+  document.getElementById("theme-toggle").onclick = () => {
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    applyTheme(!isDark);
+    localStorage.setItem("boatrate_theme", !isDark ? "dark" : "light");
+  };
+}
+
+function applyTheme(dark) {
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  document.getElementById("theme-icon").innerHTML = dark
+    ? `<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>`
+    : `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>`;
+}
+
+function populateStadiumDropdowns() {
+  const areas = ["関東", "東海", "近畿", "四国", "中国", "九州"];
+  ["stadium-select", "race-stadium-select"].forEach(id => {
+    const sel = document.getElementById(id);
+    sel.innerHTML = "";
+    areas.forEach(area => {
+      const grp = document.createElement("optgroup");
+      grp.label = `${area}地区`;
+      DATA.stadiums.filter(s => s.area === area).forEach(s => {
+        const opt = document.createElement("option");
+        opt.value = s.jcd;
+        opt.textContent = `${s.jcd} ${s.name}（${s.water} / 通年1C ${s.an_w[0].toFixed(1)}%）`;
+        grp.appendChild(opt);
+      });
+      sel.appendChild(grp);
+    });
+  });
+}
+
+/* ---------- Bootstrap ---------- */
+async function init() {
+  initTheme();
+  try {
+    const resp = await fetch("./data/boatrace_data.json");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    DATA = await resp.json();
+
+    DATA.stadiums.forEach(s => stadiumById.set(s.jcd, s));
+    DATA.racers.forEach(arr => {
+      const r = unpackRacer(arr);
+      racerById.set(r.reg, r);
+      const nName = normSearch(r.name);
+      const nKana = normSearch(r.kana);
+      const nBranch = normSearch(r.branch);
+      searchIndex.push({
+        reg: r.reg,
+        regStr: String(r.reg),
+        name: r.name,
+        nName,
+        nKana,
+        grade: r.grade,
+        branch: r.branch,
+        gender: r.gender,
+        wr: r.wr1y,
+        haystack: `${r.reg}|${nName}|${nKana}|${nBranch}|${r.grade.toLowerCase()}`,
+      });
+    });
+
+    readInitialUrl();
+    populateStadiumDropdowns();
+    document.getElementById("stadium-select").value = appState.jcd;
+    document.getElementById("race-stadium-select").value = appState.raceJcd;
+
+    const initR = racerById.get(appState.racerId) || racerById.get(DATA.racers[0][0]);
+    appState.racerId = initR.reg;
+    document.getElementById("racer-input").value = `${initR.name} (${initR.reg})`;
+
+    // Wire events
+    document.querySelectorAll(".nav-btn").forEach(btn => {
+      btn.onclick = () => switchView(btn.dataset.view);
+    });
+    document.getElementById("brand-home").onclick = (e) => {
+      e.preventDefault();
+      switchView("predict");
+    };
+
+    attachRacerAutocomplete(
+      document.getElementById("racer-input"),
+      document.getElementById("racer-ac-list"),
+      selectMainRacer
+    );
+    document.getElementById("racer-clear").onclick = () => {
+      const inp = document.getElementById("racer-input");
+      inp.value = "";
+      inp.focus();
+    };
+    document.getElementById("stadium-select").onchange = (e) => selectMainStadium(e.target.value);
+    document.getElementById("season-select").onchange = (e) => { appState.season = e.target.value; renderSinglePrediction(); };
+    document.getElementById("wind-select").onchange = (e) => { appState.wind = e.target.value; renderSinglePrediction(); };
+    document.getElementById("exh-select").onchange = (e) => { appState.exhRank = e.target.value; renderSinglePrediction(); };
+    document.getElementById("motor-input").oninput = (e) => {
+      const v = parseFloat(e.target.value);
+      appState.motor2ren = Number.isFinite(v) ? v : null;
+      renderSinglePrediction();
+    };
+
+    document.querySelectorAll(".seg-btn").forEach(btn => {
+      btn.onclick = () => {
+        appState.term = btn.dataset.term;
+        document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("is-active", b === btn));
+        renderSinglePrediction();
+      };
+    });
+
+    document.getElementById("copy-url-btn").onclick = async () => {
+      syncUrl();
+      try {
+        await navigator.clipboard.writeText(window.location.href);
+        showToast("現在の予想URLをコピーしました");
+      } catch {
+        showToast("URLをアドレスバーに反映しました");
+      }
+    };
+
+    // Race Simulator controls
+    document.getElementById("race-stadium-select").onchange = (e) => { appState.raceJcd = e.target.value; renderRaceSimulation(); };
+    document.getElementById("race-season-select").onchange = (e) => { appState.raceSeason = e.target.value; renderRaceSimulation(); };
+    document.getElementById("race-wind-select").onchange = (e) => { appState.raceWind = e.target.value; renderRaceSimulation(); };
+    document.getElementById("trifecta-head-filter").onchange = (e) => { appState.trifectaHead = e.target.value; renderRaceSimulation(); };
+    document.getElementById("toggle-paste-btn").onclick = () => {
+      const p = document.getElementById("paste-panel");
+      p.hidden = !p.hidden;
+    };
+    document.getElementById("apply-paste-btn").onclick = applyPasteText;
+
+    document.querySelectorAll(".race-preset-btn").forEach(btn => {
+      btn.onclick = () => {
+        const p = btn.dataset.preset;
+        const setLineup = (jcd, ids) => {
+          appState.raceJcd = jcd;
+          document.getElementById("race-stadium-select").value = jcd;
+          appState.raceSlots = ids.map(reg => ({ reg, motor: null, exh: null }));
+        };
+        if (p === "sg") setLineup("24", [4320, 4238, 4418, 3941, 4350, 3897]);
+        else if (p === "toda") setLineup("02", [3947, 4685, 4072, 4960, 4571, 4926]);
+        else if (p === "women") setLineup("22", [4433, 4502, 4050, 4208, 4530, 4011]);
+        else if (p === "tilt") setLineup("16", [4163, 4371, 4444, 4538, 4571, 4926]);
+        else if (p === "rand") {
+          const a1s = DATA.racers.filter(x => x[4] === "A1").map(x => x[0]);
+          const picked = [];
+          while (picked.length < 6) {
+            const id = a1s[Math.floor(Math.random() * a1s.length)];
+            if (!picked.includes(id)) picked.push(id);
+          }
+          const rndSt = DATA.stadiums[Math.floor(Math.random() * DATA.stadiums.length)].jcd;
+          setLineup(rndSt, picked);
+        }
+        renderRaceSlots();
+        renderRaceSimulation();
+      };
+    });
+
+    // Heatmap & Ranking controls
+    ["hm-metric", "hm-area", "hm-sort"].forEach(id => {
+      document.getElementById(id).onchange = renderHeatmap;
+    });
+    document.getElementById("rank-select").onchange = renderRankings;
+
+    // Initial render
+    renderQuickChips();
+    renderCourseButtons();
+    renderSinglePrediction();
+    renderRaceSlots();
+    renderRaceSimulation();
+    renderHeatmap();
+    renderRankings();
+    renderStaticAnalytics();
+
+    document.getElementById("loading-state").hidden = true;
+    document.getElementById("app-root").hidden = false;
+
+    // Load local affinity index in background without blocking initial paint
+    fetch("./data/local_affinity.json")
+      .then(r => (r.ok ? r.json() : {}))
+      .then(loc => {
+        LOCAL = loc || {};
+        renderSinglePrediction();
+        renderRaceSimulation();
+      })
+      .catch(() => {});
+  } catch (err) {
+    document.getElementById("loading-state").innerHTML =
+      `<span style="color:var(--down);">データの読み込みに失敗しました (${err.message})。ページを再読み込みしてください。</span>`;
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);
