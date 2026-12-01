@@ -27,8 +27,8 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
-  --font-sans: "Plus Jakarta Sans", "Noto Sans JP", -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Plus Jakarta Sans Variable", "Noto Sans JP Variable", -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 [data-theme="dark"] {
@@ -1368,3 +1368,82 @@ button, input, select {
     grid-template-columns: 1fr;
   }
 }
+
+/* Official race program and live race inputs */
+.today-races { margin-bottom: 16px; scroll-margin-top: 76px; }
+.today-select, .today-race-buttons, .race-conditions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.today-select label, .race-conditions label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.today-races .section-sub { margin: 10px 0 0; }
+.today-race-buttons button, .today-select select, .today-cta { min-height: 44px; }
+.today-race-buttons [aria-pressed="true"], .today-cta {
+  background: var(--teal-soft);
+  border-color: var(--teal);
+  color: var(--teal);
+}
+.race-slot-meta { flex-wrap: wrap; }
+.race-slot-meta input, .race-slot-meta select { min-height: 42px; }
+.race-conditions input, .ev-control input {
+  min-height: 40px;
+  width: 6.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 5px 7px;
+}
+.ev-control { display: inline-grid; gap: 3px; padding: 3px; border-radius: 8px; }
+.ev-control output:empty { display: none; }
+.ev-control.has-value {
+  background: var(--teal-soft);
+  outline: 1px solid var(--teal);
+  color: var(--teal);
+  font-weight: 700;
+}
+.ev-delta { display: block; font-size: .75rem; white-space: nowrap; }
+.combo-item.has-ev { flex-wrap: wrap; }
+.combo-item.has-ev .ev-control { flex-basis: 100%; }
+@media (max-width: 600px) {
+  .today-race-buttons { flex-basis: 100%; }
+  .race-slot-meta input, .race-slot-meta select, .race-conditions input, .ev-control input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+.ocr-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.ocr-panel .section-sub { margin: 0; }
+.ocr-panel p, .ocr-panel form { flex-basis: 100%; }
+.ocr-panel p:empty { display: none; }
+.ocr-label { min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; }
+.ocr-review-fields { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.ocr-review-fields input {
+  width: 4.5rem;
+  min-height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  padding: 4px 7px;
+  font-size: 16px;
+}
+.race-results-grid > *, .two-col > * { min-width: 0; }
+.race-results-grid .section-heading { flex-wrap: wrap; }
+#race-table-wrap .ev-control { display: grid; justify-items: end; }
+.equipment-detail { display: grid; gap: 2px; }

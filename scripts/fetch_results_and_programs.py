@@ -1,0 +1,220 @@
+"""Parse and store the B/K schedules and results from the official archive."""
+import argparse
+import json
+import re
+import sqlite3
+import subprocess
+import unicodedata
+from datetime import date, timedelta
+
+from official import MBRACE, days, download, months_ago, parallel, today, unpack, write_json
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS archive (
+  kind TEXT, race_date TEXT, jcd TEXT, rno INTEGER, payload TEXT,
+  PRIMARY KEY(kind,race_date,jcd,rno)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ingested (
+  kind TEXT, race_date TEXT, race_count INTEGER NOT NULL,
+  PRIMARY KEY(kind,race_date)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+"""
+FINISH = re.compile(rb"^\s*([0-9A-Z]{2})\s+([1-6])\s+(\d{4})\s")
+PROGRAM = re.compile(rb"^([1-6])\s+(\d{4}).{16}([AB][12])")
+CONDITIONS = re.compile(r"H\s*\d+\s*m\s*(.*?)\s+風\s*(.*?)\s*(\d+)\s*m\s+波\s*(\d+)\s*cm", re.I)
+PAYOUT = re.compile(r"^\s*(単勝|複勝|2連単|2連複|拡連複|3連単|3連複)\s+(.+)$")
+
+
+def connect(path):
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    return db
+
+
+def program_boat(line, match):
+    frame, reg, grade = match.groups()
+    name = line[6:14].decode("cp932").strip()
+    return [int(frame), int(reg), name, grade.decode(), int(line[46:49]), float(line[49:55]),
+            int(line[55:58]), float(line[58:64]), line[65:77].decode("cp932").strip(),
+            float(line[24:29]), float(line[29:35]), float(line[35:40]), float(line[40:46])]
+
+
+def number(value):
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def result_boat(line, match):
+    finish, frame, reg = match.groups()
+    # The name occupies 16 bytes after the separating space. The equipment and
+    # timing columns are fixed-width, including marks for scratches/fouls.
+    value = line[match.end() + 16:]
+    exhibition = number(value[9:14].strip())
+    course = number(value[14:18].strip())
+    st = number(value[18:26].strip())
+    return [int(frame), int(reg), int(finish) if finish.isdigit() else finish.decode(),
+            int(course) if course in range(1, 7) else None,
+            exhibition if exhibition and 5 <= exhibition <= 9 else None, st]
+
+
+def parse(raw, kind):
+    archive_lines = raw.strip().split(b"\n")
+    if not archive_lines or archive_lines[0].strip() != f"START{kind}".encode() or archive_lines[-1].strip() != f"FINAL{kind}".encode():
+        raise ValueError(f"{kind}: incomplete archive markers")
+    if kind == "K" and "全レース終了後に登録されます".encode("cp932") in raw:
+        return None
+    races = {}
+    venue = race = None
+    title = ""
+    venues = set()
+    for line in archive_lines:
+        line = line.rstrip(b"\r")
+        marker = re.fullmatch(rb"(\d\d)" + kind.encode() + rb"BGN", line.strip())
+        if marker:
+            venue = marker[1].decode()
+            if not 1 <= int(venue) <= 24:
+                raise ValueError(f"Unknown venue {venue}")
+            venues.add(venue)
+            race, title = None, ""
+            continue
+        if re.fullmatch(rb"\d\d" + kind.encode() + rb"END", line.strip()):
+            venue = race = None
+        if venue is None:
+            continue
+        if race is not None:
+            match = (PROGRAM if kind == "B" else FINISH).match(line)
+            if match:
+                race["boats"].append(program_boat(line, match) if kind == "B" else result_boat(line, match))
+                continue
+        native = line.decode("cp932")
+        text = unicodedata.normalize("NFKC", native).strip()
+        if not text and race is None:
+            continue
+        if race is None and re.match(rb"^ {10}[^ ]", line) and text and not text.startswith("*"):
+            if not re.match(r"\d+R\s", text):
+                title = text
+        head = re.match(r"^(\d{1,2})R\s+(.*)$", text)
+        if head and (re.search(r"H\s*\d+\s*m", head[2], re.I) or
+                     any(mark in head[2] for mark in ("中止", "不成立"))):
+            rno = int(head[1])
+            if not 1 <= rno <= 12:
+                raise ValueError(f"Invalid race number: {text}")
+            if kind == "K" and re.match(r"^\s{9,}\d", native) and "H" not in text:
+                continue  # payout summary, above the detailed results
+            race = races[venue, rno] = {"boats": [], "title": title, "header": head[2]}
+            if kind == "B":
+                deadline = re.search(r"締切予定\s*(\d{1,2}:\d\d)", text)
+                race["deadline"] = deadline[1].zfill(5) if deadline else None
+            else:
+                race["conditions"] = list(CONDITIONS.search(text).groups()) if CONDITIONS.search(text) else None
+                race["payouts"] = {}
+            continue
+        if kind == "K" and race is not None:
+            decision = re.search(r"(逃げ|差し|まくり差し|まくり|抜き|恵まれ)\s*$", text)
+            if "スタートタイミ" in text and decision:
+                race["method"] = decision[1]
+            payment = PAYOUT.match(text)
+            if payment:
+                race["payouts"][payment[1]] = payment[2].split()
+    if not venues or not races or not any(r["boats"] for r in races.values()):
+        raise ValueError(f"{kind}: no parseable racing records")
+    for key, item in races.items():
+        frames = [boat[0] for boat in item["boats"]]
+        if len(frames) != len(set(frames)):
+            raise ValueError(f"{kind}: duplicate frames at {key}")
+    return races
+
+
+def load(item):
+    kind, day = item
+    file = f"{kind.lower()}{day:%y%m%d}"
+    url = f"{MBRACE}/od2/{kind}/{day:%Y%m}/{file}.lzh"
+    payload = download(url, missing=True)
+    return kind, day.isoformat(), parse(unpack(payload, f"{file}.txt"), kind) if payload else None
+
+
+def ingest(db, batch, refresh=False):
+    present = set(db.execute("SELECT kind,race_date FROM ingested"))
+    work = [(kind, day) for kind, day in batch if refresh or (kind, day.isoformat()) not in present]
+    statuses = {}
+    for kind, iso, races in parallel(load, work):
+        statuses[kind, iso] = races is not None
+        if races is None:
+            print(f"{kind} {iso}: official archive unavailable", flush=True)
+            continue
+        with db:
+            db.execute("DELETE FROM archive WHERE kind=? AND race_date=?", (kind, iso))
+            db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)",
+                           ((kind, iso, jcd, rno, json.dumps(race, ensure_ascii=False, separators=(",", ":")))
+                            for (jcd, rno), race in races.items()))
+            db.execute("INSERT OR REPLACE INTO ingested VALUES (?,?,?)", (kind, iso, len(races)))
+    return statuses
+
+
+def export_today(day, path):
+    _, iso, races = load(("B", day))
+    if races is None:
+        raise RuntimeError(f"Official program unavailable for {iso}; prior publish preserved")
+    venues = {}
+    for (jcd, rno), race in sorted(races.items()):
+        boats = sorted(race["boats"])
+        if [b[0] for b in boats] != list(range(1, 7)) or len({b[1] for b in boats}) != 6:
+            continue
+        venues.setdefault(jcd, []).append([rno, race["deadline"], race["title"], boats])
+    if not venues:
+        raise RuntimeError(f"No six-boat programs for {iso}")
+    write_json(path, {"date": iso, "venues": venues})
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["backfill", "daily", "morning"])
+    parser.add_argument("--db", default=".work/boatrace_history.sqlite")
+    parser.add_argument("--date", type=date.fromisoformat, default=today())
+    parser.add_argument("--months", type=int, choices=range(12, 25), default=24)
+    parser.add_argument("--chunk-days", type=int, choices=range(1, 91), default=30)
+    parser.add_argument("--release-checkpoints", action="store_true")
+    parser.add_argument("--output", default="boatrace/data/today_races.json")
+    args = parser.parse_args()
+    if args.mode == "morning":
+        export_today(args.date, args.output)
+        return
+    db = connect(args.db)
+    if args.mode == "backfill":
+        end = args.date - timedelta(days=1)
+        timeline = list(days(months_ago(args.date, args.months), end))
+        previous_checkpoint = 0
+        for offset in range(0, len(timeline), args.chunk_days):
+            chunk = timeline[offset:offset + args.chunk_days]
+            print(f"Backfill {chunk[0]} to {chunk[-1]}", flush=True)
+            ingested = ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
+            if args.release_checkpoints and any(ingested.values()) and offset + len(chunk) - previous_checkpoint >= 180:
+                subprocess.run(["bash", "scripts/history_release.sh", "checkpoint"], check=True)
+                previous_checkpoint = offset + len(chunk)
+    else:
+        end = args.date
+        if not db.execute("SELECT 1 FROM ingested WHERE kind='K' LIMIT 1").fetchone():
+            raise RuntimeError("Run backfill-history first")
+        latest = date.fromisoformat(db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0])
+        start = max(months_ago(end, 24), min(latest + timedelta(days=1), end - timedelta(days=6)))
+        for offset in range(0, (end - start).days + 1, args.chunk_days):
+            chunk = list(days(start + timedelta(days=offset), min(end, start + timedelta(days=offset + args.chunk_days - 1))))
+            ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
+        if db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0] < end.isoformat():
+            print("Today's result has yet to appear; the next run retries it.", flush=True)
+    with db:
+        for table in ("archive", "ingested"):
+            db.execute(f"DELETE FROM {table} WHERE race_date < ?", (months_ago(end, 24).isoformat(),))
+        paired = db.execute("""SELECT COUNT(*) FROM ingested b JOIN ingested k USING(race_date)
+                              WHERE b.kind='B' AND k.kind='K'""").fetchone()[0]
+        print(f"{paired} paired archive days", flush=True)
+        if args.mode == "backfill" and paired < len(timeline) * 0.90:
+            raise RuntimeError("Fewer than 90% of requested days have paired official archives")
+    db.close()
+
+
+if __name__ == "__main__":
+    main()

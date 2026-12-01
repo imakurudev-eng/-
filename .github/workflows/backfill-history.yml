@@ -1,0 +1,52 @@
+name: Backfill BOAT RACE history
+
+on:
+  workflow_dispatch:
+    inputs:
+      months:
+        description: Number of calendar months (12–24)
+        type: number
+        required: true
+        default: 24
+      chunk_days:
+        description: Days per fetch batch (1–90)
+        type: number
+        required: true
+        default: 30
+
+permissions:
+  contents: write
+
+concurrency:
+  group: boatrace-history-and-data
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install LZH decoder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lhasa
+      - name: Restore previous history
+        run: |
+          bash scripts/history_release.sh restore --optional
+          bash scripts/history_release.sh resume
+      - name: Ingest official B/K archive in date batches
+        env:
+          MONTHS: ${{ inputs.months }}
+          CHUNK_DAYS: ${{ inputs.chunk_days }}
+        run: python scripts/fetch_results_and_programs.py backfill --months "$MONTHS" --chunk-days "$CHUNK_DAYS" --release-checkpoints
+      - name: Store rolling snapshot
+        run: |
+          bash scripts/history_release.sh save
+          bash scripts/history_release.sh clear-checkpoint

@@ -4,14 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BOATRATE｜競艇 勝率即時予測 &amp; 全国24場データラボ</title>
-  <meta name="description" content="現役ボートレーサー全1,658名×全国24競艇場×6コースの公式データとゼロリーク検証済み階層ベイズモデルで、選手・場・コースを選ぶだけで予測1着率・2連対率・3連対率・6艇3連単理論オッズを即座に算出します。" />
+  <meta name="description" content="公式番組表と全国24場の公式実測から、選手の1着率・連対率と6艇の3連単理論オッズを予測。モーター・展示・進入変更に対応。" />
   <meta property="og:title" content="BOATRATE｜競艇 勝率即時予測 &amp; 全国24場データラボ" />
-  <meta property="og:description" content="全1,658名×全国24場×28,233レース公式実測。選手・競艇場・コースを選ぶだけで勝率・連対率・要因分解・6艇3連単理論オッズを即算出。" />
+  <meta property="og:description" content="全国24場の公式番組表・競走成績で、6艇の勝率・3連単理論オッズ・発売オッズでの期待値を比較。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&family=Noto+Sans+JP:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
+  <link rel="stylesheet" href="./fonts/noto-sans-jp/index.css" />
+  <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -45,7 +45,7 @@
   <main class="page-wrap">
     <div id="loading-state" class="loading-bar" role="status" aria-live="polite">
       <span class="spinner" aria-hidden="true"></span>
-      <span>現役1,658名・全国24場・28,233レースの公式データを読み込み中...</span>
+      <span>選手・競走場の公式データを読み込み中…</span>
     </div>
 
     <div id="app-root" hidden>
@@ -54,12 +54,13 @@
         <div class="hero-intro">
           <div>
             <h1 id="main-heading">選手・競艇場・コースを選ぶだけで勝率を即算出</h1>
-            <p class="hero-lead">現役全1,658名の3年6期公式実績・24場水面特性・直近半年28,233レース実測を階層ベイズ統合。</p>
+            <p class="hero-lead">ファン手帳の選手実績と全国24場の公式競走成績を集計。</p>
           </div>
           <div class="meta-strip num">
-            <span class="meta-chip">収録 <strong>1,658名</strong> × <strong>24場</strong></span>
-            <span class="meta-chip">実測 <strong>28,233R</strong></span>
-            <span class="meta-chip">未来検証 AUC <strong>0.8365</strong> / ECE <strong>0.78%</strong></span>
+            <span class="meta-chip">収録 <strong id="active-racer-count">—</strong>名 × <strong>24場</strong></span>
+            <span class="meta-chip">実測 <strong id="history-race-count">—</strong></span>
+            <span class="meta-chip" id="eval-summary"></span>
+            <button type="button" id="go-today-races" class="chip-btn today-cta">本日のレース</button>
           </div>
         </div>
 
@@ -69,7 +70,7 @@
             <!-- Step 1: Racer -->
             <div class="step-block">
               <div class="step-label">
-                <span><span class="step-num">1</span>選手を選ぶ（全1,658名検索）</span>
+                <span><span class="step-num">1</span>選手を選ぶ</span>
                 <span class="section-sub">名前・かな・登番・支部</span>
               </div>
               <div class="ac-wrap">
@@ -126,7 +127,7 @@
               </select>
 
               <label class="sr-only" for="exh-select">展示タイム順位</label>
-              <select id="exh-select" class="mini-select" title="展示タイム順位（28,233R実測補正）">
+              <select id="exh-select" class="mini-select" title="展示タイム順位">
                 <option value="">展示：指定なし</option>
                 <option value="best">展示 1位（一番時計）</option>
                 <option value="close">展示 僅差（+0.01〜0.03）</option>
@@ -236,10 +237,32 @@
 
       <!-- VIEW 2: 6-BOAT FULL RACE SIMULATOR -->
       <section id="view-race" class="view-panel" aria-labelledby="race-heading">
+        <section id="today-races" class="card card-pad today-races" aria-labelledby="today-race-heading">
+          <div class="section-heading">
+            <h2 id="today-race-heading">本日のレース</h2>
+            <span id="race-model-mode" class="badge-soft"></span>
+          </div>
+          <div class="today-select">
+            <label>開催場 <select id="today-venue" class="mini-select" disabled aria-label="本日開催中の競艇場"></select></label>
+            <div id="today-race-buttons" class="today-race-buttons" aria-label="レース番号"></div>
+          </div>
+          <p id="today-race-status" class="section-sub" role="status">公式番組表を読み込み中…</p>
+          <div id="ocr-panel" class="ocr-panel" aria-label="スクリーンショット取り込み">
+            <label id="race-screenshot-label" for="race-screenshot" class="chip-btn ocr-label" tabindex="0">スクショから6艇を入力</label>
+            <input type="file" id="race-screenshot" accept="image/*" class="sr-only" tabindex="-1">
+            <span class="section-sub">「勝率」タブの画像で機材情報も取り込み。展示は手入力。</span>
+            <p id="race-screenshot-status" class="section-sub" role="status"></p>
+            <form id="ocr-review" hidden>
+              <div id="ocr-review-fields" class="ocr-review-fields"></div>
+              <button type="submit" class="chip-btn">この枠順でシミュレーション</button>
+            </form>
+          </div>
+        </section>
+
         <div class="hero-intro">
           <div>
             <h2 id="race-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">6艇フル出走表シミュレーター</h2>
-            <p class="hero-lead">全1,658名から6艇を自由に配置。ロジットシフト正規化＋Harvilleモデルで相対1着確率・3連単理論オッズを算出します。</p>
+            <p class="hero-lead">公式番組表または手入力で6艇の1着率・3連単理論オッズを予測。</p>
           </div>
           <div class="quick-chips" style="margin-top:0;">
             <button class="chip-btn race-preset-btn" data-preset="sg">SG頂上決戦（大村）</button>
@@ -270,6 +293,16 @@
                 <option value="6m+(強風)">風 6m+（強風）</option>
               </select>
             </div>
+            <div class="env-controls race-conditions">
+              <label>風速 <input type="number" inputmode="decimal" step="any" min="0" max="30" id="race-wind-speed" placeholder="m/s"></label>
+              <label>波高 <input type="number" inputmode="numeric" step="1" min="0" max="100" id="race-wave-height" placeholder="cm"></label>
+              <label>開催区分
+                <select id="race-grade" class="mini-select">
+                  <option value="">自動</option><option>SG</option><option>G1</option>
+                  <option value="women">女子</option><option value="general">一般</option>
+                </select>
+              </label>
+            </div>
             <button id="toggle-paste-btn" type="button" class="share-btn">出走表テキスト一括読込</button>
           </div>
 
@@ -288,22 +321,22 @@
           <div class="card card-pad">
             <div class="section-heading">
               <h2>6艇 相対1着確率 &amp; 理論単勝オッズ</h2>
-              <span class="section-sub">払戻率75%換算・6艇合計100%</span>
+              <span class="section-sub">1着率の6艇合計は100% · 理論オッズ = 1 ÷ 予測確率</span>
             </div>
             <div id="race-table-wrap" class="table-wrap"></div>
           </div>
 
           <div class="card card-pad">
             <div class="section-heading">
-              <h2>3連単 理論確率 TOP12</h2>
+              <h2>3連単 理論確率 TOP15</h2>
               <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
                 <option value="all">全艇頭</option>
-                <option value="1">1着 1コース</option>
-                <option value="2">1着 2コース</option>
-                <option value="3">1着 3コース</option>
-                <option value="4">1着 4コース</option>
-                <option value="5">1着 5コース</option>
-                <option value="6">1着 6コース</option>
+                <option value="1">1着 1枠</option>
+                <option value="2">1着 2枠</option>
+                <option value="3">1着 3枠</option>
+                <option value="4">1着 4枠</option>
+                <option value="5">1着 5枠</option>
+                <option value="6">1着 6枠</option>
               </select>
             </div>
             <div id="race-trifecta-grid" class="combo-grid num"></div>
@@ -360,8 +393,8 @@
       <section id="view-analytics" class="view-panel" aria-labelledby="analytics-heading">
         <div class="hero-intro">
           <div>
-            <h2 id="analytics-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">28,233レース実測分析・公式ランキング・検証結果</h2>
-            <p class="hero-lead">2026年6月〜11月の公式競走結果全169,106出走と全1,658名ファン手帳から抽出した構造データ。</p>
+            <h2 id="analytics-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">公式競走成績の分析・ランキング・検証結果</h2>
+            <p class="hero-lead">集計期間 <span id="history-range"></span></p>
           </div>
         </div>
 
@@ -395,7 +428,7 @@
           <div class="card card-pad">
             <div class="section-heading">
               <h2>風速別 コース1着率シフト</h2>
-              <span class="section-sub">28,233レース実測</span>
+              <span class="section-sub">公式競走実測</span>
             </div>
             <div id="wind-bars-wrap"></div>
           </div>
@@ -422,7 +455,7 @@
           <div class="card card-pad">
             <div class="section-heading">
               <h2>級別 × コース別 勝率マトリクス &amp; 3連単出目TOP8</h2>
-              <span class="section-sub">全1,658名公式1年 + 実測配当</span>
+              <span class="section-sub">公式ファン手帳・実測配当</span>
             </div>
             <div id="grade-table-wrap" class="table-wrap"></div>
             <div id="top-combos-wrap" class="combo-grid num" style="margin-top:14px;"></div>
@@ -438,6 +471,6 @@
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="./app.js" defer></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

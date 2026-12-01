@@ -1,0 +1,144 @@
+name: BOAT RACE daily pipeline and Pages
+
+on:
+  schedule:
+    - cron: '45 22 * * *'
+    - cron: '45 14 * * *'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: JST pipeline phase
+        required: true
+        type: choice
+        options: [morning, evening]
+  push:
+    branches: [main]
+    paths:
+      - 'boatrace/**'
+      - 'eva/**'
+      - 'index.html'
+      - 'scripts/ocr/**'
+      - 'scripts/stage_web_assets.sh'
+      - '.github/workflows/daily-pipeline.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pipeline:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    concurrency:
+      group: boatrace-history-and-data
+      cancel-in-progress: false
+    outputs:
+      publish: ${{ steps.commit.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '45 22 * * *' && 'morning' || 'evening') }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install LZH decoder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lhasa
+      - name: Publish the JST daily program
+        if: env.PHASE == 'morning'
+        run: |
+          for attempt in 1 2 3 4; do
+            if python scripts/fetch_results_and_programs.py morning; then exit 0; fi
+            if [ "$attempt" -lt 4 ]; then sleep 120; fi
+          done
+          exit 1
+      - name: Update result history and official course tables
+        if: env.PHASE == 'evening'
+        run: |
+          bash scripts/history_release.sh restore
+          python scripts/fetch_results_and_programs.py daily
+          python scripts/fetch_kibetsu.py
+          python scripts/fetch_stadiums.py
+          bash scripts/history_release.sh save
+      - name: Train and export
+        if: env.PHASE == 'evening'
+        run: |
+          python -m pip install -r scripts/requirements.txt
+          python scripts/train_models.py
+          python scripts/export_web_json.py
+      - name: Verify Python and browser predictions
+        run: |
+          node --check boatrace/app.js
+          node --check boatrace/screenshot-ocr.mjs
+          if [ "$PHASE" = evening ]; then
+            node scripts/verify_parity.mjs .work/parity.json
+          else
+            node scripts/verify_parity.mjs
+          fi
+      - name: Commit verified data
+        id: commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [ "$PHASE" = morning ]; then
+            git add boatrace/data/today_races.json
+          else
+            git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,model_params,model_eval}.json
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "Update BOAT RACE ${PHASE} data [skip ci]"
+            git push origin HEAD:main
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+  pages:
+    if: |
+      always() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (needs.pipeline.result == 'success' && needs.pipeline.outputs.publish == 'true'))
+    needs: pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: boatrace-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install locked browser OCR and font assets
+        run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
+      - name: Verify and stage the existing site root
+        run: |
+          node --check boatrace/app.js
+          node --check boatrace/screenshot-ocr.mjs
+          node scripts/verify_parity.mjs
+          mkdir "$RUNNER_TEMP/public"
+          git archive HEAD -- index.html eva boatrace | tar -x -C "$RUNNER_TEMP/public"
+          bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/public
+      - uses: actions/deploy-pages@v4
+        id: deployment
