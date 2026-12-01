@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
   <link rel="stylesheet" href="./fonts/noto-sans-jp/index.css" />
   <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
-  <link rel="stylesheet" href="./style.css?v=20261201-1" />
+  <link rel="stylesheet" href="./style.css?v=20261201-3" />
 </head>
 <body>
   <header class="site-header">
@@ -239,30 +239,58 @@
       <section id="view-race" class="view-panel" aria-labelledby="race-heading">
         <section id="today-races" class="card card-pad today-races" aria-labelledby="today-race-heading">
           <div class="section-heading">
-            <h2 id="today-race-heading">本日のレース</h2>
+            <div>
+              <h2 id="today-race-heading">開催場・レース選択（自動取得）</h2>
+              <div class="section-sub">開催場とレース番号を選ぶだけで出走表・モーター/ボート率・気象を自動反映</div>
+            </div>
             <span id="race-model-mode" class="badge-soft"></span>
           </div>
-          <div class="today-select">
-            <label>開催場 <select id="today-venue" class="mini-select" disabled aria-label="本日開催中の競艇場"></select></label>
-            <div id="today-race-buttons" class="today-race-buttons" aria-label="レース番号"></div>
+
+          <div class="today-controls">
+            <label>日付 <input type="date" id="today-date" class="today-date-input num" min="2026-01-01" aria-label="開催日" /></label>
+            <label class="today-venue-field">開催場 <select id="today-venue" class="mini-select" disabled aria-label="開催中の競艇場"></select></label>
+            <button type="button" id="today-refresh-btn" class="chip-btn today-refresh-btn">最新取得</button>
           </div>
-          <p id="today-race-status" class="section-sub" role="status">公式番組表を読み込み中…</p>
-          <div id="ocr-panel" class="ocr-panel" aria-label="スクリーンショット取り込み">
-            <label id="race-screenshot-label" for="race-screenshot" class="chip-btn ocr-label" tabindex="0">スクショから6艇を入力</label>
-            <input type="file" id="race-screenshot" accept="image/*" class="sr-only" tabindex="-1">
-            <span class="section-sub">「勝率」タブの画像で機材情報も取り込み。展示は手入力。</span>
-            <p id="race-screenshot-status" class="section-sub" role="status"></p>
-            <form id="ocr-review" hidden>
-              <div id="ocr-review-fields" class="ocr-review-fields"></div>
-              <button type="submit" class="chip-btn">この枠順でシミュレーション</button>
-            </form>
+
+          <div id="today-race-buttons" class="today-race-buttons" aria-label="レース番号"></div>
+          <p id="today-race-status" class="section-sub" role="status">最新の出走表データを取得中…</p>
+
+          <div id="today-race-summary" class="today-race-summary" hidden></div>
+
+          <div id="quick-exh-panel" class="quick-exh-panel" hidden>
+            <div class="quick-exh-head">
+              <div class="quick-exh-title">
+                <span>展示タイム入力（手入力）</span>
+                <span id="quick-exh-hint" class="section-sub" style="margin:0;">1〜6枠を入力すると直前モードへ即反映</span>
+              </div>
+              <div class="quick-exh-actions">
+                <button type="button" id="apply-api-exh-btn" class="chip-btn" hidden>API展示を参考入力</button>
+                <button type="button" id="apply-api-course-btn" class="chip-btn" hidden>展示進入を反映</button>
+                <button type="button" id="clear-exh-btn" class="chip-btn">展示クリア</button>
+              </div>
+            </div>
+            <div id="quick-exh-grid" class="quick-exh-grid"></div>
           </div>
+
+          <details class="alt-input-details">
+            <summary>予備：スクショ画像から6艇を読み取る</summary>
+            <div id="ocr-panel" class="ocr-panel" aria-label="スクリーンショット取り込み">
+              <label id="race-screenshot-label" for="race-screenshot" class="chip-btn ocr-label" tabindex="0">スクショから6艇を入力</label>
+              <input type="file" id="race-screenshot" accept="image/*" class="sr-only" tabindex="-1">
+              <span class="section-sub">API未掲載レース等の予備機能。通常は上の開催場・レース選択だけで取得できます。</span>
+              <p id="race-screenshot-status" class="section-sub" role="status"></p>
+              <form id="ocr-review" hidden>
+                <div id="ocr-review-fields" class="ocr-review-fields"></div>
+                <button type="submit" class="chip-btn">この枠順でシミュレーション</button>
+              </form>
+            </div>
+          </details>
         </section>
 
         <div class="hero-intro">
           <div>
             <h2 id="race-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">6艇フル出走表シミュレーター</h2>
-            <p class="hero-lead">公式番組表または手入力で6艇の1着率・3連単理論オッズを予測。</p>
+            <p class="hero-lead">自動取得した出走表に展示タイムや進入変更を加えて、1着率・3連単理論オッズ・EVを即算出。</p>
           </div>
           <div class="quick-chips" style="margin-top:0;">
             <button class="chip-btn race-preset-btn" data-preset="sg">SG頂上決戦（大村）</button>
@@ -471,6 +499,6 @@
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261201-2"></script>
+  <script type="module" src="./app.js?v=20261201-3"></script>
 </body>
 </html>

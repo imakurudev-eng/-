@@ -1,4 +1,5 @@
 import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=3";
+import { getJstDate, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261201-3";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -45,6 +46,10 @@ let DATA = null;
 let MODEL = null;
 let EVALUATION = null;
 let TODAY = null;
+let OFFICIAL_TODAY_RAW = null;
+let ACTIVE_RACE = null;
+let userEditedRaceSlots = false;
+const RACE_DAY_CACHE = new Map();
 let LOCAL_COURSES = {};
 let LOCAL = {}; // loaded asynchronously after initial render
 let racerById = new Map();
@@ -613,6 +618,36 @@ function renderRaceSlots() {
     const racer = getSlotRacer(slot);
     const el = document.createElement("div");
     el.className = "race-slot";
+
+    const statBits = [];
+    if (racer.grade && racer.grade !== "—") {
+      statBits.push(`<span class="grade-tag g-${escapeHTML(racer.grade)}">${escapeHTML(racer.grade)}</span>`);
+    }
+    if (slot.flying != null || slot.late != null) {
+      const f = slot.flying ?? 0;
+      const l = slot.late ?? 0;
+      statBits.push(`<span class="${f > 0 || l > 0 ? "is-warn" : ""}">F${f}${l > 0 ? ` L${l}` : ""}</span>`);
+    }
+    if (slot.avgSt != null) statBits.push(`<span>平均ST ${slot.avgSt.toFixed(2)}</span>`);
+    if (slot.natWr != null) statBits.push(`<span>全国 ${slot.natWr.toFixed(2)}</span>`);
+    if (slot.locWr != null && slot.locWr > 0) statBits.push(`<span>当地 ${slot.locWr.toFixed(2)}</span>`);
+
+    const equipBits = [];
+    if (slot.motorNo != null) {
+      equipBits.push(`<span>モーター #${slot.motorNo}${slot.motorTop3 != null ? ` ・ 3連 ${slot.motorTop3.toFixed(2)}%` : ""}</span>`);
+    }
+    if (slot.hullNo != null) {
+      equipBits.push(`<span>ボート #${slot.hullNo}${slot.hullTop3 != null ? ` ・ 3連 ${slot.hullTop3.toFixed(2)}%` : ""}</span>`);
+    }
+    if (slot.tilt != null || (slot.parts && slot.parts.length)) {
+      const tiltStr = slot.tilt != null ? `チルト ${slot.tilt > 0 ? "+" : ""}${slot.tilt.toFixed(1)}` : "";
+      const partsStr = slot.parts?.length ? `部品 ${slot.parts.map(escapeHTML).join("・")}` : "";
+      equipBits.push(`<span>${[tiltStr, partsStr].filter(Boolean).join(" ・ ")}</span>`);
+    }
+    if (slot.series) {
+      equipBits.push(`<span>今節 ${escapeHTML(slot.series)}</span>`);
+    }
+
     el.innerHTML = `
       <div class="race-slot-top">
         <span class="boat-pill b${frame}" aria-label="${frame}枠">${frame}</span>
@@ -621,31 +656,30 @@ function renderRaceSlots() {
           <div class="ac-list" id="race-ac-${frame}" role="listbox"></div>
         </div>
       </div>
+      ${statBits.length ? `<div class="racer-stat-line num">${statBits.join("")}</div>` : ""}
       <div class="race-slot-meta">
         <label class="slot-mini-field"><span>進入</span><select class="mini-select" data-slot="course" aria-label="${frame}枠の進入コース">
           ${[1, 2, 3, 4, 5, 6].map(c => `<option value="${c}" ${c === (slot.course ?? frame) ? "selected" : ""}>${c}C</option>`).join("")}
         </select></label>
         <label class="slot-mini-field"><span>モーター率</span><input type="number" inputmode="decimal" step="any" min="0" max="100" data-slot="motor" value="${slot.motor ?? ""}" placeholder="35.0" aria-label="${frame}枠のモーター2連対率" /><span>%</span></label>
         <label class="slot-mini-field"><span>ボート率</span><input type="number" inputmode="decimal" step="any" min="0" max="100" data-slot="hullRate" value="${slot.hullRate ?? ""}" placeholder="35.0" aria-label="${frame}枠のボート2連対率" /><span>%</span></label>
-        <label class="slot-mini-field"><span>展示</span><input type="number" inputmode="decimal" step="0.01" min="5" max="9" data-slot="exh" value="${slot.exh ?? ""}" placeholder="6.80" aria-label="${frame}枠の展示タイム" /><span>秒</span></label>
+        <label class="slot-mini-field"><span>展示</span><input type="number" inputmode="decimal" step="0.01" min="5" max="9" data-slot="exh" value="${slot.exh != null ? slot.exh.toFixed(2) : ""}" placeholder="6.80" aria-label="${frame}枠の展示タイム" /><span>秒</span></label>
       </div>
-      ${slot.motorNo != null || slot.hullNo != null ? `
-        <div class="field-hint equipment-detail">
-          ${slot.motorNo != null ? `<span>モーター #${slot.motorNo}${slot.motorTop3 != null ? ` ・ 3連 ${slot.motorTop3.toFixed(2)}%` : ""}</span>` : ""}
-          ${slot.hullNo != null ? `<span>ボート #${slot.hullNo}${slot.hullTop3 != null ? ` ・ 3連 ${slot.hullTop3.toFixed(2)}%` : ""}</span>` : ""}
-          ${slot.series ? `<span>今節 ${escapeHTML(slot.series)}</span>` : ""}
-        </div>` : ""}
+      ${equipBits.length ? `<div class="field-hint equipment-detail num">${equipBits.join("")}</div>` : ""}
     `;
     wrap.appendChild(el);
 
     attachRacerAutocomplete(el.querySelector("input[type=text]"), el.querySelector(".ac-list"), reg => {
+      userEditedRaceSlots = true;
       appState.raceSlots[idx] = { reg, course: slot.course, motor: null, exh: null };
       EV_ODDS.clear();
       renderRaceSlots();
+      renderQuickExhibitionPanel();
       renderRaceSimulation();
     });
 
     el.querySelector('[data-slot="course"]').onchange = ({ target }) => {
+      userEditedRaceSlots = true;
       const course = Number(target.value);
       const other = appState.raceSlots.findIndex((s, i) => (s.course ?? i + 1) === course);
       if (other >= 0 && other !== idx) {
@@ -657,7 +691,12 @@ function renderRaceSlots() {
     };
     for (const field of ["motor", "hullRate", "exh"]) {
       el.querySelector(`[data-slot="${field}"]`).oninput = ({ target }) => {
+        userEditedRaceSlots = true;
         slot[field] = inputValue(target);
+        if (field === "exh") {
+          const quickInput = document.getElementById(`quick-exh-${frame}`);
+          if (quickInput && quickInput.value !== target.value) quickInput.value = target.value;
+        }
         renderRaceSimulation();
       };
     }
@@ -767,60 +806,317 @@ function matchingTop3(equipment, officialNumber, officialRate) {
   return equipment?.[0] === officialNumber && Math.abs(equipment[1] - officialRate) <= .02 ? equipment[2] : null;
 }
 
-function selectOfficialRace(jcd, data, date, ocrEntries = []) {
-  const [rno, deadline, title, boats] = data;
+function shortRacerName(name) {
+  const s = String(name || "").trim();
+  if (!s) return "";
+  const parts = s.split(/[\s　]+/).filter(Boolean);
+  return parts[0] || s.slice(0, 3);
+}
+
+function formatCourseOrder(boats) {
+  return [...boats]
+    .sort((a, b) => (a.previewCourse ?? a.frame) - (b.previewCourse ?? b.frame))
+    .map(b => b.frame)
+    .join("");
+}
+
+function renderQuickExhibitionPanel() {
+  const panel = document.getElementById("quick-exh-panel");
+  const grid = document.getElementById("quick-exh-grid");
+  const apiExhBtn = document.getElementById("apply-api-exh-btn");
+  const apiCourseBtn = document.getElementById("apply-api-course-btn");
+  if (!panel || !grid) return;
+
+  panel.hidden = false;
+  grid.replaceChildren();
+  appState.raceSlots.forEach((slot, idx) => {
+    const frame = idx + 1;
+    const racer = getSlotRacer(slot);
+    const cell = document.createElement("label");
+    cell.className = "quick-exh-item";
+    cell.innerHTML = `
+      <span class="quick-exh-item-top">
+        <span class="boat-pill b${frame}">${frame}</span>
+        <span class="quick-exh-name">${escapeHTML(shortRacerName(racer.name))}</span>
+      </span>
+      <input type="number" id="quick-exh-${frame}" class="quick-exh-input num" inputmode="decimal"
+        step="0.01" min="5" max="9" value="${slot.exh != null ? slot.exh.toFixed(2) : ""}" placeholder="6.80"
+        aria-label="${frame}枠 ${escapeHTML(racer.name)}の展示タイム" />
+    `;
+    const input = cell.querySelector("input");
+    input.oninput = ({ target }) => {
+      userEditedRaceSlots = true;
+      slot.exh = inputValue(target);
+      const slotEl = document.querySelectorAll("#race-slots .race-slot")[idx];
+      const slotExh = slotEl?.querySelector('[data-slot="exh"]');
+      if (slotExh && slotExh.value !== target.value) slotExh.value = target.value;
+      renderRaceSimulation();
+    };
+    grid.appendChild(cell);
+  });
+
+  const pv = ACTIVE_RACE?.race?.preview;
+  if (pv && pv.exhCount >= 2) {
+    apiExhBtn.hidden = false;
+    apiExhBtn.textContent = pv.exhCount === 6 ? "API展示を参考入力" : `API展示を参考入力 (${pv.exhCount}/6)`;
+  } else {
+    apiExhBtn.hidden = true;
+  }
+
+  if (pv && pv.hasCourseChange && pv.previewCourses) {
+    const order = formatCourseOrder(ACTIVE_RACE.race.boats);
+    apiCourseBtn.hidden = false;
+    apiCourseBtn.textContent = `展示進入を反映 (${order})`;
+  } else {
+    apiCourseBtn.hidden = true;
+  }
+}
+
+function renderRaceSummary() {
+  const box = document.getElementById("today-race-summary");
+  if (!box) return;
+  if (!ACTIVE_RACE) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  const { jcd, date, race } = ACTIVE_RACE;
+  const venue = stadiumById.get(jcd)?.name ?? jcd;
+  const pv = race.preview;
+  const chips = [];
+  if (race.dayLabel) chips.push(`<span class="badge-soft">${escapeHTML(race.dayLabel)}</span>`);
+  if (race.subtitle) chips.push(`<span class="badge-soft">${escapeHTML(race.subtitle)}</span>`);
+  if (race.deadline) chips.push(`<span class="badge-soft num">締切 ${escapeHTML(race.deadline)} JST</span>`);
+  if (race.finished) chips.push(`<span class="badge-soft">終了済</span>`);
+  if (pv?.weather) chips.push(`<span class="badge-soft">${escapeHTML(pv.weather)}</span>`);
+  if (pv?.windSpeed != null) {
+    const dir = pv.windDir ? ` ${escapeHTML(pv.windDir)}${pv.windRelation ? "・" + escapeHTML(pv.windRelation) : ""}` : "";
+    chips.push(`<span class="badge-soft num">風 ${pv.windSpeed}m${dir}</span>`);
+  }
+  if (pv?.waveHeight != null) chips.push(`<span class="badge-soft num">波 ${pv.waveHeight}cm</span>`);
+  if (pv?.exhCount) chips.push(`<span class="badge-soft num">API展示 ${pv.exhCount}/6艇あり</span>`);
+
+  const urls = race.officialUrls;
+  box.innerHTML = `
+    <div class="race-summary-top">
+      <div class="race-summary-title">
+        ${race.gradeLabel ? `<span class="badge-soft">${escapeHTML(race.gradeLabel)}</span>` : ""}
+        <span>${escapeHTML(jcd)} ${escapeHTML(venue)} ${race.rno}R</span>
+        ${race.title ? `<span style="font-weight:600;color:var(--ink-2);">${escapeHTML(race.title)}</span>` : ""}
+      </div>
+      <span class="section-sub num" style="margin:0;">${escapeHTML(TODAY?.sourceLabel || date)}</span>
+    </div>
+    <div class="race-summary-meta">${chips.join("")}</div>
+    <div class="official-links">
+      <a class="ext-link-pill" href="${escapeHTML(urls.beforeinfo)}" target="_blank" rel="noopener noreferrer">公式 直前情報（展示）↗</a>
+      <a class="ext-link-pill" href="${escapeHTML(urls.racelist)}" target="_blank" rel="noopener noreferrer">公式 出走表 ↗</a>
+      <a class="ext-link-pill" href="${escapeHTML(urls.odds3t)}" target="_blank" rel="noopener noreferrer">公式 3連単オッズ ↗</a>
+    </div>
+  `;
+  box.hidden = false;
+}
+
+function clearActiveRaceSelection() {
+  ACTIVE_RACE = null;
+  document.querySelectorAll("#today-race-buttons [aria-pressed=true]").forEach(button =>
+    button.setAttribute("aria-pressed", "false"));
+  renderRaceSummary();
+  renderQuickExhibitionPanel();
+}
+
+function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = false } = {}) {
+  const prevExh = preserveExh ? appState.raceSlots.map(s => s.exh) : null;
+  ACTIVE_RACE = { jcd, date, race };
   appState.raceJcd = jcd;
-  appState.raceTitle = title;
+  appState.raceTitle = race.title || "";
   appState.raceSeason = seasonFor(date);
   appState.raceWind = "";
   appState.trifectaHead = "all";
-  appState.raceSlots = boats.map(([course, reg, name, grade, motorNo, motor, hullNo, hullRate, series], i) => {
+  appState.raceSlots = race.boats.map((b, i) => {
     const ocr = ocrEntries[i];
-    return { course, reg, name, grade, motorNo, motor, hullNo, hullRate, series, exh: null,
-      motorTop3: matchingTop3(ocr?.motor, motorNo, motor),
-      hullTop3: matchingTop3(ocr?.hull, hullNo, hullRate) };
+    return {
+      course: b.frame ?? i + 1,
+      reg: b.reg,
+      name: b.name,
+      grade: b.grade,
+      flying: b.flying,
+      late: b.late,
+      avgSt: b.avgSt,
+      natWr: b.natWr,
+      locWr: b.locWr,
+      motorNo: b.motorNo,
+      motor: b.motor,
+      motorTop3: b.motorTop3 ?? matchingTop3(ocr?.motor, b.motorNo, b.motor),
+      hullNo: b.hullNo,
+      hullRate: b.hullRate,
+      hullTop3: b.hullTop3 ?? matchingTop3(ocr?.hull, b.hullNo, b.hullRate),
+      series: b.series,
+      tilt: b.tilt,
+      parts: b.parts,
+      exh: prevExh ? prevExh[i] : null,
+    };
   });
   EV_ODDS.clear();
+  const pv = race.preview;
   for (const [id, value] of Object.entries({
-    "race-stadium-select": jcd, "race-season-select": appState.raceSeason, "race-wind-select": "",
-    "race-wind-speed": "", "race-wave-height": "", "trifecta-head-filter": "all", "race-grade": "",
+    "race-stadium-select": jcd,
+    "race-season-select": appState.raceSeason,
+    "race-wind-select": "",
+    "race-wind-speed": pv?.windSpeed != null ? String(pv.windSpeed) : "",
+    "race-wave-height": pv?.waveHeight != null ? String(pv.waveHeight) : "",
+    "trifecta-head-filter": "all",
+    "race-grade": race.modelGrade || "",
   })) document.getElementById(id).value = value;
-  const venue = stadiumById.get(jcd).name;
+
+  const venue = stadiumById.get(jcd)?.name ?? jcd;
   document.getElementById("today-race-status").textContent =
-    `${venue} ${rno}R${deadline ? " · 締切予定 " + deadline + " JST" : ""} · ${title}`;
+    `${date} JST · ${venue} ${race.rno}R の6艇・機材情報を自動反映しました（展示タイムは下で手入力できます）`;
+  renderRaceSummary();
   renderRaceSlots();
+  renderQuickExhibitionPanel();
   renderRaceSimulation();
 }
 
-function renderToday(data) {
+function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, autoSelect = true, preserveExh = false } = {}) {
   const message = document.getElementById("today-race-status");
-  if (!data || data.date !== JST_DATE.format(new Date())) {
-    message.textContent = "本日の公式番組表は準備中です。手入力で予測できます。";
+  const select = document.getElementById("today-venue");
+  const buttons = document.getElementById("today-race-buttons");
+  if (!dayData || !dayData.venueCodes?.length) {
+    TODAY = null;
+    select.replaceChildren();
+    select.disabled = true;
+    buttons.replaceChildren();
+    ACTIVE_RACE = null;
+    renderRaceSummary();
+    renderQuickExhibitionPanel();
+    message.textContent = "選択した日付の出走表データが見つかりませんでした。別の日付を選ぶか、下で手入力できます。";
     return;
   }
-  TODAY = data;
-  const venues = Object.entries(data.venues).filter(([jcd]) => stadiumById.has(jcd));
-  const select = document.getElementById("today-venue");
-  select.replaceChildren(...venues.map(([jcd]) => new Option(stadiumById.get(jcd).name, jcd)));
-  const buttons = document.getElementById("today-race-buttons");
-  function showRaces() {
-    buttons.replaceChildren(...(data.venues[select.value] ?? []).map(info => {
+
+  TODAY = dayData;
+  const venueCodes = dayData.venueCodes.filter(jcd => stadiumById.has(jcd));
+  select.replaceChildren(...venueCodes.map(jcd => {
+    const races = dayData.venues[jcd] || [];
+    const unfinished = races.filter(r => !r.finished).length;
+    const tag = dayData.date === getJstDate()
+      ? (unfinished > 0 ? `（残${unfinished}R）` : "（終了）")
+      : `（${races.length}R）`;
+    return new Option(`${jcd} ${stadiumById.get(jcd).name}${tag}`, jcd);
+  }));
+  select.disabled = !venueCodes.length;
+
+  const initialJcd = (preferredJcd && venueCodes.includes(preferredJcd))
+    ? preferredJcd
+    : pickDefaultVenue(dayData, new Set(venueCodes));
+  if (initialJcd) select.value = initialJcd;
+
+  function showRaces({ pickRno = null, shouldSelect = true, keepExh = false } = {}) {
+    const jcd = select.value;
+    const races = dayData.venues[jcd] ?? [];
+    const targetRace = pickRno != null
+      ? (races.find(r => r.rno === pickRno) || pickDefaultRace(races, dayData.date))
+      : pickDefaultRace(races, dayData.date);
+
+    buttons.replaceChildren(...races.map(race => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "chip-btn";
-      button.textContent = `${info[0]}R`;
-      button.setAttribute("aria-pressed", "false");
+      button.className = `race-num-btn num${race.finished ? " is-finished" : ""}`;
+      const dot = race.preview?.exhCount >= 2 && !race.finished ? '<span class="rnum-dot" title="直前情報あり"></span>' : "";
+      const subText = race.finished ? "済" : (race.deadline || "");
+      button.innerHTML = `<span class="rnum-main">${race.rno}R${dot}</span><span class="rnum-sub">${escapeHTML(subText)}</span>`;
+      const isSelected = shouldSelect && targetRace && race.rno === targetRace.rno;
+      button.setAttribute("aria-pressed", String(Boolean(isSelected)));
       button.onclick = () => {
-        buttons.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b === button));
-        selectOfficialRace(select.value, info, data.date);
+        buttons.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+        selectOfficialRace(jcd, race, dayData.date);
       };
       return button;
     }));
+
+    if (shouldSelect && targetRace) {
+      selectOfficialRace(jcd, targetRace, dayData.date, { preserveExh: keepExh });
+    }
   }
-  select.disabled = !venues.length;
-  select.onchange = showRaces;
-  message.textContent = `${data.date} JST · 開催場とレースを選択`;
-  showRaces();
+
+  select.onchange = () => showRaces({ shouldSelect: true });
+  message.textContent = `${dayData.date} JST · ${venueCodes.length}場開催 · ${dayData.sourceLabel}`;
+  showRaces({ pickRno: preferredRno, shouldSelect: autoSelect, keepExh: preserveExh });
+}
+
+async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect = true, keepCurrentSelection = false } = {}) {
+  const message = document.getElementById("today-race-status");
+  const refreshBtn = document.getElementById("today-refresh-btn");
+  const prevJcd = keepCurrentSelection ? ACTIVE_RACE?.jcd : null;
+  const prevRno = keepCurrentSelection ? ACTIVE_RACE?.race?.rno : null;
+  const sameDate = keepCurrentSelection && ACTIVE_RACE?.date === dateIso;
+
+  if (refreshBtn) refreshBtn.disabled = true;
+  message.textContent = `${dateIso} JST の出走表・直前情報を取得中…`;
+
+  try {
+    let dayData = !forceRefresh ? RACE_DAY_CACHE.get(dateIso) : null;
+    if (!dayData) {
+      dayData = await loadRaceDay(dateIso, { officialToday: OFFICIAL_TODAY_RAW, forceRefresh });
+      if (dayData) RACE_DAY_CACHE.set(dayData.date, dayData);
+    }
+    renderRaceDay(dayData, {
+      preferredJcd: prevJcd,
+      preferredRno: prevRno,
+      autoSelect: autoSelect && (!userEditedRaceSlots || keepCurrentSelection),
+      preserveExh: sameDate,
+    });
+    if (forceRefresh && dayData) {
+      showToast(`${dayData.date} の最新レース情報を更新しました`);
+    }
+  } finally {
+    if (refreshBtn) refreshBtn.disabled = false;
+  }
+}
+
+function initRaceDaySelector() {
+  const dateInput = document.getElementById("today-date");
+  const refreshBtn = document.getElementById("today-refresh-btn");
+  const clearExhBtn = document.getElementById("clear-exh-btn");
+  const applyApiExhBtn = document.getElementById("apply-api-exh-btn");
+  const applyApiCourseBtn = document.getElementById("apply-api-course-btn");
+
+  const todayIso = getJstDate();
+  dateInput.value = todayIso;
+  dateInput.onchange = () => {
+    if (!dateInput.value) return;
+    userEditedRaceSlots = false;
+    fetchAndRenderRaceDay(dateInput.value, { forceRefresh: false, autoSelect: true, keepCurrentSelection: false });
+  };
+  refreshBtn.onclick = () => {
+    const target = dateInput.value || getJstDate();
+    fetchAndRenderRaceDay(target, { forceRefresh: true, autoSelect: true, keepCurrentSelection: true });
+  };
+  clearExhBtn.onclick = () => {
+    appState.raceSlots.forEach(s => { s.exh = null; });
+    renderRaceSlots();
+    renderQuickExhibitionPanel();
+    renderRaceSimulation();
+    showToast("展示タイムをクリアしました");
+  };
+  applyApiExhBtn.onclick = () => {
+    if (!ACTIVE_RACE?.race?.boats) return;
+    ACTIVE_RACE.race.boats.forEach((b, i) => {
+      if (b.previewExh != null) appState.raceSlots[i].exh = b.previewExh;
+    });
+    renderRaceSlots();
+    renderQuickExhibitionPanel();
+    renderRaceSimulation();
+    showToast("API取得済みの展示タイムを反映しました（手入力で修正可）");
+  };
+  applyApiCourseBtn.onclick = () => {
+    if (!ACTIVE_RACE?.race?.boats) return;
+    ACTIVE_RACE.race.boats.forEach((b, i) => {
+      if (b.previewCourse != null) appState.raceSlots[i].course = b.previewCourse;
+    });
+    renderRaceSlots();
+    renderRaceSimulation();
+    showToast("スタート展示の進入コースを反映しました");
+  };
 }
 
 function initScreenshot() {
@@ -834,13 +1130,18 @@ function initScreenshot() {
   function apply(entries) {
     const ids = entries.map(r => r.reg);
     const exact = TODAY ? Object.entries(TODAY.venues).flatMap(([jcd, races]) => races
-      .filter(race => race[3].every((boat, i) => boat[1] === ids[i]))
+      .filter(race => race.boats.every((boat, i) => boat.reg === ids[i]))
       .map(race => [jcd, race])) : [];
     if (exact.length === 1) {
       const [jcd, race] = exact[0];
-      selectOfficialRace(jcd, race, TODAY.date, entries);
-      status.textContent = "6艇を反映しました。今日の公式番組表でモーター・ボートの2連対率を照合しました。";
+      const select = document.getElementById("today-venue");
+      if ([...select.options].some(o => o.value === jcd)) {
+        renderRaceDay(TODAY, { preferredJcd: jcd, preferredRno: race.rno, autoSelect: true });
+      }
+      selectOfficialRace(jcd, race, TODAY.date, { ocrEntries: entries });
+      status.textContent = "6艇を反映しました。開催場・レースと自動照合しました。";
     } else {
+      userEditedRaceSlots = true;
       appState.raceSlots = entries.map(({ reg, grade, motor: motorStats, hull: hullStats }) => {
         const racer = racerById.get(reg);
         const [motorNo, motor, motorTop3] = motorStats ?? [null, null, null];
@@ -850,10 +1151,9 @@ function initScreenshot() {
       });
       appState.raceTitle = "";
       EV_ODDS.clear();
-      document.getElementById("today-race-status").textContent = "";
-      document.querySelectorAll("#today-race-buttons [aria-pressed=true]").forEach(button =>
-        button.setAttribute("aria-pressed", "false"));
+      document.getElementById("today-race-status").textContent = "スクショから読み取った6艇を表示中";
       for (const id of ["race-wind-speed", "race-wave-height", "race-grade"]) document.getElementById(id).value = "";
+      clearActiveRaceSelection();
       renderRaceSlots();
       renderRaceSimulation();
       const motors = entries.filter(entry => entry.motor).length;
@@ -953,8 +1253,10 @@ function applyPasteText() {
       matched++;
     }
   });
+  userEditedRaceSlots = true;
   appState.raceTitle = "";
   EV_ODDS.clear();
+  clearActiveRaceSelection();
   renderRaceSlots();
   renderRaceSimulation();
   showToast(`${matched}艇分の出走表データを反映しました`);
@@ -1443,8 +1745,11 @@ async function init() {
           const rndSt = DATA.stadiums[Math.floor(Math.random() * DATA.stadiums.length)].jcd;
           setLineup(rndSt, picked);
         }
+        userEditedRaceSlots = true;
         appState.raceTitle = "";
         EV_ODDS.clear();
+        for (const id of ["race-wind-speed", "race-wave-height", "race-grade"]) document.getElementById(id).value = "";
+        clearActiveRaceSelection();
         renderRaceSlots();
         renderRaceSimulation();
       };
@@ -1461,6 +1766,7 @@ async function init() {
     renderCourseButtons();
     renderSinglePrediction();
     renderRaceSlots();
+    renderQuickExhibitionPanel();
     renderRaceSimulation();
     renderHeatmap();
     renderRankings();
@@ -1478,7 +1784,11 @@ async function init() {
         return null;
       }
     };
-    optional("today_races").then(renderToday);
+    initRaceDaySelector();
+    optional("today_races").then(officialData => {
+      OFFICIAL_TODAY_RAW = officialData;
+      return fetchAndRenderRaceDay(getJstDate(), { forceRefresh: false, autoSelect: true });
+    });
     initScreenshot();
     Promise.all([optional("model_params"), optional("model_eval"), optional("racer_features")])
       .then(([model, report, features]) => {
