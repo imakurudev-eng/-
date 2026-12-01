@@ -60,6 +60,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
@@ -344,6 +348,10 @@ button, input, select {
 
 .meta-chip strong {
   color: var(--ink);
+}
+
+.meta-chip:empty {
+  display: none;
 }
 
 /* Surface Cards */

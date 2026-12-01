@@ -1474,10 +1474,10 @@ async function init() {
     renderRankings();
     renderStaticAnalytics();
 
+    refreshDataLabels();
     document.getElementById("loading-state").hidden = true;
     document.getElementById("app-root").hidden = false;
 
-    refreshDataLabels();
     const optional = async name => {
       try {
         const response = await fetch(`./data/${name}.json`);
@@ -1515,7 +1515,9 @@ async function init() {
       renderRaceSimulation();
     });
   } catch (err) {
-    document.getElementById("loading-state").innerHTML =
+    const loadingEl = document.getElementById("loading-state");
+    loadingEl.hidden = false;
+    loadingEl.innerHTML =
       `<span style="color:var(--down);">データの読み込みに失敗しました (${err.message})。ページを再読み込みしてください。</span>`;
   }
 }
