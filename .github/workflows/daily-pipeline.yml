@@ -23,6 +23,7 @@ on:
       - 'index.html'
       - 'scripts/ocr/**'
       - 'scripts/stage_web_assets.sh'
+      - 'scripts/deploy_pages.sh'
       - '.github/workflows/daily-pipeline.yml'
 
 permissions:
@@ -182,19 +183,9 @@ jobs:
         with:
           name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/public
-      - name: Wait for the Pages artifact to be indexed
+      - name: Deploy the indexed artifact to GitHub Pages
+        id: deployment
         env:
           GH_TOKEN: ${{ github.token }}
           PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
-        run: |
-          for attempt in {1..12}; do
-            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT" --jq '.total_count')
-            if [[ "$count" == 1 ]]; then exit 0; fi
-            sleep 5
-          done
-          echo '::error::The Pages artifact is missing from the Actions API.'
-          exit 1
-      - uses: actions/deploy-pages@v4
-        id: deployment
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+        run: bash scripts/deploy_pages.sh
