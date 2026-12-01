@@ -136,16 +136,27 @@ jobs:
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
-      - name: Select Actions as the Pages source
+      - name: Wait for any branch-based Pages deployment
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')
-          if [ "$build_type" = legacy ]; then
-            if ! gh api --method PUT "repos/$GITHUB_REPOSITORY/pages" -f build_type=workflow --silent; then
-              echo '::warning::Pages still uses branch publishing. The Actions deployment will continue.'
-            fi
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')" != legacy ]; then
+            exit 0
           fi
+          head_sha=$(git rev-parse HEAD)
+          for attempt in {1..36}; do
+            build=$(gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest")
+            status=$(jq -r .status <<< "$build")
+            commit=$(jq -r .commit <<< "$build")
+            if [[ "$status" == built || "$status" == errored ]] &&
+              [[ "$EVENT_NAME" != push || "$commit" == "$head_sha" ]]; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::The branch-based Pages build has not settled.'
+          exit 1
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
