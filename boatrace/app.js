@@ -1,4 +1,4 @@
-import { explainSingle, harville, normalizeWin, predictRace } from "./race-model.mjs";
+import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=3";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -571,7 +571,6 @@ function renderSinglePrediction() {
 }
 
 /* ---------- View 2: 6-Boat Full Race Simulator ---------- */
-const NO_COUNTS = [0, 0, 0, 0];
 const EV_ODDS = new Map();
 const WIND_VALUES = [0.5, 2.5, 4.5, 6];
 const JST_DATE = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", dateStyle: "short" });
@@ -597,20 +596,9 @@ function raceGrade(title, racers) {
 }
 
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave) {
-  const neutral = [0, 0, 0, 0, .17];
-  const courseStats = racer.courses?.[course - 1];
-  const windows = [...(racer.features?.[course - 1] ?? [neutral, neutral]),
-    racer.features && courseStats ? courseStats.slice(0, 5) : neutral];
-  const local = LOCAL[racer.reg]?.[stadium.jcd];
-  return [
-    [windows, racer.eff_wr ?? 5.45, racer.ability ?? 0],
-    stadium.history?.[course - 1] ?? NO_COUNTS,
-    stadium.season_history?.[season]?.[course - 1] ?? NO_COUNTS,
-    local?.slice(5, 8) ?? [0, 0, 0],
-    racer.entryChanges?.[frame - 1] ?? 0,
-    (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd),
-    grade, wind ?? stadium.weather_proxy?.[0] ?? stadium.wind, wave ?? stadium.weather_proxy?.[1] ?? stadium.wave,
-  ];
+  const home = (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd);
+  return assembleModelContext(racer, stadium, course, frame, season, grade, wind, wave,
+    LOCAL[racer.reg]?.[stadium.jcd], home);
 }
 
 function inputValue(el) {
@@ -689,7 +677,7 @@ function updateEv(input) {
   const odds = inputValue(input);
   const output = input.nextElementSibling;
   const ev = odds === null ? null : Number(input.dataset.prob) * odds;
-  output.textContent = ev === null ? "" : `EV ${ev.toFixed(2)}${ev >= 1 ? " · 妙味あり" : ""}`;
+  output.textContent = ev === null ? "" : `EV ${ev.toFixed(2)}${ev >= 1 ? " · 推定1.00以上" : ""}`;
   input.closest(".ev-control").classList.toggle("has-value", ev >= 1);
 }
 
@@ -698,48 +686,46 @@ function renderRaceSimulation() {
   const racers = appState.raceSlots.map(getSlotRacer);
   const slots = appState.raceSlots.map((s, i) => [i + 1, s.course ?? i + 1, s.motor, s.exh, s.hullRate ?? null]);
   const times = slots.map(s => s[3]).filter(v => v !== null);
-  const live = times.length >= 2;
-  const fastest = live ? Math.min(...times) : null;
+  const fraction = liveFraction(times.length);
+  const fastest = times.length ? Math.min(...times) : null;
   const weather = inputValue(document.getElementById("race-wind-speed"));
   const wave = inputValue(document.getElementById("race-wave-height"));
   const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers);
   const legacyWind = appState.raceWind ? WIND_VALUES[Object.keys(DATA.wind).indexOf(appState.raceWind)] : null;
   const contexts = slots.map(([frame, course], i) => modelContext(
     racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave));
-  let pre, prediction, withoutExhibitionDifferences;
-  if (MODEL) {
-    pre = predictRace(MODEL, slots, contexts, "pre");
-    prediction = live ? predictRace(MODEL, slots, contexts, "live") : pre;
-    if (live) {
-      const tied = slots.map(([frame, course, motor, time, hull]) => [frame, course, motor, time === null ? null : fastest, hull]);
-      withoutExhibitionDifferences = predictRace(MODEL, tied, contexts, "live");
+  const withoutExhibition = slots.map(([frame, course, motor, , hull]) => [frame, course, motor, null, hull]);
+  const fallback = useExhibition => {
+    const raw = slots.map(([, course, motor, time], i) => {
+      const delta = time !== null && fastest !== null ? time - fastest : null;
+      const exhRank = useExhibition && delta !== null ? delta < .001 ? "best" : delta < .035 ? "close" : "slow" : "";
+      const known = racerById.get(racers[i].reg);
+      if (!known) return DATA.params.nat_baseline[course].win;
+      return predictOne(known, stadium.jcd, course, {
+        season: appState.raceSeason, wind: appState.raceWind, exhRank, motor2ren: motor,
+      }).win / 100;
+    });
+    return harville(normalizeWin(raw));
+  };
+  const before = MODEL ? predictRace(MODEL, withoutExhibition, contexts) : summarizeRace(fallback(false));
+  let race = before;
+  if (fraction > 0) {
+    if (MODEL) {
+      race = predictRace(MODEL, slots, contexts);
+    } else {
+      const pre = fallback(false);
+      const live = fallback(true);
+      race = summarizeRace(pre.map((p, i) => (1 - fraction) * p + fraction * live[i]));
     }
-  } else {
-    const fallback = useExhibition => {
-      const raw = slots.map(([, course, motor, time], i) => {
-        const delta = time !== null && fastest !== null ? time - fastest : null;
-        const exhRank = useExhibition && delta !== null ? delta < .001 ? "best" : delta < .035 ? "close" : "slow" : "";
-        const known = racerById.get(racers[i].reg);
-        if (!known) return ["win", "top2", "top3"].map(k => DATA.params.nat_baseline[course][k]);
-        const row = predictOne(known, stadium.jcd, course, {
-          season: appState.raceSeason, wind: appState.raceWind, exhRank, motor2ren: motor,
-        });
-        return [row.win / 100, row.top2 / 100, row.top3 / 100];
-      });
-      const win = normalizeWin(raw.map(row => row[0]));
-      return raw.map((row, i) => [win[i], Math.max(win[i], row[1]), Math.max(win[i], row[1], row[2])]);
-    };
-    pre = fallback(false);
-    prediction = live ? fallback(true) : pre;
   }
-  document.getElementById("race-model-mode").textContent =
-    `${MODEL ? "" : "従来モデル · "}${live ? "直前モード" : "出走表モード"}${live && times.length < 6 ? `（展示 ${times.length}/6艇）` : ""}`;
-  const reference = withoutExhibitionDifferences ?? pre;
+  const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
+  const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
+  document.getElementById("race-model-mode").textContent = `${MODEL ? "" : "従来モデル · "}${mode}${count}`;
   const rows = slots.map(([frame, course, , time], i) => {
-    const [p, top2, top3] = prediction[i];
-    const delta = (p - reference[i][0]) * 100;
-    const clock = fastest !== null && time === fastest ? ' <span class="badge-soft badge-home">一番時計</span>' : "";
-    const move = live ? ` <span class="ev-delta" title="展示タイム差による変動"><span class="${delta < 0 ? "is-down" : "is-up"}">${delta >= 0 ? "+" : ""}${delta.toFixed(2)}pt</span></span>` : "";
+    const [p, top2, top3] = race.probabilities[i];
+    const delta = (p - before.probabilities[i][0]) * 100;
+    const clock = fastest !== null && time === fastest ? ' <span class="badge-soft badge-home">入力内最速</span>' : "";
+    const move = fraction > 0 ? ` <span class="ev-delta" title="出走表モードからの変動"><span class="${delta < 0 ? "is-down" : "is-up"}">${delta >= 0 ? "+" : ""}${delta.toFixed(2)}pt</span></span>` : "";
     const grade = escapeHTML(racers[i].grade);
     return `
       <tr>
@@ -758,7 +744,7 @@ function renderRaceSimulation() {
         <th class="r">単勝理論・EV</th><th class="r">2連対率</th><th class="r">3連対率</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
-  const { exacta, trifecta } = harville(prediction.map(row => row[0]));
+  const { exacta, trifecta } = race;
   const head = appState.trifectaHead;
   const filtered = head === "all" ? trifecta : trifecta.filter(row => String(row[2]) === head);
   const combo = ([code, p], withEv) => `
@@ -1152,8 +1138,14 @@ function renderEvaluation() {
     <thead><tr><th>対象</th><th>モデル</th><th>LogLoss</th><th>Brier</th><th>AUC</th><th>ECE</th>
     <th>1位的中</th><th>上位2艇内</th><th>1・2着順序的中</th></tr></thead>
     <tbody class="num">${rows.join("")}</tbody></table>`;
+  const ranking = EVALUATION.ranking;
+  const formatRank = (label, stats) =>
+    `${label} LogLoss ${stats.log_loss.toFixed(4)}・TOP15 平均予測 ${percent(stats.top15_mass)} / 実測 ${percent(stats.top15_hit)}`;
+  const detail = ranking ? `
+3連単（${ranking.active === "direct" ? "条件付きモデル" : "補正Harville"}） · ` +
+    [formatRank("出走表", ranking.deployed.equipment), formatRank("展示反映", ranking.deployed.exhibition)].join(" · ") : "";
   document.getElementById("eval-footnote").textContent =
-    `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R · 全モデル同一レース`;
+    `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}`;
 }
 
 function renderStaticAnalytics() {
@@ -1491,7 +1483,7 @@ async function init() {
     Promise.all([optional("model_params"), optional("model_eval"), optional("racer_features")])
       .then(([model, report, features]) => {
         const latest = DATA.meta.model_as_of;
-        if (model?.version === 2 && model.as_of === latest && features?.as_of === latest &&
+        if (model?.version === 3 && model.as_of === latest && features?.as_of === latest &&
             report?.history?.[1] === latest) {
           for (const racer of racerById.values()) racer.features = features.racers[racer.reg];
           MODEL = model;

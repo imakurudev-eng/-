@@ -27,12 +27,12 @@ function features(slot, meanMotor, meanHull, times, modelContext, target, prior,
   ];
 }
 
-export function predictBoat(model, weights, slot, context, motorMean, hullMean, times, live) {
+function boatScores(model, weights, slot, context, motorMean, hullMean, times, live) {
   const course = slot[1] - 1;
   return weights[course].map((row, target) => {
     const prior = model.prior[course][target];
     const values = features(slot, motorMean, hullMean, times, context, target, prior, live);
-    return sigmoid(row.reduce((sum, w, i) => sum + w * values[i], logit(prior)));
+    return row.reduce((sum, w, i) => sum + w * values[i], logit(prior));
   });
 }
 
@@ -51,41 +51,107 @@ export function normalizeWin(raw) {
   return adjusted.map(v => v / total);
 }
 
-export function predictRace(model, slots, contexts, mode) {
-  const live = mode === "live";
-  const weights = live ? model.live_weights : model.pre_race_weights;
-  const motors = slots.map(slot => slot[2]).filter(x => x !== null);
-  const times = slots.map(slot => slot[3]).filter(x => x !== null);
-  const hulls = slots.map(slot => slot[4]).filter(x => x !== null);
-  const mean = values => values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : 35;
-  const motorMean = mean(motors);
-  const hullMean = mean(hulls);
-  const raw = slots.map((slot, i) => predictBoat(model, weights, slot, contexts[i], motorMean, hullMean, times, live));
-  const normalized = normalizeWin(raw.map(row => row[0]));
-  return raw.map((row, i) => {
-    const win = normalized[i];
-    const top2 = Math.max(win, row[1]);
-    return [win, top2, Math.max(top2, row[2])];
-  });
+export function liveFraction(count) {
+  return count < 3 ? 0 : (count - 1) / 5;
+}
+
+export function assembleModelContext(racer, stadium, course, frame, season, grade, wind, wave, local, home) {
+  const neutral = [0, 0, 0, 0, .17];
+  const empty = [0, 0, 0, 0];
+  const courseStats = racer.courses?.[course - 1];
+  const windows = [...(racer.features?.[course - 1] ?? [neutral, neutral]),
+    racer.features && courseStats ? courseStats.slice(0, 5) : neutral];
+  return [
+    [windows, racer.eff_wr ?? 5.45, racer.ability ?? 0],
+    stadium.history?.[course - 1] ?? empty, stadium.season_history?.[season]?.[course - 1] ?? empty,
+    local?.slice(5, 8) ?? [0, 0, 0], racer.entryChanges?.[frame - 1] ?? 0, home,
+    grade, wind ?? stadium.weather_proxy?.[0] ?? stadium.wind, wave ?? stadium.weather_proxy?.[1] ?? stadium.wave,
+  ];
+}
+
+const orders = [];
+for (let i = 0; i < 6; i++) {
+  for (let j = 0; j < 6; j++) {
+    if (j === i) continue;
+    for (let k = 0; k < 6; k++) {
+      if (k !== i && k !== j) orders.push([i, j, k]);
+    }
+  }
+}
+
+export function finishDistribution(win, scores, heads) {
+  function conditional(head, previous) {
+    const z = win.map((p, i) => {
+      if (previous.includes(i)) return -Infinity;
+      let score = head[0] * Math.log(p) + head[1] * scores[i][1] + head[2] * scores[i][2];
+      if (i > 0) score += head[2 + i];
+      previous.forEach((j, step) => {
+        const gap = i - j;
+        const offset = 8 + 4 * step;
+        score += head[offset] * Number(gap > 0) + head[offset + 1] * Number(gap === 1) +
+          head[offset + 2] * Number(gap === -1) + head[offset + 3] * Math.abs(gap) / 5;
+      });
+      return score;
+    });
+    const max = Math.max(...z);
+    const strength = z.map(value => Math.exp(value - max));
+    const total = strength.reduce((sum, value) => sum + value, 0);
+    return strength.map(value => value / total);
+  }
+
+  const second = win.map((_, i) => conditional(heads[0], [i]));
+  const third = win.map((_, i) => win.map((_, j) => i === j ? null : conditional(heads[1], [i, j])));
+  return orders.map(([i, j, k]) => win[i] * second[i][j] * third[i][j][k]);
 }
 
 export function harville(win) {
-  const exacta = [];
-  const trifecta = [];
-  for (const [i, first] of win.entries()) {
-    for (const [j, second] of win.entries()) {
-      if (j === i) continue;
-      const pair = first * second / (1 - first);
-      exacta.push([`${i + 1}-${j + 1}`, pair, i + 1]);
-      for (const [k, third] of win.entries()) {
-        if (k === i || k === j) continue;
-        const p = pair * third / (1 - first - second);
-        trifecta.push([`${i + 1}-${j + 1}-${k + 1}`, p, i + 1]);
-      }
-    }
-  }
+  const neutral = win.map(() => [0, 0, 0]);
+  const heads = [12, 16].map(size => Array.from({ length: size }, (_, i) => Number(i === 0)));
+  return finishDistribution(win, neutral, heads);
+}
+
+export function summarizeRace(tickets) {
+  const probabilities = Array.from({ length: 6 }, () => [0, 0, 0]);
+  const pairs = new Map();
+  const trifecta = tickets.map((p, index) => {
+    const [i, j, k] = orders[index];
+    probabilities[i][0] += p;
+    probabilities[i][1] += p;
+    probabilities[i][2] += p;
+    probabilities[j][1] += p;
+    probabilities[j][2] += p;
+    probabilities[k][2] += p;
+    const code = `${i + 1}-${j + 1}`;
+    pairs.set(code, (pairs.get(code) ?? 0) + p);
+    return [`${code}-${k + 1}`, p, i + 1];
+  });
   const descending = (a, b) => b[1] - a[1];
-  return { exacta: exacta.sort(descending), trifecta: trifecta.sort(descending) };
+  const exacta = [...pairs].map(([code, p]) => [code, p, Number(code[0])]).sort(descending);
+  return { probabilities, exacta, trifecta: trifecta.sort(descending) };
+}
+
+export function predictRace(model, slots, contexts) {
+  const liveTimes = slots.map(slot => slot[3]).filter(x => x !== null);
+  const fraction = liveFraction(liveTimes.length);
+  const mean = values => {
+    const present = values.filter(x => x !== null);
+    return present.length ? present.reduce((sum, x) => sum + x, 0) / present.length : 35;
+  };
+  const motor = mean(slots.map(s => s[2]));
+  const hull = mean(slots.map(s => s[4]));
+  function tickets(mode) {
+    const live = mode === "live";
+    const weights = live ? model.live_weights : model.pre_race_weights;
+    const scores = slots.map((slot, i) => boatScores(model, weights, slot, contexts[i], motor, hull, liveTimes, live));
+    const win = normalizeWin(scores.map(row => sigmoid(row[0])));
+    return model.rank_heads ? finishDistribution(win, scores, model.rank_heads[mode]) : harville(win);
+  }
+
+  if (fraction === 0) return summarizeRace(tickets("pre"));
+  if (fraction === 1) return summarizeRace(tickets("live"));
+  const before = tickets("pre");
+  const after = tickets("live");
+  return summarizeRace(before.map((p, i) => (1 - fraction) * p + fraction * after[i]));
 }
 
 export function explainSingle(model, slot, modelContext) {
@@ -105,7 +171,7 @@ export function explainSingle(model, slot, modelContext) {
     ["気象・開催区分・機力", [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]],
     ["コース別切片", [0]],
   ];
-  const probabilities = predictBoat(model, model.pre_race_weights, slot, modelContext, mean, 35, [], false);
+  const probabilities = boatScores(model, model.pre_race_weights, slot, modelContext, mean, 35, [], false).map(sigmoid);
   const [win, top2, top3] = probabilities;
   return {
     win: win * 100,

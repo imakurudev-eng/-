@@ -1,46 +1,75 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { harville, normalizeWin, predictRace } from "../boatrace/race-model.mjs";
+import { assembleModelContext, harville, normalizeWin, predictRace, summarizeRace } from "../boatrace/race-model.mjs";
 
-const sum = (values) => values.reduce((total, value) => total + value, 0);
-const near = (actual, expected, label, tolerance = 1e-7) => {
+const sum = values => values.reduce((total, value) => total + value, 0);
+const near = (actual, expected, label, tolerance = 1e-9) => {
   assert.ok(Number.isFinite(actual) && Math.abs(actual - expected) < tolerance,
     `${label}: received ${actual}, expected ${expected}`);
 };
 
+function validate({ probabilities, exacta, trifecta }) {
+  for (const [rows, count] of [[exacta, 30], [trifecta, 120]]) {
+    assert.equal(rows.length, count);
+    assert.equal(new Set(rows.map(([code]) => code)).size, count);
+    near(sum(rows.map(([, p]) => p)), 1, "Ticket mass");
+    for (const [code, p] of rows) {
+      const boats = code.split("-");
+      assert.equal(boats.length, new Set(boats).size);
+      assert.ok(Number.isFinite(p) && p >= 0 && p <= 1);
+    }
+  }
+  assert.equal(probabilities.length, 6);
+  for (const [i, [win, top2, top3]] of probabilities.entries()) {
+    assert.ok([win, top2, top3].every(p => Number.isFinite(p) && p >= 0 && p <= 1));
+    assert.ok(win <= top2 && top2 <= top3);
+    near(sum(exacta.filter(row => row[2] === i + 1).map(([, p]) => p)), win, "Win from exacta");
+  }
+  for (const target of [0, 1, 2]) {
+    near(sum(probabilities.map(row => row[target])), target + 1, "Marginal mass");
+  }
+}
+
 const equal = normalizeWin([.5, .5, .5, .5, .5, .5]);
 equal.forEach(value => near(value, 1 / 6, "Uniform normalization"));
-const smoke = harville(equal);
-assert.equal(smoke.trifecta.length, 120);
-assert.equal(smoke.exacta.length, 30);
-near(sum(smoke.trifecta.map(([, p]) => p)), 1, "Harville sum");
+const uniform = harville(equal);
+uniform.forEach(p => near(p, 1 / 120, "Uniform ticket"));
+validate(summarizeRace(uniform));
+validate(summarizeRace(harville(normalizeWin([0, 0, 0, 0, 0, 1]))));
 
 if (process.argv[2]) {
   const [model, tests] = await Promise.all([
     readFile(process.argv[3] ?? new URL("../boatrace/data/model_params.json", import.meta.url), "utf8").then(JSON.parse),
     readFile(process.argv[2], "utf8").then(JSON.parse),
   ]);
-  assert.equal(model.version, 2, "Expected the equipment-aware model schema");
-  assert.ok(tests.length >= 6, "Expected both modes and edge-case fixtures");
-  for (const [i, test] of tests.entries()) {
-    const actual = predictRace(model, test.slots, test.contexts, test.mode);
-    for (const [boat, row] of actual.entries()) {
-      row.forEach((p, target) => {
-        const expected = test.probabilities[boat][target];
-        near(p, expected, `Case ${i}, boat ${boat + 1}, target ${target}`);
-        assert.equal((p * 100).toFixed(2), (expected * 100).toFixed(2));
-      });
-    }
-    const predictions = harville(actual.map(row => row[0]));
-    for (const kind of ["exacta", "trifecta"]) {
-      near(sum(predictions[kind].map(([, p]) => p)), 1, kind);
-      for (const [code, p] of predictions[kind]) {
-        near(p, test[kind][code], `Case ${i}, ${kind} ${code}`);
-        assert.equal((100 * p).toFixed(2), (100 * test[kind][code]).toFixed(2));
-      }
+  assert.equal(model.version, 3);
+  assert.ok(tests.length >= 7);
+  for (const [index, test] of tests.entries()) {
+    const assembled = test.contexts.map((ctx, i) => {
+      const [[windows, wr, ability], venue, seasonal, local, entry, home, grade, wind, wave] = ctx;
+      const [frame, course] = test.slots[i];
+      const bySlot = (slot, value) => Array.from({ length: 6 }, (_, j) => slot - 1 === j ? value : undefined);
+      const racer = { courses: bySlot(course, windows[2]), features: bySlot(course, windows.slice(0, 2)),
+        eff_wr: wr, ability, entryChanges: bySlot(frame, entry) };
+      const stadium = { history: bySlot(course, venue), season_history: { spring: bySlot(course, seasonal) },
+        weather_proxy: [wind, wave] };
+      return assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home);
+    });
+    assert.deepEqual(assembled, test.contexts);
+    const result = predictRace(model, test.slots, assembled);
+    validate(result);
+    result.probabilities.forEach((row, boat) => row.forEach((p, target) => {
+      const expected = test.probabilities[boat][target];
+      near(p, expected, `Case ${index}, boat ${boat + 1}, target ${target}`);
+      assert.equal((p * 100).toFixed(2), (expected * 100).toFixed(2));
+    }));
+    const byCode = [...result.trifecta].sort(([a], [b]) => a.localeCompare(b));
+    for (const [i, [code, p]] of byCode.entries()) {
+      near(p, test.tickets[i], `Case ${index}, ticket ${code}`);
+      assert.equal((p * 100).toFixed(2), (test.tickets[i] * 100).toFixed(2));
     }
   }
-  console.log(`Python ↔ JavaScript parity passed (${tests.length} races and both modes).`);
+  console.log(`Python ↔ JavaScript parity passed (${tests.length} fields and all 120 ordered finishes).`);
 } else {
-  console.log("Race normalization and Harville smoke checks passed.");
+  console.log("Race and ticket probability invariants passed.");
 }

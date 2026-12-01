@@ -6,7 +6,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from functools import lru_cache
-from itertools import groupby, permutations
+from itertools import groupby
 
 import numpy as np
 from scipy.optimize import minimize
@@ -14,6 +14,7 @@ from scipy.special import expit
 from scipy.stats import rankdata
 
 from fetch_results_and_programs import connect
+import rank_model as rank
 
 TARGETS = ("win", "top2", "top3")
 SEASONS = ("winter", "spring", "summer", "autumn")
@@ -164,7 +165,7 @@ class History:
         residual = [round(k / (local[0] + 32), 5) for k in local[5:]]
         wind, wave = self.weather_proxy(jcd)
         return (racer, self.venue.get((jcd, course), ZERO), self.season.get((jcd, season(day), course), ZERO),
-                residual, branch == BRANCHES[int(jcd) - 1], round(changed / (n + 24), 4), grade, wind, wave)
+                residual, round(changed / (n + 24), 4), branch == BRANCHES[int(jcd) - 1], grade, wind, wave)
 
     def add(self, fan, day, jcd, result):
         boats = [b for b in result["boats"] if b[3] is not None]
@@ -230,7 +231,7 @@ def joined_race(program, result, counters):
     return sorted(b.values()), k
 
 
-def dataset(db, fan, cutoff):
+def dataset(db, fan, cutoff, base_end):
     query = """SELECT k.race_date,k.jcd,k.rno,k.payload,b.payload FROM archive k
                LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
                WHERE k.kind='K' ORDER BY k.race_date,k.jcd,k.rno"""
@@ -258,13 +259,14 @@ def dataset(db, fan, cutoff):
             # K exhibition times are observations made before the start.
             # Include partial manual exhibition inputs in training using a
             # deterministic mask independent of performance and finish order.
-            if iso < cutoff and len(features) % 8 == 0:
+            if iso < base_end and len(features) % 8 == 0:
                 count = 2 + (len(features) // 8) % 4
                 start = (len(features) // 32) % 6
                 slots = [slot if (i - start) % 6 < count else [*slot[:3], None, slot[4]] for i, slot in enumerate(slots)]
             race_context = context(slots)
             contexts = [history.context(fan, day, jcd, r[1], grade, r[0], r[0]) for r in entries]
-            features.append([[vector(s, race_context, c, t) for t in range(3)] for s, c in zip(slots, contexts)])
+            features.append(np.asarray([[vector(s, race_context, c, t) for t in range(3)]
+                                        for s, c in zip(slots, contexts)], dtype=np.float32))
             labels.append([finish[r[1]][2] if isinstance(finish[r[1]][2], int) else 7 for r in entries])
             dates.append(iso)
             if iso >= cutoff and jcd not in examples and len(examples) < 4:
@@ -294,7 +296,7 @@ def fit(x, y, course, target):
     return result.x.round(7)
 
 
-def predict(weights, slots, contexts, mode):
+def predict_scores(weights, slots, contexts, mode):
     fixed = context(slots)
     predictions = []
     for slot, ctx in zip(slots, contexts):
@@ -302,7 +304,7 @@ def predict(weights, slots, contexts, mode):
         scores = []
         for target, coef in enumerate(weights[course]):
             features = vector(slot, fixed, ctx, target, mode == "live")
-            p = expit(logit(PRIOR[course, target]) + np.dot(coef, features[:len(coef)]))
+            p = logit(PRIOR[course, target]) + np.dot(coef, features[:len(coef)])
             scores.append(float(p))
         predictions.append(scores)
     return predictions
@@ -327,10 +329,18 @@ def displayed(predictions):
     return np.maximum.accumulate(p, axis=2)
 
 
-def combinations(win, size):
-    return [["-".join(str(i + 1) for i in order), float(np.prod(
-        [win[i] / (1 - sum(win[j] for j in order[:k])) for k, i in enumerate(order)]))]
-        for order in permutations(range(6), size)]
+def live_fraction(count):
+    return np.where(count < 3, 0., (count - 1) / 5)
+
+
+def race_prediction(model, slots, contexts):
+    fraction = float(live_fraction(sum(s[3] is not None for s in slots)))
+    predictions = []
+    for mode, key in (("pre", "pre_race_weights"), ("live", "live_weights")):
+        logits = np.array([predict_scores(model[key], slots, contexts, mode)])
+        heads = model["rank_heads"][mode]
+        predictions.append(rank.distribution(logits, normalize(expit(logits[:, :, 0])), heads))
+    return ((1-fraction)*predictions[0] + fraction*predictions[1])[0]
 
 
 def metrics(prob, places, target):
@@ -357,12 +367,15 @@ def train(db, fan):
     if first is None:
         raise RuntimeError("History is empty")
     cutoff = (date.fromisoformat(last) - timedelta(days=59)).isoformat()
-    x, place, dates, counts, examples = dataset(db, fan, cutoff)
-    train_mask, test_mask = dates < cutoff, dates >= cutoff
+    start = date.fromisoformat(cutoff)
+    validation = (start - timedelta(days=60)).isoformat()
+    calibration = (start - timedelta(days=90)).isoformat()
+    base_end = (start - timedelta(days=120)).isoformat()
+    x, place, dates, counts, examples = dataset(db, fan, cutoff, base_end)
+    train_mask, test_mask = dates < base_end, dates >= cutoff
     if train_mask.sum() < 1000 or test_mask.sum() < 1000:
         raise RuntimeError("Insufficient paired races for the fixed 60-day test")
     train_x, test_x = x[train_mask], x[test_mask]
-    del x
     train_y, test_y = place[train_mask], place[test_mask]
     weights = {}
     report = {}
@@ -384,29 +397,112 @@ def train(db, fan):
         p = expit(np.einsum("rctf,ctf->rct", test_x[..., columns], coef) + np.vectorize(logit)(PRIOR))
         scored = displayed(p)
         report[label] = {name: metrics(scored[:, :, i], test_y, i) for i, name in enumerate(TARGETS)}
-    model = {"version": 2, "as_of": last, "features": FEATURES, "prior": PRIOR.tolist(),
-             "pre_race_weights": weights["equipment"], "live_weights": weights["exhibition"]}
+    model = {"version": 3, "as_of": last, "features": FEATURES, "prior": PRIOR.tolist(),
+             "pre_race_weights": weights["equipment"], "live_weights": weights["exhibition"],
+             "rank_heads": {}}
+    selection = {}
+    assessments = {}
+    candidates = {}
+    head_rows = (dates >= base_end) & (dates < validation)
+    check_rows = (dates >= validation) & (dates < cutoff)
+    cal = dates[head_rows] >= calibration
+    for mode, key in (("pre", "pre_race_weights"), ("live", "live_weights")):
+        w = np.asarray(model[key])
+
+        def scores(rows):
+            z = np.einsum("rctf,ctf->rct", x[rows, ..., :w.shape[-1]], w) + np.vectorize(logit)(PRIOR)
+            return z, normalize(expit(z[:, :, 0]))
+
+        z, win = scores(head_rows)
+        head_y = place[head_rows]
+        power = rank.power_heads(win[cal], head_y[cal])
+        direct = rank.fit_heads(z, win, head_y, cal)
+        direct = rank.calibrate_concentration(z[cal], win[cal], head_y[cal], direct)
+        candidates[mode] = {"power": power, "direct": direct}
+        results = {}
+        validity = {}
+        for phase, rows in (("validation", check_rows), ("test", test_mask)):
+            z, win = scores(rows)
+            outcome = place[rows]
+            legacy = displayed(expit(z))
+            loss = {}
+            stages = {}
+            for name, heads in candidates[mode].items():
+                tickets = rank.distribution(z, win, heads)
+                stats, loss[name] = rank.rank_scores(tickets, outcome)
+                stats["marginal"] = {t: metrics(probs, outcome, i) for i, (t, probs) in
+                                     enumerate(zip(TARGETS, rank.marginal(tickets).transpose(2, 0, 1)))}
+                stages[name] = stats
+            standard = [[1.] + [0.] * 11, [1.] + [0.] * 15]
+            stages["original_harville"], _ = rank.rank_scores(rank.distribution(z, win, standard), outcome)
+            interval = rank.loss_interval(loss["direct"]-loss["power"], dates[rows])
+            stages["direct_minus_power_ci95"] = interval
+            old_ece = {TARGETS[i]: metrics(legacy[:, :, i], outcome, i)["ece"] for i in (1, 2)}
+            d = stages["direct"]
+            if phase == "validation":
+                validity = {"loss_difference_ci95": interval,
+                            "top15_gap": round(d["top15_mass"]-d["top15_hit"], 6),
+                            "marginal_ece_change": {t: round(d["marginal"][t]["ece"]-v, 6)
+                                                    for t, v in old_ece.items()}}
+            results[phase] = stages
+        selection[mode] = validity
+        assessments[mode] = results
+    # Select on the earlier 60 days only. The final 60 days never choose a model.
+    approved = all(s["loss_difference_ci95"][1] < 0 and abs(s["top15_gap"]) <= .02
+                   and max(s["marginal_ece_change"].values()) <= .005 for s in selection.values())
+    active = "direct" if approved else "power"
+    model["rank_method"] = active
+    model["rank_heads"] = {mode: by_name[active] for mode, by_name in candidates.items()}
+    test_tickets = {}
+    for mode, key in (("pre", "pre_race_weights"), ("live", "live_weights")):
+        w = np.asarray(model[key])
+        z = np.einsum("rctf,ctf->rct", test_x[..., :w.shape[-1]], w) + np.vectorize(logit)(PRIOR)
+        test_tickets[mode] = rank.distribution(z, normalize(expit(z[:, :, 0])), model["rank_heads"][mode])
+    fraction = live_fraction((test_x[:, :, 0, -1] == 0).sum(axis=1))[:, None]
+    mixed = (1-fraction)*test_tickets["pre"] + fraction*test_tickets["live"]
+    policies = {}
+    for label, tickets in (("equipment", test_tickets["pre"]), ("exhibition", mixed)):
+        policies[label], _ = rank.rank_scores(tickets, test_y)
+        marginals = rank.marginal(tickets)
+        report[label] = {t: metrics(marginals[:, :, i], test_y, i) for i, t in enumerate(TARGETS)}
     evaluation = {"history": [first, last], "test": [cutoff, last], "train_races": int(train_mask.sum()),
-                  "test_races": int(test_mask.sum()), "exclusions": dict(counts), "models": report}
+                  "test_races": int(test_mask.sum()), "exclusions": dict(counts), "models": report,
+                  "ranking": {"active": active, "head_start": base_end, "calibration_start": calibration,
+                              "validation_start": validation, "selection": selection, "comparison": assessments,
+                              "deployed": policies}}
+    return model, evaluation, parity_fixtures(model, examples.values())
+
+
+def parity_fixtures(model, examples):
     fixtures = []
-    for index, (slots, contexts) in enumerate(examples.values()):
+    for index, (slots, contexts) in enumerate(examples):
         if index == 0:
-            slots[0][2] = None
-            slots[0][3] = None
-            slots[1][4] = None
+            slots[0][2] = slots[1][4] = None
         if index == 1:
             slots[0][1], slots[1][1] = slots[1][1], slots[0][1]
         if index == 2:
             slots[0][2] = 0
-            for slot in slots[2:]:
-                slot[3] = None
-        for mode, key in (("pre", "pre_race_weights"), ("live", "live_weights")):
-            prediction = displayed([predict(model[key], slots, contexts, mode)])[0]
-            fixtures.append({"slots": slots, "contexts": contexts, "mode": mode,
-                             "probabilities": prediction.tolist(),
-                             "exacta": dict(combinations(prediction[:, 0], 2)),
-                             "trifecta": dict(combinations(prediction[:, 0], 3))})
-    return model, evaluation, fixtures
+        for count in range(7):
+            inputs = [list(s) for s in slots]
+            for i, s in enumerate(inputs):
+                s[3] = (s[3] or 6.8) if i < count else None
+            p = race_prediction(model, inputs, contexts)
+            fixtures.append({"slots": inputs, "contexts": contexts, "probabilities": rank.marginal(p[None])[0].tolist(),
+                             "tickets": p.tolist()})
+    return fixtures
+
+
+def verification_examples():
+    # Deliberately keep the home flag and the historical entry rate distinct.
+    # Use realistic feature values and both tagged and empty equipment fields.
+    slots = [[i, i, 28 + i, 6.64 + .03*i, 33 + i] for i in range(1, 7)]
+    contexts = [
+        (([[20+i, 3, 8, 11, .15+i/100]]*3, 4.8+i/5, 51+i),
+         [400, 90, 147, 160], [100, 17, 40, 57], [.02, -.06, .04],
+         i/100, i % 2 == 0, "general", 2.5, 1.5)
+        for i in range(1, 7)
+    ]
+    return [([list(slot) for slot in slots], contexts) for _ in range(3)]
 
 
 def main():
@@ -417,7 +513,12 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--db", default=".work/boatrace_history.sqlite")
     cli.add_argument("--work", default=".work", type=Path)
+    cli.add_argument("--verify-model", type=Path)
     args = cli.parse_args()
+    if args.verify_model:
+        model = json.loads(args.verify_model.read_text())
+        write_json(args.work / "parity.json", parity_fixtures(model, verification_examples()))
+        return
     db = connect(args.db)
     model, report, fixtures = train(db, FanHistory(db))
     for name, value in (("model_params", model), ("model_eval", report), ("parity", fixtures)):

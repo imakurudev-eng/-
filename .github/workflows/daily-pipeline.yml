@@ -22,6 +22,9 @@ on:
       - 'eva/**'
       - 'index.html'
       - 'scripts/ocr/**'
+      - 'scripts/train_models.py'
+      - 'scripts/rank_model.py'
+      - 'scripts/verify_parity.mjs'
       - 'scripts/stage_web_assets.sh'
       - 'scripts/deploy_pages.sh'
       - '.github/workflows/daily-pipeline.yml'
@@ -147,13 +150,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install prediction test dependencies
+        run: python -m pip install -r scripts/requirements.txt
       - name: Install locked browser OCR and font assets
         run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
       - name: Verify and stage the existing site root
         run: |
           node --check boatrace/app.js
           node --check boatrace/screenshot-ocr.mjs
-          node scripts/verify_parity.mjs
+          python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
+          node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
