@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import getproxies, proxy_bypass
@@ -83,8 +84,14 @@ def download(url, missing=False):
 
 
 def parallel(function, values):
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        yield from pool.map(function, values)
+    pending_items = iter(values)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        pending = {pool.submit(function, item) for item in islice(pending_items, 6)}
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield future.result()
+            pending.update(pool.submit(function, item) for item in islice(pending_items, len(done)))
 
 
 def unpack(payload, filename):

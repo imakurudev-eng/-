@@ -1,0 +1,22 @@
+name: Backfill a BOAT RACE history segment
+description: Fetch and store one quarter of the requested date range
+inputs:
+  segment:
+    description: Zero-based quarter of the date range
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Fetch and compress the segment
+      shell: bash
+      env:
+        SEGMENT: ${{ inputs.segment }}
+      run: |
+        python scripts/fetch_results_and_programs.py backfill --date "$BACKFILL_DATE" \
+          --months "$MONTHS" --chunk-days "$CHUNK_DAYS" --segment "$SEGMENT"
+        bash scripts/history_cache.sh pack
+    - name: Store backfill checkpoint in Actions Cache
+      uses: actions/cache/save@v4
+      with:
+        path: .work/boatrace_history.sqlite.gz
+        key: boatrace-history-v1-checkpoint-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.segment }}

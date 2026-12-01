@@ -3,7 +3,6 @@ import argparse
 import json
 import re
 import sqlite3
-import subprocess
 import unicodedata
 from datetime import date, timedelta
 
@@ -176,7 +175,7 @@ def main():
     parser.add_argument("--date", type=date.fromisoformat, default=today())
     parser.add_argument("--months", type=int, choices=range(12, 25), default=24)
     parser.add_argument("--chunk-days", type=int, choices=range(1, 91), default=30)
-    parser.add_argument("--release-checkpoints", action="store_true")
+    parser.add_argument("--segment", type=int, choices=range(4))
     parser.add_argument("--output", default="boatrace/data/today_races.json")
     args = parser.parse_args()
     if args.mode == "morning":
@@ -186,14 +185,14 @@ def main():
     if args.mode == "backfill":
         end = args.date - timedelta(days=1)
         timeline = list(days(months_ago(args.date, args.months), end))
-        previous_checkpoint = 0
-        for offset in range(0, len(timeline), args.chunk_days):
-            chunk = timeline[offset:offset + args.chunk_days]
+        segment = timeline
+        if args.segment is not None:
+            width = (len(timeline) + 3) // 4
+            segment = timeline[args.segment * width:(args.segment + 1) * width]
+        for offset in range(0, len(segment), args.chunk_days):
+            chunk = segment[offset:offset + args.chunk_days]
             print(f"Backfill {chunk[0]} to {chunk[-1]}", flush=True)
-            ingested = ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
-            if args.release_checkpoints and any(ingested.values()) and offset + len(chunk) - previous_checkpoint >= 180:
-                subprocess.run(["bash", "scripts/history_release.sh", "checkpoint"], check=True)
-                previous_checkpoint = offset + len(chunk)
+            ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
     else:
         end = args.date
         if not db.execute("SELECT 1 FROM ingested WHERE kind='K' LIMIT 1").fetchone():
@@ -211,8 +210,12 @@ def main():
         paired = db.execute("""SELECT COUNT(*) FROM ingested b JOIN ingested k USING(race_date)
                               WHERE b.kind='B' AND k.kind='K'""").fetchone()[0]
         print(f"{paired} paired archive days", flush=True)
-        if args.mode == "backfill" and paired < len(timeline) * 0.90:
-            raise RuntimeError("Fewer than 90% of requested days have paired official archives")
+        if args.mode == "backfill" and args.segment in (None, 3):
+            range_pairs = db.execute("""SELECT COUNT(*) FROM ingested b JOIN ingested k USING(race_date)
+                                        WHERE b.kind='B' AND k.kind='K' AND race_date BETWEEN ? AND ?""",
+                                     (str(timeline[0]), str(timeline[-1]))).fetchone()[0]
+            if range_pairs < len(timeline) * 0.90:
+                raise RuntimeError("Fewer than 90% of requested days have paired official archives")
     db.close()
 
 

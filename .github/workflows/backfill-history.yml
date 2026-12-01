@@ -15,7 +15,7 @@ on:
         default: 30
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: boatrace-history-and-data
@@ -27,7 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      GH_TOKEN: ${{ github.token }}
+      MONTHS: ${{ inputs.months }}
+      CHUNK_DAYS: ${{ inputs.chunk_days }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,16 +38,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y lhasa
-      - name: Restore previous history
+      - name: Restore most recently saved history
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/boatrace_history.sqlite.gz
+          key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            boatrace-history-v1-final-
+            boatrace-history-v1-checkpoint-
+      - name: Restore SQLite and fix the JST date for the entire backfill
         run: |
-          bash scripts/history_release.sh restore --optional
-          bash scripts/history_release.sh resume
-      - name: Ingest official B/K archive in date batches
-        env:
-          MONTHS: ${{ inputs.months }}
-          CHUNK_DAYS: ${{ inputs.chunk_days }}
-        run: python scripts/fetch_results_and_programs.py backfill --months "$MONTHS" --chunk-days "$CHUNK_DAYS" --release-checkpoints
-      - name: Store rolling snapshot
-        run: |
-          bash scripts/history_release.sh save
-          bash scripts/history_release.sh clear-checkpoint
+          bash scripts/history_cache.sh unpack --optional
+          echo "BACKFILL_DATE=$(TZ=Asia/Tokyo date +%F)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/backfill-segment
+        with:
+          segment: '0'
+      - uses: ./.github/actions/backfill-segment
+        with:
+          segment: '1'
+      - uses: ./.github/actions/backfill-segment
+        with:
+          segment: '2'
+      - uses: ./.github/actions/backfill-segment
+        with:
+          segment: '3'
+      - name: Store complete rolling history
+        uses: actions/cache/save@v4
+        with:
+          path: .work/boatrace_history.sqlite.gz
+          key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}

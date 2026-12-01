@@ -11,6 +11,10 @@ on:
         required: true
         type: choice
         options: [morning, evening]
+  workflow_run:
+    workflows: [Backfill BOAT RACE history]
+    types: [completed]
+    branches: [main]
   push:
     branches: [main]
     paths:
@@ -26,7 +30,9 @@ permissions:
 
 jobs:
   pipeline:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'push'
+    if: |
+      github.ref == 'refs/heads/main' && github.event_name != 'push' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
@@ -63,14 +69,27 @@ jobs:
             if [ "$attempt" -lt 4 ]; then sleep 120; fi
           done
           exit 1
+      - name: Restore rolling history cache
+        if: env.PHASE == 'evening'
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/boatrace_history.sqlite.gz
+          key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: boatrace-history-v1-final-
       - name: Update result history and official course tables
         if: env.PHASE == 'evening'
         run: |
-          bash scripts/history_release.sh restore
+          bash scripts/history_cache.sh unpack
           python scripts/fetch_results_and_programs.py daily
           python scripts/fetch_kibetsu.py
           python scripts/fetch_stadiums.py
-          bash scripts/history_release.sh save
+          bash scripts/history_cache.sh pack
+      - name: Store rolling history cache
+        if: env.PHASE == 'evening'
+        uses: actions/cache/save@v4
+        with:
+          path: .work/boatrace_history.sqlite.gz
+          key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Train and export
         if: env.PHASE == 'evening'
         run: |
