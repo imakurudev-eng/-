@@ -1,5 +1,5 @@
 import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=3";
-import { getJstDate, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261201-3";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261201-4";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -48,6 +48,8 @@ let EVALUATION = null;
 let TODAY = null;
 let OFFICIAL_TODAY_RAW = null;
 let ACTIVE_RACE = null;
+let ACTIVE_ENV = null;
+let envRequestSeq = 0;
 let userEditedRaceSlots = false;
 const RACE_DAY_CACHE = new Map();
 let LOCAL_COURSES = {};
@@ -629,6 +631,10 @@ function renderRaceSlots() {
       statBits.push(`<span class="${f > 0 || l > 0 ? "is-warn" : ""}">F${f}${l > 0 ? ` L${l}` : ""}</span>`);
     }
     if (slot.avgSt != null) statBits.push(`<span>平均ST ${slot.avgSt.toFixed(2)}</span>`);
+    if (slot.previewSt) {
+      const isF = String(slot.previewSt).startsWith("F") || (slot.previewStVal != null && slot.previewStVal < 0);
+      statBits.push(`<span class="${isF ? "is-warn" : ""}">展示ST ${escapeHTML(slot.previewSt)}</span>`);
+    }
     if (slot.natWr != null) statBits.push(`<span>全国 ${slot.natWr.toFixed(2)}</span>`);
     if (slot.locWr != null && slot.locWr > 0) statBits.push(`<span>当地 ${slot.locWr.toFixed(2)}</span>`);
 
@@ -639,14 +645,37 @@ function renderRaceSlots() {
     if (slot.hullNo != null) {
       equipBits.push(`<span>ボート #${slot.hullNo}${slot.hullTop3 != null ? ` ・ 3連 ${slot.hullTop3.toFixed(2)}%` : ""}</span>`);
     }
-    if (slot.tilt != null || (slot.parts && slot.parts.length)) {
-      const tiltStr = slot.tilt != null ? `チルト ${slot.tilt > 0 ? "+" : ""}${slot.tilt.toFixed(1)}` : "";
-      const partsStr = slot.parts?.length ? `部品 ${slot.parts.map(escapeHTML).join("・")}` : "";
-      equipBits.push(`<span>${[tiltStr, partsStr].filter(Boolean).join(" ・ ")}</span>`);
+    const tuningAlerts = [];
+    if (slot.tilt != null && Math.abs(slot.tilt) > 0.001) {
+      const t = `チルト ${slot.tilt > 0 ? "+" : ""}${slot.tilt.toFixed(1)}`;
+      tuningAlerts.push(slot.tilt >= 0.5 ? `<span class="equip-alert">${t}</span>` : t);
+    }
+    if (slot.weightAdj != null && slot.weightAdj > 0) {
+      tuningAlerts.push(`調整 +${slot.weightAdj.toFixed(1)}kg`);
+    }
+    if (slot.propeller) {
+      tuningAlerts.push(`<span class="equip-alert">プロペラ:${escapeHTML(slot.propeller)}</span>`);
+    }
+    if (slot.parts && slot.parts.length) {
+      tuningAlerts.push(`<span class="equip-alert">部品:${slot.parts.map(escapeHTML).join("・")}</span>`);
+    }
+    if (tuningAlerts.length) {
+      equipBits.push(`<span>${tuningAlerts.join(" ・ ")}</span>`);
     }
     if (slot.series) {
       equipBits.push(`<span>今節 ${escapeHTML(slot.series)}</span>`);
     }
+
+    const priorHtml = Array.isArray(slot.priorRuns) && slot.priorRuns.length
+      ? `<div class="prior-run-line num">${slot.priorRuns.map(pr => {
+        const placeCls = pr.place === 1 ? "is-good" : (pr.place != null && pr.place >= 7 ? "is-warn" : "");
+        const stPart = pr.stSource ? ` ST ${escapeHTML(pr.stSource)}` : "";
+        const exhPart = pr.exh != null
+          ? ` 展示${pr.exh.toFixed(2)}${pr.exhRank === 1 ? '<span class="is-good">(1位)</span>' : (pr.exhRank ? `(${pr.exhRank}位)` : "")}`
+          : "";
+        return `<span><strong>本日${pr.rno}R</strong> ${pr.course}C <span class="${placeCls}">${escapeHTML(pr.placeLabel)}</span>${stPart}${exhPart}</span>`;
+      }).join("")}</div>`
+      : "";
 
     el.innerHTML = `
       <div class="race-slot-top">
@@ -657,6 +686,7 @@ function renderRaceSlots() {
         </div>
       </div>
       ${statBits.length ? `<div class="racer-stat-line num">${statBits.join("")}</div>` : ""}
+      ${priorHtml}
       <div class="race-slot-meta">
         <label class="slot-mini-field"><span>進入</span><select class="mini-select" data-slot="course" aria-label="${frame}枠の進入コース">
           ${[1, 2, 3, 4, 5, 6].map(c => `<option value="${c}" ${c === (slot.course ?? frame) ? "selected" : ""}>${c}C</option>`).join("")}
@@ -795,6 +825,207 @@ function renderRaceSimulation() {
   document.getElementById("race-trifecta-grid").innerHTML = filtered.slice(0, 15).map(x => combo(x, true)).join("");
   document.getElementById("race-exacta-grid").innerHTML = exacta.slice(0, 6).map(x => combo(x, false)).join("");
   document.querySelectorAll("[data-ev-key]").forEach(updateEv);
+  renderRaceTactics(stadium, racers, slots, weather ?? legacyWind, wave);
+  renderRaceResultReview(race, mode);
+}
+
+function renderRaceTactics(stadium, racers, slots, windVal, waveVal) {
+  const panel = document.getElementById("race-tactics-panel");
+  if (!panel || !stadium) return;
+
+  const byCourse = new Map();
+  slots.forEach(([frame, course], i) => {
+    byCourse.set(course, { frame, course, slot: appState.raceSlots[i], racer: racers[i] });
+  });
+
+  const c1 = byCourse.get(1);
+  const c2 = byCourse.get(2);
+  const c3 = byCourse.get(3);
+  const c4 = byCourse.get(4);
+
+  const c1Adv = c1?.racer?.adv;
+  const c2Adv = c2?.racer?.adv;
+  const c3M = c3?.racer?.methods34;
+  const c4M = c4?.racer?.methods34;
+
+  const nige = c1Adv?.[0];
+  const sasare = c1Adv?.[1];
+  const makurare = c1Adv?.[2];
+  const nigashi = c2Adv?.[3];
+  const wallLabel = nigashi == null ? "" : (nigashi >= 58 ? "壁・強" : (nigashi <= 46 ? "壁・薄" : "標準"));
+
+  const c3Atk = c3M ? (c3M[0] + c3M[1]) : null;
+  const c4Atk = c4M ? (c4M[2] + c4M[3]) : null;
+  const c3St = c3?.slot?.avgSt ?? c3?.racer?.courses?.[2]?.[4] ?? c3?.racer?.st1y ?? null;
+  const c4St = c4?.slot?.avgSt ?? c4?.racer?.courses?.[3]?.[4] ?? c4?.racer?.st1y ?? null;
+
+  const alerts = [];
+
+  // F-hold alerts
+  const fHolders = appState.raceSlots
+    .map((s, i) => ({ frame: i + 1, name: shortRacerName(getSlotRacer(s).name), f: s.flying ?? 0 }))
+    .filter(x => x.f > 0);
+  if (fHolders.length) {
+    const hasInnerF = fHolders.some(x => x.frame === 1);
+    alerts.push(`<span class="alert-pill ${hasInnerF ? "is-danger" : "is-warn"}">F持ち警戒: ${fHolders.map(x => `${x.frame}枠${escapeHTML(x.name)}(F${x.f})`).join("・")}</span>`);
+  }
+
+  // Maezuke (front-entry) alerts for outer boats (4-6 frame)
+  const maezukeBoats = appState.raceSlots
+    .map((s, i) => ({ frame: i + 1, name: shortRacerName(getSlotRacer(s).name), pct: racerById.get(s.reg)?.adv?.[4] ?? 0 }))
+    .filter(x => x.frame >= 4 && x.pct >= 15);
+  if (maezukeBoats.length) {
+    alerts.push(`<span class="alert-pill is-warn">前付け警戒: ${maezukeBoats.map(x => `${x.frame}枠${escapeHTML(x.name)} ${x.pct.toFixed(0)}%`).join("・")}</span>`);
+  }
+
+  // Kado (4C) attack alert
+  if ((c4St != null && c3St != null && c3St - c4St >= 0.025) || (c4Atk != null && c4Atk >= 20)) {
+    const detail = c4St != null && c3St != null
+      ? `4C ST${c4St.toFixed(2)} vs 3C ST${c3St.toFixed(2)}`
+      : `4C捲り系 ${c4Atk.toFixed(1)}%`;
+    alerts.push(`<span class="alert-pill is-warn">4Cカド攻め注意（${detail}）</span>`);
+  }
+
+  // Wall strength alert
+  if (nigashi != null && nigashi <= 46) {
+    alerts.push(`<span class="alert-pill is-warn">2C壁薄い（逃がし率 ${nigashi.toFixed(1)}%）</span>`);
+  } else if (nige != null && nige >= 70 && nigashi != null && nigashi >= 58) {
+    alerts.push(`<span class="alert-pill is-up">イン鉄壁組合せ（1C逃げ${nige.toFixed(0)}% × 2C逃がし${nigashi.toFixed(0)}%）</span>`);
+  }
+
+  // Equipment & tuning alerts
+  const modBoats = appState.raceSlots
+    .map((s, i) => {
+      const tags = [];
+      if (s.propeller) tags.push(`ペラ${s.propeller}`);
+      if (s.parts?.length) tags.push(s.parts.join("・"));
+      if (s.tilt != null && s.tilt >= 0.5) tags.push(`チルト+${s.tilt.toFixed(1)}`);
+      return { frame: i + 1, tags };
+    })
+    .filter(x => x.tags.length);
+  if (modBoats.length) {
+    alerts.push(`<span class="alert-pill is-teal">整備・チルト: ${modBoats.map(x => `${x.frame}枠(${escapeHTML(x.tags.join("/"))})`).join("・")}</span>`);
+  }
+
+  // Preview start-display F alerts
+  const exhF = appState.raceSlots
+    .map((s, i) => ({ frame: i + 1, st: s.previewSt }))
+    .filter(x => x.st && String(x.st).startsWith("F"));
+  if (exhF.length) {
+    alerts.push(`<span class="alert-pill">展示F: ${exhF.map(x => `${x.frame}枠 ${escapeHTML(x.st)}`).join("・")}</span>`);
+  }
+
+  // Wind & wave alerts
+  if ((windVal != null && windVal >= 5) || (waveVal != null && waveVal >= 5)) {
+    const pv = ACTIVE_RACE?.race?.preview;
+    const rel = pv?.windRelation ? `・${pv.windRelation}` : "";
+    const windHint = pv?.windRelation === "向かい風" ? "捲り警戒" : (pv?.windRelation === "追い風" ? "差し・流れ注意" : "波乱注意");
+    alerts.push(`<span class="alert-pill is-danger">強風/高波（風${windVal ?? "-"}m${rel}・波${waveVal ?? "-"}cm：${windHint}）</span>`);
+  }
+
+  // Tide alert for tidal stadiums
+  if (ACTIVE_ENV?.tide && ACTIVE_RACE?.jcd === stadium.jcd) {
+    alerts.push(`<span class="alert-pill is-teal">潮位 ${escapeHTML(ACTIVE_ENV.tide.phase)}：${escapeHTML(ACTIVE_ENV.tide.racingHint)}</span>`);
+  }
+
+  panel.innerHTML = `
+    <div class="section-heading" style="margin-bottom:2px;">
+      <h2>展開・波乱警戒ポイント</h2>
+      <span class="section-sub">過去2年決まり手 × 当日F/整備/気象</span>
+    </div>
+    <div class="tactics-grid num">
+      <div class="tactics-box">
+        <span class="tactics-box-title">1Cイン逃げ × 2C壁</span>
+        <div>
+          <strong>${c1 ? `${c1.frame}枠 ${escapeHTML(shortRacerName(c1.racer.name))}` : "1C"}</strong>：
+          逃げ <strong>${nige != null ? nige.toFixed(1) + "%" : "—"}</strong>
+          <span class="section-sub" style="margin:0;">（差され ${sasare != null ? sasare.toFixed(1) + "%" : "—"} / 捲られ ${makurare != null ? makurare.toFixed(1) + "%" : "—"}）</span>
+        </div>
+        <div>
+          <strong>${c2 ? `${c2.frame}枠 ${escapeHTML(shortRacerName(c2.racer.name))}` : "2C"}</strong>：
+          2C逃がし率 <strong>${nigashi != null ? nigashi.toFixed(1) + "%" : "—"}</strong>${wallLabel ? ` <span class="badge-soft">${wallLabel}</span>` : ""}
+        </div>
+      </div>
+      <div class="tactics-box">
+        <span class="tactics-box-title">センター攻め手（3C・4Cカド）</span>
+        <div>
+          <strong>${c3 ? `${c3.frame}枠 ${escapeHTML(shortRacerName(c3.racer.name))}` : "3C"}</strong>：
+          3C捲り ${c3M ? c3M[0].toFixed(1) + "%" : "—"} / 捲差 ${c3M ? c3M[1].toFixed(1) + "%" : "—"}${c3St != null ? ` ・ ST ${c3St.toFixed(2)}` : ""}
+        </div>
+        <div>
+          <strong>${c4 ? `${c4.frame}枠 ${escapeHTML(shortRacerName(c4.racer.name))}` : "4C"}</strong>：
+          4C捲り ${c4M ? c4M[2].toFixed(1) + "%" : "—"} / 捲差 ${c4M ? c4M[3].toFixed(1) + "%" : "—"}${c4St != null ? ` ・ ST ${c4St.toFixed(2)}` : ""}
+        </div>
+      </div>
+    </div>
+    ${alerts.length ? `<div class="tactics-alerts">${alerts.join("")}</div>` : `<div class="section-sub" style="margin:0;">特段の波乱警戒フラグなし（標準的な枠なり想定）</div>`}
+  `;
+  panel.hidden = false;
+}
+
+function renderRaceResultReview(simRace, modeLabel) {
+  const card = document.getElementById("race-result-review");
+  if (!card) return;
+  const res = ACTIVE_RACE?.race?.result;
+  if (!ACTIVE_RACE || !res || !res.boats?.length) {
+    card.hidden = true;
+    card.innerHTML = "";
+    return;
+  }
+
+  const top3 = res.boats.filter(b => b.place != null && b.place <= 3);
+  const podiumHtml = top3.map(b => `
+    <span class="podium-item num">
+      <strong>${b.place}着</strong>
+      <span class="boat-pill b${b.frame}">${b.frame}</span>
+      <span>${escapeHTML(b.name || `登録${b.reg}`)}</span>
+      <span class="section-sub" style="margin:0;">(${b.course ?? b.frame}C${b.stSource ? ` ST ${escapeHTML(b.stSource)}` : ""})</span>
+    </span>
+  `).join("");
+
+  const payChips = [];
+  const winPay = res.payouts?.win?.[0];
+  const exPay = res.payouts?.exacta?.[0];
+  const triPay = res.payouts?.trifecta?.[0];
+  if (winPay?.amount != null) payChips.push(`<span class="badge-soft num">単勝 ${escapeHTML(winPay.combination)}：<strong>${winPay.amount.toLocaleString()}円</strong></span>`);
+  if (exPay?.amount != null) payChips.push(`<span class="badge-soft num">2連単 ${escapeHTML(exPay.combination)}：<strong>${exPay.amount.toLocaleString()}円</strong></span>`);
+  if (triPay?.amount != null) payChips.push(`<span class="badge-soft num">3連単 ${escapeHTML(triPay.combination)}：<strong>${triPay.amount.toLocaleString()}円</strong></span>`);
+  if (res.refunds?.length) payChips.push(`<span class="alert-pill is-danger">返還艇: ${res.refunds.join("・")}枠</span>`);
+
+  // Model verification against actual result
+  const checks = [];
+  const winner = top3.find(b => b.place === 1);
+  if (winner && simRace?.probabilities) {
+    const rankedWin = simRace.probabilities
+      .map((row, idx) => ({ frame: idx + 1, p: row[0] }))
+      .sort((a, b) => b.p - a.p);
+    const winRank = rankedWin.findIndex(x => x.frame === winner.frame) + 1;
+    const winProb = rankedWin[winRank - 1]?.p ?? 0;
+    const hitBadge = winRank === 1 ? '<span class="alert-pill is-up">本命1着的中</span>' : `<span class="badge-soft">モデル1着予測 ${winRank}位</span>`;
+    checks.push(`<div>1着 <strong>${winner.frame}枠</strong>：${hitBadge} （予測1着率 <strong>${(winProb * 100).toFixed(1)}%</strong> / 理論 ${(1 / Math.max(winProb, 1e-4)).toFixed(2)}倍）</div>`);
+  }
+  if (triPay?.combination && simRace?.trifecta) {
+    const triIdx = simRace.trifecta.findIndex(([code]) => code === triPay.combination);
+    if (triIdx >= 0) {
+      const [, pTri] = simRace.trifecta[triIdx];
+      const fairOdds = 1 / Math.max(pTri, 1e-6);
+      const actualOdds = triPay.amount != null ? triPay.amount / 100 : null;
+      const evStr = actualOdds != null ? ` ・ 実配当 ${actualOdds.toFixed(1)}倍（EV ${(pTri * actualOdds).toFixed(2)}）` : "";
+      checks.push(`<div>3連単 <strong class="mono">${escapeHTML(triPay.combination)}</strong>：モデル予測 <strong>${triIdx + 1}位</strong> / 120通り（確率 ${(pTri * 100).toFixed(2)}% / 理論 ${fairOdds.toFixed(1)}倍${evStr}）</div>`);
+    }
+  }
+
+  const venue = stadiumById.get(ACTIVE_RACE.jcd)?.name ?? ACTIVE_RACE.jcd;
+  card.innerHTML = `
+    <div class="section-heading" style="margin-bottom:8px;">
+      <h2>確定結果 ＆ AI予測の答え合わせ（${escapeHTML(venue)} ${ACTIVE_RACE.race.rno}R）</h2>
+      <span class="badge-soft">${res.technique ? `決まり手：${escapeHTML(res.technique)}` : "確定"} · ${escapeHTML(modeLabel)}</span>
+    </div>
+    <div class="result-podium">${podiumHtml}</div>
+    ${payChips.length ? `<div class="result-payouts">${payChips.join("")}</div>` : ""}
+    ${checks.length ? `<div class="result-model-check num">${checks.join("")}</div>` : ""}
+  `;
+  card.hidden = false;
 }
 
 function seasonFor(iso) {
@@ -881,7 +1112,8 @@ function renderRaceSummary() {
     return;
   }
   const { jcd, date, race } = ACTIVE_RACE;
-  const venue = stadiumById.get(jcd)?.name ?? jcd;
+  const stadium = stadiumById.get(jcd);
+  const venue = stadium?.name ?? jcd;
   const pv = race.preview;
   const chips = [];
   if (race.dayLabel) chips.push(`<span class="badge-soft">${escapeHTML(race.dayLabel)}</span>`);
@@ -890,11 +1122,54 @@ function renderRaceSummary() {
   if (race.finished) chips.push(`<span class="badge-soft">終了済</span>`);
   if (pv?.weather) chips.push(`<span class="badge-soft">${escapeHTML(pv.weather)}</span>`);
   if (pv?.windSpeed != null) {
-    const dir = pv.windDir ? ` ${escapeHTML(pv.windDir)}${pv.windRelation ? "・" + escapeHTML(pv.windRelation) : ""}` : "";
+    const rel = pv.windRelation && pv.windRelation !== pv.windDir ? `・${escapeHTML(pv.windRelation)}` : "";
+    const dir = pv.windDir ? ` ${escapeHTML(pv.windDir)}${rel}` : "";
     chips.push(`<span class="badge-soft num">風 ${pv.windSpeed}m${dir}</span>`);
+  } else if (ACTIVE_ENV?.forecast) {
+    const fc = ACTIVE_ENV.forecast;
+    chips.push(`<span class="badge-soft num">予報風 ${fc.windSpeed.toFixed(1)}m ${escapeHTML(fc.windDir)}（参考）</span>`);
+    chips.push(`<button type="button" id="apply-forecast-wind-btn" class="chip-btn forecast-apply-btn">予報風速を反映</button>`);
   }
   if (pv?.waveHeight != null) chips.push(`<span class="badge-soft num">波 ${pv.waveHeight}cm</span>`);
   if (pv?.exhCount) chips.push(`<span class="badge-soft num">API展示 ${pv.exhCount}/6艇あり</span>`);
+  if (ACTIVE_ENV?.tide) {
+    const td = ACTIVE_ENV.tide;
+    const hl = `満${td.highs.join("/")}/干${td.lows.join("/")}`;
+    chips.push(`<span class="badge-soft tide-chip num" title="${escapeHTML(td.racingHint)}">潮位: ${escapeHTML(td.phase)}（${hl} · 潮差${td.rangeCm}cm）</span>`);
+  }
+
+  // Same-day track bias (prior finished races at this venue)
+  const trend = computeVenueTrend(TODAY?.venues?.[jcd], race.rno);
+  let trendHtml = "";
+  if (trend && trend.validWinners >= 1) {
+    const label = trend.isPriorOnly
+      ? `本日ここまでの水面（${trend.fromRno}R〜${trend.toRno}R）`
+      : `本日の水面結果（${trend.fromRno}R〜${trend.toRno}R）`;
+    const rawDiff = stadium && trend.c1WinPct != null ? trend.c1WinPct - stadium.an_w[0] : null;
+    const c1Diff = rawDiff != null && Math.abs(rawDiff) < 0.05 ? 0 : rawDiff;
+    const c1DiffStr = c1Diff != null
+      ? ` <span class="${c1Diff >= 4 ? "is-up" : (c1Diff <= -4 ? "is-down" : "")}">(通年比 ${c1Diff >= 0 ? "+" : ""}${c1Diff.toFixed(1)}pt)</span>`
+      : "";
+    const techParts = ["逃げ", "差し", "まくり", "まくり差し", "抜き", "恵まれ"]
+      .filter(k => trend.techniques[k])
+      .map(k => `${k}${trend.techniques[k]}`);
+    const windTrend = trend.recentWinds.length >= 2
+      ? `直近風速 ${trend.recentWinds.map(w => `${w.rno}R:${w.speed}m`).join("→")}`
+      : "";
+    trendHtml = `
+      <div class="today-venue-trend num">
+        <div class="today-venue-trend-head">
+          <span>${escapeHTML(label)}</span>
+          <span>1C勝率 <strong>${trend.c1WinPct.toFixed(1)}%</strong> (${trend.c1Wins}/${trend.validWinners})${c1DiffStr}</span>
+        </div>
+        <div class="today-venue-trend-row">
+          ${techParts.length ? `<span>決まり手: ${escapeHTML(techParts.join("・"))}</span>` : ""}
+          ${trend.avgTrifecta != null ? `<span>3連単平均 ${trend.avgTrifecta.toLocaleString()}円（万舟${trend.manshuCount}回）</span>` : ""}
+          ${windTrend ? `<span>${escapeHTML(windTrend)}</span>` : ""}
+        </div>
+      </div>
+    `;
+  }
 
   const urls = race.officialUrls;
   box.innerHTML = `
@@ -907,17 +1182,29 @@ function renderRaceSummary() {
       <span class="section-sub num" style="margin:0;">${escapeHTML(TODAY?.sourceLabel || date)}</span>
     </div>
     <div class="race-summary-meta">${chips.join("")}</div>
+    ${trendHtml}
     <div class="official-links">
       <a class="ext-link-pill" href="${escapeHTML(urls.beforeinfo)}" target="_blank" rel="noopener noreferrer">公式 直前情報（展示）↗</a>
       <a class="ext-link-pill" href="${escapeHTML(urls.racelist)}" target="_blank" rel="noopener noreferrer">公式 出走表 ↗</a>
       <a class="ext-link-pill" href="${escapeHTML(urls.odds3t)}" target="_blank" rel="noopener noreferrer">公式 3連単オッズ ↗</a>
+      <a class="ext-link-pill" href="${escapeHTML(urls.stadiumHome)}" target="_blank" rel="noopener noreferrer">${escapeHTML(venue)}公式（オリジナル展示）↗</a>
     </div>
   `;
+  const fcBtn = box.querySelector("#apply-forecast-wind-btn");
+  if (fcBtn && ACTIVE_ENV?.forecast) {
+    fcBtn.onclick = () => {
+      document.getElementById("race-wind-speed").value = String(ACTIVE_ENV.forecast.windSpeed);
+      renderRaceSimulation();
+      showToast(`予報風速 ${ACTIVE_ENV.forecast.windSpeed.toFixed(1)}m を反映しました`);
+    };
+  }
   box.hidden = false;
 }
 
 function clearActiveRaceSelection() {
   ACTIVE_RACE = null;
+  ACTIVE_ENV = null;
+  envRequestSeq++;
   document.querySelectorAll("#today-race-buttons [aria-pressed=true]").forEach(button =>
     button.setAttribute("aria-pressed", "false"));
   renderRaceSummary();
@@ -927,11 +1214,13 @@ function clearActiveRaceSelection() {
 function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = false } = {}) {
   const prevExh = preserveExh ? appState.raceSlots.map(s => s.exh) : null;
   ACTIVE_RACE = { jcd, date, race };
+  ACTIVE_ENV = null;
   appState.raceJcd = jcd;
   appState.raceTitle = race.title || "";
   appState.raceSeason = seasonFor(date);
   appState.raceWind = "";
   appState.trifectaHead = "all";
+  const priorRunMap = getSameDayPriorRuns(TODAY?.venues?.[jcd], race.rno);
   appState.raceSlots = race.boats.map((b, i) => {
     const ocr = ocrEntries[i];
     return {
@@ -951,8 +1240,13 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       hullRate: b.hullRate,
       hullTop3: b.hullTop3 ?? matchingTop3(ocr?.hull, b.hullNo, b.hullRate),
       series: b.series,
+      previewSt: b.previewSt,
+      previewStVal: b.previewStVal,
+      weightAdj: b.weightAdj,
       tilt: b.tilt,
+      propeller: b.propeller,
       parts: b.parts,
+      priorRuns: priorRunMap.get(b.reg) || [],
       exh: prevExh ? prevExh[i] : null,
     };
   });
@@ -975,6 +1269,15 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
   renderRaceSlots();
   renderQuickExhibitionPanel();
   renderRaceSimulation();
+
+  // Asynchronously enrich with tide (12 tidal venues) and hourly forecast wind
+  const seq = ++envRequestSeq;
+  fetchVenueEnvironment(jcd, date, race.deadline).then(env => {
+    if (seq !== envRequestSeq || !ACTIVE_RACE || ACTIVE_RACE.jcd !== jcd || ACTIVE_RACE.race.rno !== race.rno) return;
+    ACTIVE_ENV = env;
+    renderRaceSummary();
+    renderRaceSimulation();
+  });
 }
 
 function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, autoSelect = true, preserveExh = false } = {}) {
