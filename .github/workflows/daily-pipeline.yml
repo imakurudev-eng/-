@@ -136,6 +136,16 @@ jobs:
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
+      - name: Select Actions as the Pages source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')
+          if [ "$build_type" = legacy ]; then
+            if ! gh api --method PUT "repos/$GITHUB_REPOSITORY/pages" -f build_type=workflow --silent; then
+              echo '::warning::Pages still uses branch publishing. The Actions deployment will continue.'
+            fi
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
