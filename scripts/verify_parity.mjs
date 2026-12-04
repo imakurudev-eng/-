@@ -42,18 +42,32 @@ if (process.argv[2]) {
     readFile(process.argv[3] ?? new URL("../boatrace/data/model_params.json", import.meta.url), "utf8").then(JSON.parse),
     readFile(process.argv[2], "utf8").then(JSON.parse),
   ]);
-  assert.equal(model.version, 3);
+  assert.ok(model.version === 3 || model.version === 4, `Unexpected model version: ${model.version}`);
   assert.ok(tests.length >= 7);
   for (const [index, test] of tests.entries()) {
     const assembled = test.contexts.map((ctx, i) => {
-      const [[windows, wr, ability], venue, seasonal, local, entry, home, grade, wind, wave] = ctx;
+      const [[windows, wr, ability], venue, seasonal, local, entry, home, grade, wind, wave, recent, tactical, direct] = ctx;
       const [frame, course] = test.slots[i];
       const bySlot = (slot, value) => Array.from({ length: 6 }, (_, j) => slot - 1 === j ? value : undefined);
-      const racer = { courses: bySlot(course, windows[2]), features: bySlot(course, windows.slice(0, 2)),
-        eff_wr: wr, ability, entryChanges: bySlot(frame, entry) };
-      const stadium = { history: bySlot(course, venue), season_history: { spring: bySlot(course, seasonal) },
-        weather_proxy: [wind, wave] };
-      return assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home);
+      const racer = {
+        courses: bySlot(course, windows[2]),
+        features: bySlot(course, windows.slice(0, 2)),
+        eff_wr: wr,
+        ability,
+        entryChanges: bySlot(frame, entry),
+      };
+      if (model.version >= 4) {
+        racer.recent = recent;
+        racer.tactical = tactical;
+      }
+      const stadium = {
+        history: bySlot(course, venue),
+        season_history: { spring: bySlot(course, seasonal) },
+        weather_proxy: [wind, wave],
+      };
+      return model.version >= 4
+        ? assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home, direct)
+        : assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home);
     });
     assert.deepEqual(assembled, test.contexts);
     const result = predictRace(model, test.slots, assembled);
@@ -69,7 +83,7 @@ if (process.argv[2]) {
       assert.equal((p * 100).toFixed(2), (test.tickets[i] * 100).toFixed(2));
     }
   }
-  console.log(`Python ↔ JavaScript parity passed (${tests.length} fields and all 120 ordered finishes).`);
+  console.log(`Python ↔ JavaScript v${model.version} parity passed (${tests.length} fields and all 120 ordered finishes).`);
 } else {
   console.log("Race and ticket probability invariants passed.");
 }

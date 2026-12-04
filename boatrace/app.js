@@ -1,4 +1,4 @@
-import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=3";
+import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=4";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261201-4";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
@@ -110,7 +110,7 @@ function predictOne(racer, jcd, course, opts = {}) {
     const ctx = modelContext(racer, s, course, course, opts.season, "general", wind);
     const motor = typeof opts.motor2ren === "number" && opts.motor2ren >= 0 && opts.motor2ren <= 100
       ? opts.motor2ren : null;
-    const forecast = explainSingle(MODEL, [course, course, motor, null, null], ctx);
+    const forecast = explainSingle(MODEL, [course, course, motor, null, null], ctx, s, opts.season || "");
     const locArr = LOCAL[racer.reg]?.[jcd];
     return {
       win: forecast.win, top2: forecast.top2, top3: forecast.top3,
@@ -604,8 +604,9 @@ function raceGrade(title, racers) {
 
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave) {
   const home = (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd);
+  const direct = LOCAL_COURSES[racer.reg]?.[stadium.jcd]?.[course - 1] ?? null;
   return assembleModelContext(racer, stadium, course, frame, season, grade, wind, wave,
-    LOCAL[racer.reg]?.[stadium.jcd], home);
+    LOCAL[racer.reg]?.[stadium.jcd], home, direct);
 }
 
 function inputValue(el) {
@@ -753,7 +754,18 @@ function updateEv(input) {
 function renderRaceSimulation() {
   const stadium = stadiumById.get(appState.raceJcd);
   const racers = appState.raceSlots.map(getSlotRacer);
-  const slots = appState.raceSlots.map((s, i) => [i + 1, s.course ?? i + 1, s.motor, s.exh, s.hullRate ?? null]);
+  const slots = appState.raceSlots.map((s, i) => [
+    i + 1,
+    s.course ?? i + 1,
+    s.motor,
+    s.exh,
+    s.hullRate ?? null,
+    s.natWr ?? null,
+    s.natTop2 ?? null,
+    s.locWr ?? null,
+    s.locTop2 ?? null,
+    s.series ?? "",
+  ]);
   const times = slots.map(s => s[3]).filter(v => v !== null);
   const fraction = liveFraction(times.length);
   const fastest = times.length ? Math.min(...times) : null;
@@ -763,7 +775,7 @@ function renderRaceSimulation() {
   const legacyWind = appState.raceWind ? WIND_VALUES[Object.keys(DATA.wind).indexOf(appState.raceWind)] : null;
   const contexts = slots.map(([frame, course], i) => modelContext(
     racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave));
-  const withoutExhibition = slots.map(([frame, course, motor, , hull]) => [frame, course, motor, null, hull]);
+  const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4)]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
       const delta = time !== null && fastest !== null ? time - fastest : null;
@@ -1232,7 +1244,9 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       late: b.late,
       avgSt: b.avgSt,
       natWr: b.natWr,
+      natTop2: b.natTop2,
       locWr: b.locWr,
+      locTop2: b.locTop2,
       motorNo: b.motorNo,
       motor: b.motor,
       motorTop3: b.motorTop3 ?? matchingTop3(ocr?.motor, b.motorNo, b.motor),
@@ -1726,10 +1740,17 @@ function refreshDataLabels() {
 function renderEvaluation() {
   if (!EVALUATION) return;
   const { test, train_races, test_races, models } = EVALUATION;
+  const isV4 = (EVALUATION.model_version ?? MODEL?.version ?? 3) >= 4;
+  const evalHeading = document.getElementById("eval-heading");
+  if (evalHeading) {
+    evalHeading.textContent = `ゼロリーク未来検証（未来60日 / ${test_races.toLocaleString()}R）`;
+  }
   const targets = [["win", "1着"], ["top2", "2連対"], ["top3", "3連対"]];
   const labels = [
     ["baseline", "コースのみ"], ["racer_venue_course", "選手×場×コース"],
-    ["motor", "＋モーター"], ["equipment", "＋ボート"], ["exhibition", "＋展示タイム"],
+    ["motor", "＋モーター"],
+    ["equipment", isV4 ? "v4 出走表（51特徴・条件付きロジット）" : "＋ボート"],
+    ["exhibition", isV4 ? "v4 直前モード（＋展示58特徴）" : "＋展示タイム"],
     ["motor_absolute_only", "モーター絶対値のみ"], ["motor_relative_only", "モーター相対値のみ"],
   ];
   const percent = p => `${(100 * p).toFixed(2)}%`;
@@ -1746,8 +1767,11 @@ function renderEvaluation() {
   const ranking = EVALUATION.ranking;
   const formatRank = (label, stats) =>
     `${label} LogLoss ${stats.log_loss.toFixed(4)}・TOP15 平均予測 ${percent(stats.top15_mass)} / 実測 ${percent(stats.top15_hit)}`;
+  const rankLabel = isV4
+    ? (ranking?.active === "direct" ? "v4 条件付き着順モデル" : "v4 補正Harville")
+    : (ranking?.active === "direct" ? "条件付きモデル" : "補正Harville");
   const detail = ranking ? `
-3連単（${ranking.active === "direct" ? "条件付きモデル" : "補正Harville"}） · ` +
+3連単（${rankLabel}） · ` +
     [formatRank("出走表", ranking.deployed.equipment), formatRank("展示反映", ranking.deployed.exhibition)].join(" · ") : "";
   document.getElementById("eval-footnote").textContent =
     `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}`;
@@ -2096,9 +2120,13 @@ async function init() {
     Promise.all([optional("model_params"), optional("model_eval"), optional("racer_features")])
       .then(([model, report, features]) => {
         const latest = DATA.meta.model_as_of;
-        if (model?.version === 3 && model.as_of === latest && features?.as_of === latest &&
+        if ((model?.version === 4 || model?.version === 3) && model.as_of === latest && features?.as_of === latest &&
             report?.history?.[1] === latest) {
-          for (const racer of racerById.values()) racer.features = features.racers[racer.reg];
+          for (const racer of racerById.values()) {
+            racer.features = features.racers[racer.reg];
+            if (features.recent) racer.recent = features.recent[racer.reg];
+            if (features.tactical) racer.tactical = features.tactical[racer.reg];
+          }
           MODEL = model;
           EVALUATION = report;
           document.getElementById("exh-select").hidden = true;

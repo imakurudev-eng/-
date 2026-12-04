@@ -123,6 +123,9 @@ def racer_rows(fan, history, day):
     period, active = eligible[-1]
     output = []
     model_features = {}
+    recent_features = {}
+    tactical_features = {}
+    day_ord = day.toordinal()
     for reg, name, kana, branch, grade, gender, age, ability, _, st, *_ in active:
         courses, features = [], []
         for c in range(1, 7):
@@ -141,8 +144,10 @@ def racer_rows(fan, history, day):
         output.append([reg, name, kana, branch, grade, gender, age, ability, round(wr, 3), round(wr, 3),
                        st, courses, advance, None, details, change])
         model_features[reg] = features
+        recent_features[reg] = history.recent_stats(reg, day_ord)
+        tactical_features[reg] = history.tactical(reg)
     output.sort(key=lambda row: (-row[8], row[0]))
-    return period, output, model_features
+    return period, output, model_features, recent_features, tactical_features
 
 
 def local_rows(history, active):
@@ -237,7 +242,7 @@ def export(db, work, output, as_of):
         history.add(fan, date.fromisoformat(iso), jcd, result)
         statistics.add(jcd, result, json.loads(b) if b else None)
 
-    period, racers, model_features = racer_rows(fan, history, y)
+    period, racers, model_features, recent_features, tactical_features = racer_rows(fan, history, y)
     local, direct = local_rows(history, {r[0] for r in racers})
     statistics.apply(data)
     venues(db, data, history, statistics)
@@ -250,7 +255,12 @@ def export(db, work, output, as_of):
     write_json(output / "boatrace_data.json", data)
     write_json(output / "local_affinity.json", {"_as_of": end, **local})
     write_json(output / "local_course_counts.json", {"as_of": end, "counts": direct})
-    write_json(output / "racer_features.json", {"as_of": end, "racers": model_features})
+    write_json(output / "racer_features.json", {
+        "as_of": end,
+        "racers": model_features,
+        "recent": recent_features,
+        "tactical": tactical_features,
+    })
     for name in ("model_params", "model_eval"):
         write_json(output / f"{name}.json", json.loads((work / f"{name}.json").read_text()))
     for name in ("boatrace_data", "local_affinity", "local_course_counts", "racer_features", "model_params", "model_eval"):
