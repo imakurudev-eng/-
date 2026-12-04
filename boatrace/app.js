@@ -1,4 +1,4 @@
-import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=4";
+import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=5";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261201-4";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
@@ -45,6 +45,7 @@ const sigmoid = (x) => (x >= 0 ? 1 / (1 + Math.exp(-x)) : Math.exp(x) / (1 + Mat
 let DATA = null;
 let MODEL = null;
 let EVALUATION = null;
+let EVAL_HISTORY = null;
 let TODAY = null;
 let OFFICIAL_TODAY_RAW = null;
 let ACTIVE_RACE = null;
@@ -602,11 +603,11 @@ function raceGrade(title, racers) {
   return "general";
 }
 
-function modelContext(racer, stadium, course, frame, season, grade, wind, wave) {
+function modelContext(racer, stadium, course, frame, season, grade, wind, wave, raceMeta) {
   const home = (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd);
   const direct = LOCAL_COURSES[racer.reg]?.[stadium.jcd]?.[course - 1] ?? null;
   return assembleModelContext(racer, stadium, course, frame, season, grade, wind, wave,
-    LOCAL[racer.reg]?.[stadium.jcd], home, direct);
+    LOCAL[racer.reg]?.[stadium.jcd], home, direct, raceMeta);
 }
 
 function inputValue(el) {
@@ -754,18 +755,36 @@ function updateEv(input) {
 function renderRaceSimulation() {
   const stadium = stadiumById.get(appState.raceJcd);
   const racers = appState.raceSlots.map(getSlotRacer);
-  const slots = appState.raceSlots.map((s, i) => [
-    i + 1,
-    s.course ?? i + 1,
-    s.motor,
-    s.exh,
-    s.hullRate ?? null,
-    s.natWr ?? null,
-    s.natTop2 ?? null,
-    s.locWr ?? null,
-    s.locTop2 ?? null,
-    s.series ?? "",
-  ]);
+  const pvRace = ACTIVE_RACE?.race?.preview;
+  const sub = ACTIVE_RACE?.race?.subtitle || "";
+  const isHighClass = /優勝|準優|ドリーム|選抜|特選|特別/.test(sub) ? 1 : 0;
+  const slots = appState.raceSlots.map((s, i) => {
+    const ext = [
+      s.flying ?? null, s.late ?? null, s.avgSt ?? null,
+      s.natTop3 ?? null, s.locTop3 ?? null, s.motorTop3 ?? null,
+      s.hullTop3 ?? null, s.weight ?? null, s.age ?? null,
+    ];
+    const hasExt = ext.some(v => v !== null);
+    const pvBoat = [
+      s.previewCourse ?? null, s.previewStVal ?? null, s.tilt ?? null,
+      s.weightAdj ?? null, s.propeller ? 1 : 0, Array.isArray(s.parts) ? s.parts.length : 0,
+    ];
+    const hasPvBoat = s.previewCourse != null || s.previewStVal != null || s.tilt != null || s.propeller || (s.parts && s.parts.length);
+    return [
+      i + 1,
+      s.course ?? i + 1,
+      s.motor,
+      s.exh,
+      s.hullRate ?? null,
+      s.natWr ?? null,
+      s.natTop2 ?? null,
+      s.locWr ?? null,
+      s.locTop2 ?? null,
+      s.series ?? "",
+      hasExt ? ext : null,
+      hasPvBoat ? pvBoat : null,
+    ];
+  });
   const times = slots.map(s => s[3]).filter(v => v !== null);
   const fraction = liveFraction(times.length);
   const fastest = times.length ? Math.min(...times) : null;
@@ -773,9 +792,16 @@ function renderRaceSimulation() {
   const wave = inputValue(document.getElementById("race-wave-height"));
   const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers);
   const legacyWind = appState.raceWind ? WIND_VALUES[Object.keys(DATA.wind).indexOf(appState.raceWind)] : null;
+  const raceMeta = [
+    isHighClass,
+    weather ?? pvRace?.windSpeed ?? null,
+    pvRace?.windDirCode ?? null,
+    wave ?? pvRace?.waveHeight ?? null,
+    pvRace?.waterTemp ?? null,
+  ];
   const contexts = slots.map(([frame, course], i) => modelContext(
-    racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave));
-  const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4)]);
+    racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave, raceMeta));
+  const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
       const delta = time !== null && fastest !== null ? time - fastest : null;
@@ -1243,10 +1269,14 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       flying: b.flying,
       late: b.late,
       avgSt: b.avgSt,
+      age: b.age,
+      weight: b.weight,
       natWr: b.natWr,
       natTop2: b.natTop2,
+      natTop3: b.natTop3,
       locWr: b.locWr,
       locTop2: b.locTop2,
+      locTop3: b.locTop3,
       motorNo: b.motorNo,
       motor: b.motor,
       motorTop3: b.motorTop3 ?? matchingTop3(ocr?.motor, b.motorNo, b.motor),
@@ -1254,6 +1284,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       hullRate: b.hullRate,
       hullTop3: b.hullTop3 ?? matchingTop3(ocr?.hull, b.hullNo, b.hullRate),
       series: b.series,
+      previewCourse: b.previewCourse,
       previewSt: b.previewSt,
       previewStVal: b.previewStVal,
       weightAdj: b.weightAdj,
@@ -1740,17 +1771,21 @@ function refreshDataLabels() {
 function renderEvaluation() {
   if (!EVALUATION) return;
   const { test, train_races, test_races, models } = EVALUATION;
-  const isV4 = (EVALUATION.model_version ?? MODEL?.version ?? 3) >= 4;
+  const ver = EVALUATION.model_version ?? MODEL?.version ?? 3;
   const evalHeading = document.getElementById("eval-heading");
   if (evalHeading) {
     evalHeading.textContent = `ゼロリーク未来検証（未来60日 / ${test_races.toLocaleString()}R）`;
   }
   const targets = [["win", "1着"], ["top2", "2連対"], ["top3", "3連対"]];
+  const preLabel = ver >= 5 ? "v5 出走表（66特徴・CondLogit＋残差GBDT）"
+    : (ver >= 4 ? "v4 出走表（51特徴・条件付きロジット）" : "＋ボート");
+  const liveLabel = ver >= 5 ? "v5 直前モード（93特徴・直前情報＋残差GBDT）"
+    : (ver >= 4 ? "v4 直前モード（＋展示58特徴）" : "＋展示タイム");
   const labels = [
     ["baseline", "コースのみ"], ["racer_venue_course", "選手×場×コース"],
     ["motor", "＋モーター"],
-    ["equipment", isV4 ? "v4 出走表（51特徴・条件付きロジット）" : "＋ボート"],
-    ["exhibition", isV4 ? "v4 直前モード（＋展示58特徴）" : "＋展示タイム"],
+    ["equipment", preLabel],
+    ["exhibition", liveLabel],
     ["motor_absolute_only", "モーター絶対値のみ"], ["motor_relative_only", "モーター相対値のみ"],
   ];
   const percent = p => `${(100 * p).toFixed(2)}%`;
@@ -1767,14 +1802,126 @@ function renderEvaluation() {
   const ranking = EVALUATION.ranking;
   const formatRank = (label, stats) =>
     `${label} LogLoss ${stats.log_loss.toFixed(4)}・TOP15 平均予測 ${percent(stats.top15_mass)} / 実測 ${percent(stats.top15_hit)}`;
-  const rankLabel = isV4
-    ? (ranking?.active === "direct" ? "v4 条件付き着順モデル" : "v4 補正Harville")
+  const rankLabel = ver >= 4
+    ? (ranking?.active === "direct" ? `v${ver} 条件付き着順モデル` : `v${ver} 補正Harville`)
     : (ranking?.active === "direct" ? "条件付きモデル" : "補正Harville");
   const detail = ranking ? `
 3連単（${rankLabel}） · ` +
     [formatRank("出走表", ranking.deployed.equipment), formatRank("展示反映", ranking.deployed.exhibition)].join(" · ") : "";
   document.getElementById("eval-footnote").textContent =
     `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}`;
+}
+
+function renderAutoLoopDashboard() {
+  const card = document.getElementById("eval-history-card");
+  if (!card) return;
+  const hist = EVAL_HISTORY;
+  const daily = hist?.daily;
+  if (!hist || !Array.isArray(daily) || !daily.length) {
+    card.hidden = true;
+    return;
+  }
+
+  const assets = hist.assets || {};
+  const promo = hist.promotion || {};
+  const r7 = hist.rolling7 || {};
+  const engName = name => (name === "hybrid_d3" ? "CondLogit＋残差GBDT(d3)"
+    : (name === "hybrid_d3_reg" ? "CondLogit＋強正則化GBDT(d3)" : "CondLogit線形"));
+  const preTrees = MODEL?.pre_gbdt?.trees?.length ?? 0;
+  const liveTrees = MODEL?.live_gbdt?.trees?.length ?? 0;
+
+  // Build 7-day rolling curves for live_top1 and live_t15
+  const series = daily.map((row, idx) => {
+    const win = daily.slice(Math.max(0, idx - 6), idx + 1);
+    const mean = key => win.reduce((s, x) => s + (x[key] ?? 0), 0) / win.length;
+    return {
+      date: row.date,
+      top1: mean("live_top1") * 100,
+      t15: mean("live_t15") * 100,
+      rawTop1: (row.live_top1 ?? 0) * 100,
+      rawT15: (row.live_t15 ?? 0) * 100,
+    };
+  });
+
+  const W = 720, H = 190, PL = 42, PR = 14, PT = 14, PB = 26;
+  const plotW = W - PL - PR;
+  const plotH = H - PT - PB;
+  const yMin = 42, yMax = 76;
+  const sx = i => PL + (series.length <= 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
+  const sy = v => PT + plotH * (1 - Math.max(0, Math.min(1, (v - yMin) / (yMax - yMin))));
+  const pathOf = key => series.map((d, i) => `${i === 0 ? "M" : "L"}${sx(i).toFixed(1)},${sy(d[key]).toFixed(1)}`).join(" ");
+
+  const gridLines = [45, 55, 65, 75].map(v => `
+    <line x1="${PL}" y1="${sy(v).toFixed(1)}" x2="${W - PR}" y2="${sy(v).toFixed(1)}" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3" />
+    <text x="${PL - 6}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.65">${v}%</text>
+  `).join("");
+
+  const labelIdx = [...new Set([0, Math.floor(series.length / 2), series.length - 1])];
+  const xLabels = labelIdx.map(i => `
+    <text x="${sx(i).toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : (i === series.length - 1 ? "end" : "middle")}" font-size="10" fill="currentColor" opacity="0.65">${series[i].date.slice(5)}</text>
+  `).join("");
+
+  const recentRows = daily.slice(-10).reverse().map(d => `
+    <tr>
+      <td class="mono">${escapeHTML(d.date)}</td>
+      <td class="r">${d.races}R</td>
+      <td class="r"><strong>${(d.live_top1 * 100).toFixed(1)}%</strong> <span class="c-row-sub">(${(d.pre_top1 * 100).toFixed(1)}%)</span></td>
+      <td class="r"><strong>${(d.live_t15 * 100).toFixed(1)}%</strong></td>
+      <td class="r">${d.live_auc.toFixed(4)}</td>
+      <td class="r">${d.live_3t_ll.toFixed(3)}</td>
+    </tr>`).join("");
+
+  card.innerHTML = `
+    <div class="section-heading">
+      <div>
+        <h2>自動データ収集・日次精度推移 ＆ 自己改善モニター</h2>
+        <div class="section-sub">毎日GitHub Actionsで無料公開データを自動蓄積・Champion/Challenger検証ゲートで劣化防止しながら自動更新</div>
+      </div>
+      <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 5} · ${promo.promoted !== false ? "自動昇格済" : "Champion維持"}</span>
+    </div>
+    <div class="autoloop-kpi-grid num">
+      <div class="autoloop-kpi">
+        <span class="autoloop-kpi-label">蓄積レース資産（自動収集）</span>
+        <span class="autoloop-kpi-val">${(assets.k_races ?? 0).toLocaleString()}R</span>
+        <span class="autoloop-kpi-sub">直前情報 ${(assets.p_races ?? 0).toLocaleString()}R · オリジナル展示 ${(assets.o_races ?? 0).toLocaleString()}R</span>
+      </div>
+      <div class="autoloop-kpi">
+        <span class="autoloop-kpi-label">直近${r7.days ?? 7}日 1着本命的中</span>
+        <span class="autoloop-kpi-val">${r7.live_top1 != null ? (r7.live_top1 * 100).toFixed(2) + "%" : "—"}</span>
+        <span class="autoloop-kpi-sub">3連単TOP15的中 ${r7.live_t15 != null ? (r7.live_t15 * 100).toFixed(2) + "%" : "—"}</span>
+      </div>
+      <div class="autoloop-kpi">
+        <span class="autoloop-kpi-label">直近${r7.days ?? 7}日 AUC / 3連単LL</span>
+        <span class="autoloop-kpi-val">${r7.live_auc != null ? r7.live_auc.toFixed(4) : "—"}</span>
+        <span class="autoloop-kpi-sub">3連単 LogLoss ${r7.live_3t_ll != null ? r7.live_3t_ll.toFixed(4) : "—"}</span>
+      </div>
+      <div class="autoloop-kpi">
+        <span class="autoloop-kpi-label">自動採用エンジン（Challenger勝者）</span>
+        <span class="autoloop-kpi-val" style="font-size:13.5px;">${escapeHTML(engName(promo.live_engine))}</span>
+        <span class="autoloop-kpi-sub">出走表 ${preTrees}木 / 直前 ${liveTrees}木 · 潮位 ${(assets.t_venue_days ?? 0).toLocaleString()}場日</span>
+      </div>
+    </div>
+    <div class="trend-chart-wrap">
+      <div class="trend-legend num">
+        <span><span class="trend-dot" style="background:var(--teal);"></span>3連単 TOP15 的中率（7日移動平均）</span>
+        <span><span class="trend-dot" style="background:var(--up);"></span>1着 本命的中率（7日移動平均）</span>
+        <span style="margin-left:auto;color:var(--ink-3);">集計 ${daily.length}日間（〜${escapeHTML(hist.as_of || daily[daily.length - 1].date)}）</span>
+      </div>
+      <svg class="trend-svg num" viewBox="0 0 ${W} ${H}" role="img" aria-label="日次的中率推移グラフ">
+        ${gridLines}
+        ${xLabels}
+        <path d="${pathOf("t15")}" fill="none" stroke="var(--teal)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+        <path d="${pathOf("top1")}" fill="none" stroke="var(--up)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
+      </svg>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th>日付</th><th class="r">対象R</th><th class="r">1着的中（展示/出走表）</th><th class="r">3連単TOP15</th><th class="r">1着AUC</th><th class="r">3連単LL</th></tr></thead>
+        <tbody class="num">${recentRows}</tbody>
+      </table>
+    </div>
+  `;
+  card.hidden = false;
 }
 
 function renderStaticAnalytics() {
@@ -2117,10 +2264,11 @@ async function init() {
       return fetchAndRenderRaceDay(getJstDate(), { forceRefresh: false, autoSelect: true });
     });
     initScreenshot();
-    Promise.all([optional("model_params"), optional("model_eval"), optional("racer_features")])
-      .then(([model, report, features]) => {
+    Promise.all([optional("model_params"), optional("model_eval"), optional("racer_features"), optional("eval_history")])
+      .then(([model, report, features, history]) => {
         const latest = DATA.meta.model_as_of;
-        if ((model?.version === 4 || model?.version === 3) && model.as_of === latest && features?.as_of === latest &&
+        if (history) EVAL_HISTORY = history;
+        if ([3, 4, 5].includes(model?.version) && model.as_of === latest && features?.as_of === latest &&
             report?.history?.[1] === latest) {
           for (const racer of racerById.values()) {
             racer.features = features.racers[racer.reg];
@@ -2133,9 +2281,11 @@ async function init() {
           refreshDataLabels();
           renderSinglePrediction();
           renderEvaluation();
+          renderAutoLoopDashboard();
           renderRaceSimulation();
         } else if (latest) {
           document.getElementById("eval-footnote").textContent = "検証結果の更新を確認中です。ページを再読み込みしてください。";
+          renderAutoLoopDashboard();
         }
       });
 

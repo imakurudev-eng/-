@@ -261,8 +261,19 @@ def export(db, work, output, as_of):
         "recent": recent_features,
         "tactical": tactical_features,
     })
-    for name in ("model_params", "model_eval"):
-        write_json(output / f"{name}.json", json.loads((work / f"{name}.json").read_text()))
+    promoted = (report.get("promotion") or {}).get("promoted", True)
+    champ_path = output / "model_params.json"
+    if not promoted and champ_path.exists():
+        champ = json.loads(champ_path.read_text())
+        if champ.get("version") == report.get("model_version"):
+            champ["as_of"] = end
+            write_json(champ_path, champ)
+            print(f"::warning::Regression guard kept previous Champion model ({report.get('promotion', {}).get('reason')})")
+        else:
+            write_json(champ_path, json.loads((work / "model_params.json").read_text()))
+    else:
+        write_json(champ_path, json.loads((work / "model_params.json").read_text()))
+    write_json(output / "model_eval.json", report)
     for name in ("boatrace_data", "local_affinity", "local_course_counts", "racer_features", "model_params", "model_eval"):
         size = len(gzip.compress((output / f"{name}.json").read_bytes(), mtime=0))
         print(f"{name}.json gzip: {size:,} bytes")

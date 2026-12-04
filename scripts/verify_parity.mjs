@@ -42,11 +42,11 @@ if (process.argv[2]) {
     readFile(process.argv[3] ?? new URL("../boatrace/data/model_params.json", import.meta.url), "utf8").then(JSON.parse),
     readFile(process.argv[2], "utf8").then(JSON.parse),
   ]);
-  assert.ok(model.version === 3 || model.version === 4, `Unexpected model version: ${model.version}`);
+  assert.ok([3, 4, 5].includes(model.version), `Unexpected model version: ${model.version}`);
   assert.ok(tests.length >= 7);
   for (const [index, test] of tests.entries()) {
     const assembled = test.contexts.map((ctx, i) => {
-      const [[windows, wr, ability], venue, seasonal, local, entry, home, grade, wind, wave, recent, tactical, direct] = ctx;
+      const [[windows, wr, ability], venue, seasonal, local, entry, home, grade, wind, wave, recent, tactical, direct, raceMeta] = ctx;
       const [frame, course] = test.slots[i];
       const bySlot = (slot, value) => Array.from({ length: 6 }, (_, j) => slot - 1 === j ? value : undefined);
       const racer = {
@@ -65,6 +65,9 @@ if (process.argv[2]) {
         season_history: { spring: bySlot(course, seasonal) },
         weather_proxy: [wind, wave],
       };
+      if (model.version >= 5) {
+        return assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home, direct, raceMeta);
+      }
       return model.version >= 4
         ? assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home, direct)
         : assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home);

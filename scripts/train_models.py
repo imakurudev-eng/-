@@ -1,4 +1,4 @@
-"""Walk-forward features, joint conditional-logit win model, v4 rank head and a frozen 60-day test."""
+"""BOATRATE v5: Walk-forward 93-feature CondLogit + Residual Softmax GBDT hybrid, v4 rank head, and Champion/Challenger auto-promotion."""
 import argparse
 import json
 import math
@@ -44,17 +44,32 @@ FEATURES = [
     "exh_z", "exh_vs_inside", "exh_vs_outside",
     # [53:58] Race dominance / seed-race structure
     "wr_vs_best_other", "wr_vs_c1", "field_std_wr", "is_fastest_exh", "motor_vs_best_other",
+    # [58:73] v5 Extended Program features (Pre & Live: F/L, avg ST, 3-ren rates, weight, age, class)
+    "flying_count", "c1_has_f", "inside_has_f", "late_count",
+    "prog_avg_st", "prog_avg_st_rel",
+    "nat_top3", "nat_top3_rel", "loc_top3",
+    "motor_top3", "motor_top3_rel", "boat_top3",
+    "weight_rel", "age_centered", "is_high_class",
+    # [73:93] v5 Live Beforeinfo features (Live only, strictly pre-race!)
+    "pv_course_changed", "pv_moved_in", "pv_c1_moved_out", "pv_any_moved_in",
+    "pv_st", "pv_st_f", "pv_st_rel", "pv_st_vs_in", "pv_st_vs_out",
+    "pv_tilt", "pv_tilt_high", "pv_tilt_rel", "pv_weight_adj",
+    "pv_has_prop", "pv_n_parts",
+    "pv_wind_speed", "pv_wave_height", "pv_headwind", "pv_tailwind", "pv_water_temp",
 ]
 EXH_COLS = {23, 24, 25, 50, 51, 52, 56}
-PRE_COLS = [i for i in range(len(FEATURES)) if i not in EXH_COLS]
+PV_COLS = set(range(73, 93))
+PRE_COLS = [i for i in range(len(FEATURES)) if i not in (EXH_COLS | PV_COLS)]
 LIVE_COLS = list(range(len(FEATURES)))
 EXH_MISSING_IDX = 25
 ABLATION_MODELS = (("baseline", 1), ("racer_venue_course", 17), ("motor", 20))
 SERIES_PTS = {"1": 10.0, "2": 8.0, "3": 6.0, "4": 4.0, "5": 2.0, "6": 1.0}
+HIGH_CLASS_KEYWORDS = ("優勝", "準優", "ドリーム", "選抜", "特選", "特別")
 ZERO = (0, 0, 0, 0)
 EMPTY = ([0, 0, 0, 0, 0.17],) * 3
 DEFAULT_RECENT = [0.0, 0.0, 0.0, 0.17, 0.0]
 DEFAULT_TACTICAL = [0.55, 0.54, 0.11, 0.10, 0.05]
+DEFAULT_RACE_META = [0, None, None, None, None]
 
 
 def season(day):
@@ -69,6 +84,10 @@ def meet_grade(title, genders):
     if re.search(r"女子|レディース|オールレディース|ヴィーナス|クイーンズ", title) or genders == ["F"] * 6:
         return "women"
     return "general"
+
+
+def is_high_class_subtitle(sub):
+    return 1 if (sub and any(k in sub for k in HIGH_CLASS_KEYWORDS)) else 0
 
 
 def logit(value):
@@ -132,7 +151,17 @@ def vector(slot, race_context, model_context, target, use_exhibition=True):
 
 
 def race_features(slots, contexts, use_exhibition=True):
-    """Build v4 58-feature tensor of shape (6, 3, 58) with entered-course neighbor interactions."""
+    """Build v5 93-feature tensor of shape (6, 3, 93). Indices 0..57 remain identical to v4.
+
+    Slot schema (len 5, 10, or 12):
+      [0..4]:  frame, course, motor, exh, hull
+      [5..9]:  progNatWr, progNat2r, progLocWr, progLoc2r, series
+      [10]:    ext = [flying, late, avgSt, natTop3, locTop3, motorTop3, boatTop3, weight, age] or None
+      [11]:    pv  = [pvCourse, pvSt, tilt, weightAdj, hasProp, nParts] or None
+    Context schema (len 9, 12, or 13):
+      [0..11]: exact v4 context
+      [12]:    raceMeta = [isHighClass, pvWind, pvWindDir, pvWave, pvWaterTemp]
+    """
     motors = [s[2] for s in slots if s[2] is not None]
     hulls = [s[4] for s in slots if s[4] is not None]
     mean_motor = sum(motors) / len(motors) if motors else 35.0
@@ -163,9 +192,9 @@ def race_features(slots, contexts, use_exhibition=True):
     ser_scores = [parse_series(s[9] if len(s) > 9 else None) for s in slots]
     mean_series = sum(ser_scores) / 6.0
 
-    recents = [c[9] if len(c) > 9 else DEFAULT_RECENT for c in contexts]
-    tacticals = [c[10] if len(c) > 10 else DEFAULT_TACTICAL for c in contexts]
-    directs = [c[11] if len(c) > 11 else ZERO for c in contexts]
+    recents = [c[9] if len(c) > 9 and c[9] is not None else DEFAULT_RECENT for c in contexts]
+    tacticals = [c[10] if len(c) > 10 and c[10] is not None else DEFAULT_TACTICAL for c in contexts]
+    directs = [c[11] if len(c) > 11 and c[11] is not None else ZERO for c in contexts]
 
     eff_sts = [0.5 * contexts[i][0][0][2][4] + 0.5 * recents[i][3] for i in range(6)]
     mean_st = sum(eff_sts) / 6.0
@@ -192,9 +221,73 @@ def race_features(slots, contexts, use_exhibition=True):
     motor_abs_all = [(s[2] - 35.0) / 10.0 if s[2] is not None else 0.0 for s in slots]
     c1_pwr = prog_wrs[c1_idx] if c1_idx is not None else mean_prog_wr
 
+    # v5 Extended Program aggregates [58:73]
+    exts = [s[10] if (len(s) > 10 and s[10] is not None) else None for s in slots]
+    flyings = [min(2.0, float(e[0])) if (e and e[0] is not None) else 0.0 for e in exts]
+    lates = [min(2.0, float(e[1])) if (e and e[1] is not None) else 0.0 for e in exts]
+    avg_sts = [float(e[2]) if (e and e[2] is not None and 0.05 <= e[2] <= 0.40) else None for e in exts]
+    valid_ast = [v for v in avg_sts if v is not None]
+    mean_ast = sum(valid_ast) / len(valid_ast) if valid_ast else 0.17
+
+    nat3s = [float(e[3]) if (e and e[3] is not None and e[3] > 0) else None for e in exts]
+    valid_n3 = [v for v in nat3s if v is not None]
+    mean_n3 = sum(valid_n3) / len(valid_n3) if valid_n3 else 50.0
+
+    mot3s = [float(e[5]) if (e and e[5] is not None and e[5] > 0) else None for e in exts]
+    valid_m3 = [v for v in mot3s if v is not None]
+    mean_m3 = sum(valid_m3) / len(valid_m3) if valid_m3 else 50.0
+
+    weights = [float(e[7]) if (e and e[7] is not None and 40.0 <= e[7] <= 70.0) else None for e in exts]
+    valid_wt = [v for v in weights if v is not None]
+    mean_wt = sum(valid_wt) / len(valid_wt) if valid_wt else 52.0
+
+    race_meta = contexts[0][12] if (len(contexts[0]) > 12 and contexts[0][12] is not None) else DEFAULT_RACE_META
+    is_high_class = 1.0 if race_meta[0] else 0.0
+    c1_has_f = 1.0 if (c1_idx is not None and flyings[c1_idx] > 0) else 0.0
+
+    # v5 Live Beforeinfo aggregates [73:93] (strictly zero when use_exhibition=False!)
+    pvs = [s[11] if (use_exhibition and len(s) > 11 and s[11] is not None) else None for s in slots]
+    has_pv = any(p is not None and (p[0] is not None or p[1] is not None or p[2] is not None) for p in pvs)
+    pv_courses = [
+        p[0] if (has_pv and p and p[0] in (1, 2, 3, 4, 5, 6)) else slots[i][0]
+        for i, p in enumerate(pvs)
+    ]
+    pv_c1_moved_out = 1.0 if (has_pv and pv_courses[0] != 1) else 0.0
+    pv_any_moved_in = 1.0 if (has_pv and any(pv_courses[k] < slots[k][0] for k in range(6))) else 0.0
+    pv_by_course = {pv_courses[k]: k for k in range(6)}
+
+    pv_sts_raw = [
+        max(-0.10, min(0.40, float(p[1]))) if (has_pv and p and p[1] is not None) else None
+        for p in pvs
+    ]
+    valid_pst = [v for v in pv_sts_raw if v is not None]
+    mean_pst = sum(valid_pst) / len(valid_pst) if valid_pst else 0.10
+
+    pv_tilts = [float(p[2]) if (has_pv and p and p[2] is not None) else 0.0 for p in pvs]
+    mean_tilt = sum(pv_tilts) / 6.0 if has_pv else 0.0
+
+    pv_ws = 0.0
+    pv_wv = 0.0
+    pv_hw = 0.0
+    pv_tw = 0.0
+    pv_wat = 0.0
+    if use_exhibition:
+        ws, wd, wv, wat = race_meta[1], race_meta[2], race_meta[3], race_meta[4]
+        if ws is not None:
+            pv_ws = (ws - 3.0) / 3.0
+            if wd is not None and wd != 17:
+                if 11 <= wd <= 15:
+                    pv_hw = ws / 5.0
+                elif 3 <= wd <= 7:
+                    pv_tw = ws / 5.0
+        if wv is not None:
+            pv_wv = (wv - 2.0) / 3.0
+        if wat is not None and 0.0 <= wat <= 40.0:
+            pv_wat = (wat - 18.0) / 10.0
+
     out = []
     for i, (slot, ctx) in enumerate(zip(slots, contexts)):
-        _, course, motor, exh, hull = slot[:5]
+        frame, course, motor, exh, hull = slot[:5]
         racer, venue, seasonal, local, entry, home, grade, wind, wave = ctx[:9]
         windows, wr, ability = racer
         has_exh = has_exh_race and exh is not None
@@ -228,6 +321,69 @@ def race_features(slots, contexts, use_exhibition=True):
         wr_vs_c1 = wr_vs_best_other if course == 1 else (p_wr - c1_pwr)
         max_other_mot = max(motor_abs_all[j] for j in range(6) if j != i)
         mot_vs_best_other = motor_abs_all[i] - max_other_mot
+
+        # Extended program per-boat [58:73]
+        e = exts[i]
+        inside_has_f = 1.0 if (in_idx is not None and flyings[in_idx] > 0) else 0.0
+        ast = avg_sts[i]
+        n3 = nat3s[i]
+        l3 = float(e[4]) if (e and e[4] is not None and e[4] > 0) else None
+        m3 = mot3s[i]
+        b3 = float(e[6]) if (e and e[6] is not None and e[6] > 0) else None
+        wt = weights[i]
+        age = float(e[8]) if (e and e[8] is not None and 15 <= e[8] <= 80) else None
+
+        ext_tail = [
+            flyings[i],
+            c1_has_f,
+            inside_has_f,
+            lates[i],
+            (0.17 - ast) * 10.0 if ast is not None else 0.0,
+            (mean_ast - ast) * 10.0 if ast is not None else 0.0,
+            (n3 - 50.0) / 20.0 if n3 is not None else 0.0,
+            (n3 - mean_n3) / 20.0 if n3 is not None else 0.0,
+            (l3 - 50.0) / 20.0 if l3 is not None else 0.0,
+            (m3 - 50.0) / 20.0 if m3 is not None else 0.0,
+            (m3 - mean_m3) / 20.0 if m3 is not None else 0.0,
+            (b3 - 50.0) / 20.0 if b3 is not None else 0.0,
+            (mean_wt - wt) / 3.0 if wt is not None else 0.0,
+            (age - 38.0) / 10.0 if age is not None else 0.0,
+            is_high_class,
+        ]
+
+        # Live beforeinfo per-boat [73:93]
+        p = pvs[i]
+        if has_pv and p is not None:
+            pc = pv_courses[i]
+            pst = pv_sts_raw[i]
+            pv_in = pv_by_course.get(pc - 1) if pc > 1 else None
+            pv_out = pv_by_course.get(pc + 1) if pc < 6 else None
+            pst_in = (pv_sts_raw[pv_in] - pst) * 10.0 if (pst is not None and pv_in is not None and pv_sts_raw[pv_in] is not None) else 0.0
+            pst_out = (pst - pv_sts_raw[pv_out]) * 10.0 if (pst is not None and pv_out is not None and pv_sts_raw[pv_out] is not None) else 0.0
+            pv_tail = [
+                1.0 if pc != frame else 0.0,
+                float(frame - pc),
+                pv_c1_moved_out,
+                pv_any_moved_in,
+                (0.10 - pst) * 10.0 if pst is not None else 0.0,
+                1.0 if (pst is not None and pst < 0.0) else 0.0,
+                (mean_pst - pst) * 10.0 if pst is not None else 0.0,
+                pst_in,
+                pst_out,
+                pv_tilts[i],
+                1.0 if pv_tilts[i] >= 0.5 else 0.0,
+                pv_tilts[i] - mean_tilt,
+                float(p[3]) if p[3] is not None else 0.0,
+                1.0 if p[4] else 0.0,
+                min(3.0, float(p[5])) if p[5] is not None else 0.0,
+                pv_ws,
+                pv_wv,
+                pv_hw,
+                pv_tw,
+                pv_wat,
+            ]
+        else:
+            pv_tail = [0.0] * 15 + [pv_ws, pv_wv, pv_hw, pv_tw, pv_wat]
 
         direct = directs[i]
         boat_rows = []
@@ -303,6 +459,9 @@ def race_features(slots, contexts, use_exhibition=True):
                 field_std_wr,
                 is_fastest_exh,
                 mot_vs_best_other,
+                # [58:73] Extended program + [73:93] Live beforeinfo
+                *ext_tail,
+                *pv_tail,
             ])
         out.append(boat_rows)
     return out
@@ -417,7 +576,7 @@ class History:
             round((fwd + 12.0 * 0.05) / (n_out + 12.0), 4),
         ]
 
-    def context(self, fan, day, jcd, r, grade, course, frame):
+    def context(self, fan, day, jcd, r, grade, course, frame, race_meta=None):
         racer, branch, _, _ = fan.racer(r, course, day.isoformat())
         n, changed, _, _ = self.entry.get((r, frame), ZERO)
         local = self.local.get((r, jcd), (0,) * 8)
@@ -436,6 +595,7 @@ class History:
             self.recent_stats(r, day.toordinal()),
             self.tactical(r),
             list(self.direct.get((r, jcd, course), ZERO)),
+            list(race_meta) if race_meta is not None else list(DEFAULT_RACE_META),
         )
 
     def add(self, fan, day, jcd, result):
@@ -527,9 +687,32 @@ def joined_race(program, result, counters):
     return sorted(b.values()), k
 
 
+def unpack_enrichment(entries, p_rec):
+    """Align strictly pre-race kind='P' enrichment to sorted B-file entries."""
+    if not p_rec:
+        return [None] * 6, [None] * 6, list(DEFAULT_RACE_META)
+    p_by_reg = {row[1]: row for row in (p_rec.get("b") or []) if len(row) >= 18}
+    exts, pvs = [], []
+    for r in entries:
+        pb = p_by_reg.get(r[1])
+        if pb:
+            exts.append([pb[4], pb[5], pb[6], pb[7], pb[8], pb[9], pb[10], pb[3], pb[2]])
+            pvs.append([pb[11], pb[12], pb[14], pb[15], pb[16], pb[17]])
+        else:
+            exts.append(None)
+            pvs.append(None)
+    pv_env = p_rec.get("pv") or [None] * 6
+    race_meta = [
+        is_high_class_subtitle(p_rec.get("sub")),
+        pv_env[0], pv_env[1], pv_env[2], pv_env[5],
+    ]
+    return exts, pvs, race_meta
+
+
 def dataset(db, fan, cutoff, base_end):
-    query = """SELECT k.race_date,k.jcd,k.rno,k.payload,b.payload FROM archive k
+    query = """SELECT k.race_date,k.jcd,k.rno,k.payload,b.payload,p.payload FROM archive k
                LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
+               LEFT JOIN archive p ON p.kind='P' AND (p.race_date,p.jcd,p.rno)=(k.race_date,k.jcd,k.rno)
                WHERE k.kind='K' ORDER BY k.race_date,k.jcd,k.rno"""
     history = History()
     features, labels, dates = [], [], []
@@ -538,7 +721,7 @@ def dataset(db, fan, cutoff, base_end):
     for iso, group in groupby(db.execute(query), lambda r: r[0]):
         day = date.fromisoformat(iso)
         results = []
-        for _, jcd, _, raw, b in group:
+        for _, jcd, _, raw, b, p_raw in group:
             result = json.loads(raw)
             results.append((jcd, result))
             program = json.loads(b) if b else None
@@ -550,23 +733,36 @@ def dataset(db, fan, cutoff, base_end):
                 counters["without_exhibition"] += 1
                 continue
             grade = meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries])
+            p_rec = json.loads(p_raw) if p_raw else None
+            if p_rec:
+                counters["with_enrichment"] += 1
+            exts, pvs, race_meta = unpack_enrichment(entries, p_rec)
             slots = [
-                [r[0], r[0], r[5], finish[r[1]][4], r[7], r[9], r[10], r[11], r[12], r[8]]
-                for r in entries
+                [r[0], r[0], r[5], finish[r[1]][4], r[7], r[9], r[10], r[11], r[12], r[8], exts[i], pvs[i]]
+                for i, r in enumerate(entries)
             ]
             # Same-race K course, ST, weather, payout and finish are never predictors.
-            # K exhibition times are observations made before the start.
-            # Include partial manual exhibition inputs in training using a
-            # deterministic mask independent of performance and finish order.
-            if iso < base_end and len(features) % 8 == 0:
-                count = 2 + (len(features) // 8) % 4
-                start = (len(features) // 32) % 6
-                slots = [slot if (i - start) % 6 < count else [*slot[:3], None, *slot[4:]] for i, slot in enumerate(slots)]
-            contexts = [history.context(fan, day, jcd, r[1], grade, r[0], r[0]) for r in entries]
+            # K exhibition times and P beforeinfo are observations made before the start.
+            # Deterministically mask partial exhibition / beforeinfo / ext-program in training
+            # so manual browser inputs stay accurately calibrated.
+            if iso < base_end:
+                idx = len(features)
+                if idx % 8 == 0:
+                    count = 2 + (idx // 8) % 4
+                    start = (idx // 32) % 6
+                    slots = [s if (i - start) % 6 < count else [*s[:3], None, *s[4:]] for i, s in enumerate(slots)]
+                elif idx % 8 == 4:
+                    # Simulate manual exhibition-only input (beforeinfo unavailable)
+                    slots = [[*s[:11], None] for s in slots]
+                    race_meta = [race_meta[0], None, None, None, None]
+                elif idx % 12 == 6:
+                    # Simulate manual lineup without extended program stats
+                    slots = [[*s[:10], None, s[11]] for s in slots]
+            contexts = [history.context(fan, day, jcd, r[1], grade, r[0], r[0], race_meta) for r in entries]
             features.append(np.asarray(race_features(slots, contexts, use_exhibition=True), dtype=np.float32))
             labels.append([finish[r[1]][2] if isinstance(finish[r[1]][2], int) else 7 for r in entries])
             dates.append(iso)
-            if iso >= cutoff and jcd not in examples and len(examples) < 4:
+            if iso >= cutoff and jcd not in examples and len(examples) < 5:
                 examples[jcd] = (slots, contexts)
         # Frozen holdout state. Even earlier holdout labels cannot change a test feature.
         if iso < cutoff:
@@ -619,6 +815,127 @@ def fit_conditional_logit_win(x_win, place, l2=0.0008):
     return result.x.reshape(6, f_dim).round(7)
 
 
+def export_trees(booster):
+    """Serialize LightGBM trees into compact exact-threshold arrays [feat, thresh, left, right, vals]."""
+    dump = booster.dump_model(num_iteration=booster.best_iteration)
+    trees = []
+    for info in dump["tree_info"]:
+        feat, thresh, left, right, vals = [], [], [], [], []
+
+        def walk(node):
+            if "leaf_value" in node:
+                idx = len(vals)
+                vals.append(round(float(node["leaf_value"]), 7))
+                return -(idx + 1)
+            idx = len(feat)
+            feat.append(int(node["split_feature"]))
+            thresh.append(float(node["threshold"]))
+            left.append(0)
+            right.append(0)
+            left[idx] = walk(node["left_child"])
+            right[idx] = walk(node["right_child"])
+            return idx
+
+        walk(info["tree_structure"])
+        trees.append([feat, thresh, left, right, vals])
+    return trees
+
+
+def eval_trees_batch(trees, x_mat):
+    """Vectorized float64 evaluation of exported trees (identical semantics to JS evalTrees)."""
+    n = len(x_mat)
+    if not trees:
+        return np.zeros(n, dtype=np.float64)
+    out = np.zeros(n, dtype=np.float64)
+    for feat, thresh, left, right, vals in trees:
+        nodes = np.zeros(n, dtype=np.int32)
+        f_arr = np.asarray(feat, dtype=np.int32)
+        t_arr = np.asarray(thresh, dtype=np.float64)
+        l_arr = np.asarray(left, dtype=np.int32)
+        r_arr = np.asarray(right, dtype=np.int32)
+        v_arr = np.asarray(vals, dtype=np.float64)
+        active = np.arange(n)
+        while len(active):
+            cur = nodes[active]
+            go_left = x_mat[active, f_arr[cur]] <= t_arr[cur]
+            nxt = np.where(go_left, l_arr[cur], r_arr[cur])
+            done = nxt < 0
+            if np.any(done):
+                out[active[done]] += v_arr[-nxt[done] - 1]
+            active = active[~done]
+            nodes[active] = nxt[~done]
+    return out
+
+
+def eval_trees_row(trees, row):
+    """Single-boat float64 tree evaluation (bit-for-bit mirror of JS evalTrees)."""
+    if not trees:
+        return 0.0
+    total = 0.0
+    for feat, thresh, left, right, vals in trees:
+        node = 0
+        while node >= 0:
+            node = left[node] if row[feat[node]] <= thresh[node] else right[node]
+        total += vals[-node - 1]
+    return total
+
+
+def build_gbdt_matrix(x_slice, cols):
+    """Flatten (N, 6, F) with leading course index [0..5] into (N*6, 1+len(cols)) float64."""
+    n = len(x_slice)
+    c_col = np.broadcast_to(np.arange(6, dtype=np.float64)[None, :, None], (n, 6, 1))
+    f_mat = np.ascontiguousarray(x_slice[:, :, 0, cols], dtype=np.float64)
+    return np.concatenate([c_col, f_mat], axis=-1).reshape(n * 6, -1)
+
+
+def fit_residual_gbdt_softmax(x_tr, y_tr, init_tr, x_es, y_es, init_es, cols,
+                              n_trees=100, max_depth=3, num_leaves=7, lr=0.05, l2=15.0, min_child=200):
+    """Fit a compact Residual LightGBM optimizing exact 6-boat softmax cross-entropy on top of CondLogit."""
+    import lightgbm as lgb
+
+    f_tr = build_gbdt_matrix(x_tr, cols)
+    f_es = build_gbdt_matrix(x_es, cols)
+    y_tr_bin = (y_tr == 1).astype(np.float64).ravel()
+    y_es_bin = (y_es == 1).astype(np.float64).ravel()
+
+    def softmax_obj(preds, ds):
+        y = ds.get_label().reshape(-1, 6)
+        p = softmax(preds.reshape(-1, 6), axis=1)
+        grad = (p - y).ravel()
+        hess = np.maximum(1e-4, (p * (1.0 - p))).ravel()
+        return grad, hess
+
+    def softmax_eval(preds, ds):
+        y = ds.get_label().reshape(-1, 6)
+        z = preds.reshape(-1, 6)
+        lse = logsumexp(z, axis=1)
+        return "race_ce", float(np.mean(lse - (z * y).sum(axis=1))), False
+
+    dtrain = lgb.Dataset(f_tr, label=y_tr_bin, init_score=init_tr.astype(np.float64).ravel(), free_raw_data=False)
+    dval = lgb.Dataset(f_es, label=y_es_bin, init_score=init_es.astype(np.float64).ravel(), reference=dtrain, free_raw_data=False)
+    params = {
+        "boosting_type": "gbdt",
+        "objective": softmax_obj,
+        "max_depth": max_depth,
+        "num_leaves": num_leaves,
+        "learning_rate": lr,
+        "min_child_samples": min_child,
+        "reg_lambda": l2,
+        "reg_alpha": 1.0,
+        "subsample": 0.8,
+        "subsample_freq": 1,
+        "colsample_bytree": 0.7,
+        "verbose": -1,
+        "n_jobs": 4,
+        "seed": 42,
+    }
+    booster = lgb.train(
+        params, dtrain, num_boost_round=n_trees, valid_sets=[dval],
+        feval=softmax_eval, callbacks=[lgb.early_stopping(20, verbose=False)],
+    )
+    return export_trees(booster)
+
+
 def predict_scores(weights, slots, contexts, mode):
     fixed = context(slots)
     predictions = []
@@ -658,7 +975,8 @@ def live_fraction(count):
 
 def race_prediction(model, slots, contexts):
     fraction = float(live_fraction(sum(s[3] is not None for s in slots)))
-    if model.get("version", 3) < 4:
+    version = model.get("version", 3)
+    if version < 4:
         predictions = []
         for mode, key in (("pre", "pre_race_weights"), ("live", "live_weights")):
             logits = np.array([predict_scores(model[key], slots, contexts, mode)])
@@ -668,15 +986,18 @@ def race_prediction(model, slots, contexts):
 
     courses = np.array([[s[1] - 1 for s in slots]], dtype=np.int64)
     predictions = []
-    for mode, w_key, ww_key, t_key, c_key in (
-        ("pre", "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_cols"),
-        ("live", "live_weights", "live_win_weights", "live_win_temp", "live_cols"),
+    for mode, w_key, ww_key, t_key, c_key, gb_key in (
+        ("pre", "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_cols", "pre_gbdt"),
+        ("live", "live_weights", "live_win_weights", "live_win_temp", "live_cols", "live_gbdt"),
     ):
         feats = race_features(slots, contexts, use_exhibition=(mode == "live"))
         cols = model[c_key]
         w_bin = model[w_key]
         w_win = model[ww_key]
         temp = model[t_key]
+        gbdt = model.get(gb_key) if version >= 5 else None
+        alpha = gbdt["alpha"] if (gbdt and gbdt.get("trees")) else 0.0
+        trees = gbdt["trees"] if (gbdt and alpha > 0.0) else None
         scores = np.empty((1, 6, 3), dtype=np.float64)
         win_logits = np.empty((1, 6), dtype=np.float64)
         for i, slot in enumerate(slots):
@@ -685,7 +1006,11 @@ def race_prediction(model, slots, contexts):
                 fvec = feats[i][t]
                 scores[0, i, t] = logit(PRIOR[c, t]) + sum(coef * fvec[col] for coef, col in zip(w_bin[c][t], cols))
             fwin = feats[i][0]
-            win_logits[0, i] = temp * (math.log(PRIOR[c, 0]) + sum(coef * fwin[col] for coef, col in zip(w_win[c], cols)))
+            lin = math.log(PRIOR[c, 0]) + sum(coef * fwin[col] for coef, col in zip(w_win[c], cols))
+            if trees:
+                gb_row = [float(c)] + [fwin[col] for col in cols]
+                lin += alpha * eval_trees_row(trees, gb_row)
+            win_logits[0, i] = temp * lin
         win = softmax(win_logits, axis=1)
         predictions.append(rank.distribution_v4(scores, win_logits, win, model["rank_heads"][mode], courses=courses))
     return ((1.0 - fraction) * predictions[0] + fraction * predictions[1])[0]
@@ -710,7 +1035,53 @@ def metrics(prob, places, target):
         "ordered_top2_hit": exacta}.items()}
 
 
-def train(db, fan):
+def daily_breakdown(dates, pre_tickets, live_tickets, places):
+    """Per-day compact test accuracy breakdown for eval_history.json seeding."""
+    rows = []
+    pre_m = rank.marginal(pre_tickets)[:, :, 0]
+    live_m = rank.marginal(live_tickets)[:, :, 0]
+    for iso in sorted(set(dates.tolist())):
+        idx = dates == iso
+        y = places[idx]
+        n = int(idx.sum())
+        if n == 0:
+            continue
+        p_pre, p_live = pre_m[idx], live_m[idx]
+        t_pre, t_live = pre_tickets[idx], live_tickets[idx]
+        r_pre, _ = rank.rank_scores(t_pre, y)
+        r_live, _ = rank.rank_scores(t_live, y)
+        m_pre = metrics(p_pre, y, 0)
+        m_live = metrics(p_live, y, 0)
+        rows.append({
+            "date": iso,
+            "races": n,
+            "pre_top1": round(m_pre["top1_hit"], 5),
+            "live_top1": round(m_live["top1_hit"], 5),
+            "pre_t15": round(r_pre["top15_hit"], 5),
+            "live_t15": round(r_live["top15_hit"], 5),
+            "pre_win_ll": round(m_pre["log_loss"], 5),
+            "live_win_ll": round(m_live["log_loss"], 5),
+            "pre_3t_ll": round(r_pre["log_loss"], 5),
+            "live_3t_ll": round(r_live["log_loss"], 5),
+            "pre_auc": round(m_pre["auc"], 5),
+            "live_auc": round(m_live["auc"], 5),
+        })
+    return rows
+
+
+def db_asset_counts(db):
+    counts = dict(db.execute("SELECT kind, COUNT(*) FROM archive GROUP BY kind").fetchall())
+    days_by_kind = dict(db.execute("SELECT kind, COUNT(*) FROM ingested GROUP BY kind").fetchall())
+    return {
+        "k_races": int(counts.get("K", 0)),
+        "p_races": int(counts.get("P", 0)),
+        "t_venue_days": int(counts.get("T", 0)),
+        "o_races": int(counts.get("O", 0)),
+        "o_days": int(days_by_kind.get("O", 0)),
+    }
+
+
+def train(db, fan, champion_eval=None):
     first, last = db.execute("SELECT MIN(race_date),MAX(race_date) FROM ingested WHERE kind='K'").fetchone()
     if first is None:
         raise RuntimeError("History is empty")
@@ -747,13 +1118,25 @@ def train(db, fan):
         scored = displayed(p)
         report[label] = {name: metrics(scored[:, :, i], test_y, i) for i, name in enumerate(TARGETS)}
 
-    # v4 deployed pre-race (51f) and live (58f) models: binary per-course + joint softmax conditional logit
     head_rows = (dates >= base_end) & (dates < validation)
     check_rows = (dates >= validation) & (dates < cutoff)
     cal = dates[head_rows] >= calibration
+    es_mask = (dates >= base_end) & (dates < calibration)
+
     bin_weights = {}
     win_weights = {}
     win_temps = {}
+    gbdt_payloads = {}
+    challenger_report = {}
+    selection = {}
+    assessments = {}
+    candidates_rank = {}
+
+    challenger_specs = (
+        ("linear", None),
+        ("hybrid_d3", dict(n_trees=100, max_depth=3, num_leaves=7, lr=0.05, l2=15.0, min_child=200)),
+        ("hybrid_d3_reg", dict(n_trees=120, max_depth=3, num_leaves=7, lr=0.04, l2=25.0, min_child=250)),
+    )
 
     for mode, cols in (("pre", PRE_COLS), ("live", LIVE_COLS)):
         w_bin = np.array([
@@ -764,66 +1147,117 @@ def train(db, fan):
         w_win = fit_conditional_logit_win(
             np.ascontiguousarray(train_x[:, :, 0, cols], dtype=float), train_y, l2=0.0008
         )
-        # Calibrate win temperature on calibration slice only
-        x_cal = np.ascontiguousarray(x[head_rows][cal][:, :, 0, cols], dtype=float)
-        z_cal = np.einsum("rcf,cf->rc", x_cal, w_win) + prior_log_win
-        y_cal = np.argmin(place[head_rows][cal], axis=1)
-        rows_cal = np.arange(len(y_cal))
-        temp = minimize_scalar(
-            lambda t: np.mean(logsumexp(t * z_cal, axis=1) - t * z_cal[rows_cal, y_cal]),
-            bounds=(0.5, 1.5), method="bounded"
-        ).x
-        bin_weights[mode] = w_bin.tolist()
-        win_weights[mode] = w_win.tolist()
-        win_temps[mode] = round(float(temp), 8)
 
-    model = {
-        "version": 4,
-        "as_of": last,
-        "features": FEATURES,
-        "pre_cols": PRE_COLS,
-        "live_cols": LIVE_COLS,
-        "prior": PRIOR.tolist(),
-        "pre_race_weights": bin_weights["pre"],
-        "live_weights": bin_weights["live"],
-        "pre_win_weights": win_weights["pre"],
-        "live_win_weights": win_weights["live"],
-        "pre_win_temp": win_temps["pre"],
-        "live_win_temp": win_temps["live"],
-        "rank_heads": {},
-    }
-
-    selection = {}
-    assessments = {}
-    candidates = {}
-    for mode, cols, w_key, ww_key, t_key in (
-        ("pre", PRE_COLS, "pre_race_weights", "pre_win_weights", "pre_win_temp"),
-        ("live", LIVE_COLS, "live_weights", "live_win_weights", "live_win_temp"),
-    ):
-        w_bin = np.asarray(model[w_key], dtype=np.float64)
-        w_win = np.asarray(model[ww_key], dtype=np.float64)
-        temp = model[t_key]
-
-        def scores(rows):
+        def lin_scores(rows):
             xr = np.ascontiguousarray(x[rows][..., cols], dtype=np.float64)
             z = np.einsum("rctf,ctf->rct", xr, w_bin) + prior_logits
-            wl = temp * (np.einsum("rcf,cf->rc", xr[:, :, 0, :], w_win) + prior_log_win)
+            wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], w_win) + prior_log_win
+            return z, wl
+
+        _, wl_tr = lin_scores(train_mask)
+        _, wl_es = lin_scores(es_mask)
+        z_hd, wl_hd_lin = lin_scores(head_rows)
+        z_va, wl_va_lin = lin_scores(check_rows)
+        y_cal = np.argmin(place[head_rows][cal], axis=1)
+        rows_cal = np.arange(len(y_cal))
+        gb_mat_cal = build_gbdt_matrix(x[head_rows][cal], cols)
+        gb_mat_va = build_gbdt_matrix(x[check_rows], cols)
+
+        # Champion/Challenger comparison on validation slice ONLY (zero test leakage!)
+        cand_evals = {}
+        fitted_cands = {}
+        for cname, cfg in challenger_specs:
+            if cfg is None:
+                trees = []
+                alpha = 0.0
+                z_cal = wl_hd_lin[cal]
+                temp = float(minimize_scalar(
+                    lambda t: np.mean(logsumexp(t * z_cal, axis=1) - t * z_cal[rows_cal, y_cal]),
+                    bounds=(0.5, 1.5), method="bounded"
+                ).x)
+                wl_va = round(temp, 8) * wl_va_lin
+            else:
+                trees = fit_residual_gbdt_softmax(
+                    train_x, train_y, wl_tr, x[es_mask], place[es_mask], wl_es, cols, **cfg
+                )
+                gb_cal = eval_trees_batch(trees, gb_mat_cal).reshape(-1, 6)
+                best = None
+                for a in np.linspace(0.0, 1.5, 16):
+                    zc = wl_hd_lin[cal] + a * gb_cal
+                    res = minimize_scalar(
+                        lambda t: np.mean(logsumexp(t * zc, axis=1) - t * zc[rows_cal, y_cal]),
+                        bounds=(0.5, 1.5), method="bounded"
+                    )
+                    if best is None or res.fun < best[0]:
+                        best = (float(res.fun), float(res.x), float(a))
+                _, temp, alpha = best
+                alpha = round(alpha, 4)
+                gb_va = eval_trees_batch(trees, gb_mat_va).reshape(-1, 6)
+                wl_va = round(temp, 8) * (wl_va_lin + alpha * gb_va)
+
+            temp = round(temp, 8)
+            win_va = softmax(wl_va, axis=1)
+            m_va = metrics(win_va, place[check_rows], 0)
+            y_va_w = np.argmin(place[check_rows], axis=1)
+            ce_va = logsumexp(wl_va, axis=1) - wl_va[np.arange(len(y_va_w)), y_va_w]
+            cand_evals[cname] = {
+                "val_win_ll": m_va["log_loss"],
+                "val_auc": m_va["auc"],
+                "val_ece": m_va["ece"],
+                "val_race_ce": round(float(ce_va.mean()), 6),
+                "trees": len(trees),
+                "alpha": alpha,
+                "temp": temp,
+            }
+            fitted_cands[cname] = (trees, alpha, temp, ce_va)
+
+        # Pick best candidate on validation: hybrid wins only if strictly better race CE + ECE <= 1.0%
+        lin_ce = fitted_cands["linear"][3]
+        chosen_name = "linear"
+        chosen_score = cand_evals["linear"]["val_race_ce"]
+        for cname in ("hybrid_d3", "hybrid_d3_reg"):
+            c_info = cand_evals[cname]
+            ci = rank.loss_interval(fitted_cands[cname][3] - lin_ce, dates[check_rows])
+            c_info["minus_linear_ci95"] = ci
+            if (c_info["trees"] > 0 and c_info["alpha"] > 0
+                    and c_info["val_race_ce"] < chosen_score
+                    and ci[1] < 0.002  # improved on validation without noisy regression
+                    and c_info["val_win_ll"] < cand_evals["linear"]["val_win_ll"]
+                    and c_info["val_ece"] <= 0.010):
+                chosen_name = cname
+                chosen_score = c_info["val_race_ce"]
+
+        trees, alpha, temp, _ = fitted_cands[chosen_name]
+        challenger_report[mode] = {"selected": chosen_name, "candidates": cand_evals}
+        bin_weights[mode] = w_bin.tolist()
+        win_weights[mode] = w_win.tolist()
+        win_temps[mode] = temp
+        gbdt_payloads[mode] = {"engine": chosen_name, "alpha": alpha, "trees": trees}
+
+        # Fit v4 sequential rank heads on top of the selected win engine
+        def full_scores(rows):
+            z, wl = lin_scores(rows)
+            if trees and alpha > 0.0:
+                gb = eval_trees_batch(trees, build_gbdt_matrix(x[rows], cols)).reshape(-1, 6)
+                wl = wl + alpha * gb
+            wl = temp * wl
             return z, wl, softmax(wl, axis=1)
 
-        z, wl, win = scores(head_rows)
+        z, wl, win = full_scores(head_rows)
         head_y = place[head_rows]
         power = rank.power_heads_v4(win[cal], head_y[cal])
         direct = rank.fit_heads_v4(z, wl, win, head_y, cal)
         direct = rank.calibrate_concentration_v4(z[cal], wl[cal], win[cal], head_y[cal], direct)
-        candidates[mode] = {"power": power, "direct": direct}
+        candidates_rank[mode] = {"power": power, "direct": direct}
+
         results = {}
         validity = {}
         for phase, rows in (("validation", check_rows), ("test", test_mask)):
-            z, wl, win = scores(rows)
+            z, wl, win = full_scores(rows)
             outcome = place[rows]
             loss = {}
             stages = {}
-            for name, heads in candidates[mode].items():
+            for name, heads in candidates_rank[mode].items():
                 tickets = rank.distribution_v4(z, wl, win, heads)
                 stats, loss[name] = rank.rank_scores(tickets, outcome)
                 stats["marginal"] = {t: metrics(probs, outcome, i) for i, (t, probs) in
@@ -849,7 +1283,7 @@ def train(db, fan):
         selection[mode] = validity
         assessments[mode] = results
 
-    # Select on the earlier 60 days only. The final 60 days never choose a model.
+    # Select rank head on validation 60 days only.
     approved = all(
         s["loss_difference_ci95"][1] < 0
         and abs(s["top15_gap"]) <= .02
@@ -858,17 +1292,38 @@ def train(db, fan):
         for s in selection.values()
     )
     active = "direct" if approved else "power"
-    model["rank_method"] = active
-    model["rank_heads"] = {mode: by_name[active] for mode, by_name in candidates.items()}
+
+    model = {
+        "version": 5,
+        "as_of": last,
+        "features": FEATURES,
+        "pre_cols": PRE_COLS,
+        "live_cols": LIVE_COLS,
+        "prior": PRIOR.tolist(),
+        "pre_race_weights": bin_weights["pre"],
+        "live_weights": bin_weights["live"],
+        "pre_win_weights": win_weights["pre"],
+        "live_win_weights": win_weights["live"],
+        "pre_win_temp": win_temps["pre"],
+        "live_win_temp": win_temps["live"],
+        "pre_gbdt": gbdt_payloads["pre"],
+        "live_gbdt": gbdt_payloads["live"],
+        "rank_method": active,
+        "rank_heads": {mode: by_name[active] for mode, by_name in candidates_rank.items()},
+    }
 
     test_tickets = {}
-    for mode, cols, w_key, ww_key, t_key in (
-        ("pre", PRE_COLS, "pre_race_weights", "pre_win_weights", "pre_win_temp"),
-        ("live", LIVE_COLS, "live_weights", "live_win_weights", "live_win_temp"),
+    for mode, cols, w_key, ww_key, t_key, gb_key in (
+        ("pre", PRE_COLS, "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_gbdt"),
+        ("live", LIVE_COLS, "live_weights", "live_win_weights", "live_win_temp", "live_gbdt"),
     ):
         xr = np.ascontiguousarray(test_x[..., cols], dtype=np.float64)
         z = np.einsum("rctf,ctf->rct", xr, np.asarray(model[w_key], dtype=np.float64)) + prior_logits
-        wl = model[t_key] * (np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + prior_log_win)
+        wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + prior_log_win
+        gb = model[gb_key]
+        if gb["trees"] and gb["alpha"] > 0.0:
+            wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(test_x, cols)).reshape(-1, 6)
+        wl = model[t_key] * wl
         test_tickets[mode] = rank.distribution_v4(z, wl, softmax(wl, axis=1), model["rank_heads"][mode])
 
     fraction = live_fraction((test_x[:, :, 0, EXH_MISSING_IDX] == 0).sum(axis=1))[:, None]
@@ -879,14 +1334,33 @@ def train(db, fan):
         marginals = rank.marginal(tickets)
         report[label] = {t: metrics(marginals[:, :, i], test_y, i) for i, t in enumerate(TARGETS)}
 
+    # Champion/Challenger regression safety guard
+    promoted = True
+    guard_reason = "promoted"
+    if champion_eval and champion_eval.get("model_version") == 5:
+        prev_ll = champion_eval.get("models", {}).get("exhibition", {}).get("win", {}).get("log_loss")
+        cur_ll = report["exhibition"]["win"]["log_loss"]
+        cur_ece = report["exhibition"]["win"]["ece"]
+        if (prev_ll is not None and cur_ll > prev_ll + 0.012) or cur_ece > 0.025:
+            promoted = False
+            guard_reason = f"regression_guard (cur_ll={cur_ll:.5f} vs prev={prev_ll}, ece={cur_ece:.4f})"
+
     evaluation = {
-        "model_version": 4,
+        "model_version": 5,
         "history": [first, last],
         "test": [cutoff, last],
         "train_races": int(train_mask.sum()),
         "test_races": int(test_mask.sum()),
         "exclusions": dict(counts),
+        "assets": db_asset_counts(db),
         "models": report,
+        "challenger": challenger_report,
+        "promotion": {
+            "promoted": promoted,
+            "reason": guard_reason,
+            "pre_engine": gbdt_payloads["pre"]["engine"],
+            "live_engine": gbdt_payloads["live"]["engine"],
+        },
         "ranking": {
             "active": active,
             "head_start": base_end,
@@ -896,44 +1370,58 @@ def train(db, fan):
             "comparison": assessments,
             "deployed": policies,
         },
+        "daily_test": daily_breakdown(dates[test_mask], test_tickets["pre"], mixed, test_y),
     }
     return model, evaluation, parity_fixtures(model, examples.values())
 
 
 def parity_fixtures(model, examples):
-    v4 = model.get("version", 3) >= 4
+    version = model.get("version", 3)
     fixtures = []
     for index, (slots, contexts) in enumerate(examples):
         slots = [list(s) for s in slots]
+        ctxs = [list(c) for c in contexts]
         if index == 0:
             slots[0][2] = slots[1][4] = None
         if index == 1:
             slots[0][1], slots[1][1] = slots[1][1], slots[0][1]
         if index == 2:
             slots[0][2] = 0
-        if index == 3 and v4:
-            # Verify missing live program fields (manual / preset fallback)
+        if index == 3 and version >= 4:
             for s in slots:
                 if len(s) >= 10:
                     s[5] = s[6] = s[7] = s[8] = None
                     s[9] = ""
+                if len(s) >= 12:
+                    s[10] = None
+                    s[11] = None
+            if version >= 5:
+                for c in ctxs:
+                    if len(c) >= 13:
+                        c[12] = list(DEFAULT_RACE_META)
+        if index == 4 and version >= 5:
+            # Manual exhibition-only race (ext present, beforeinfo absent)
+            for s in slots:
+                if len(s) >= 12:
+                    s[11] = None
+            for c in ctxs:
+                if len(c) >= 13:
+                    c[12] = [c[12][0], None, None, None, None]
         for count in range(7):
             inputs = [list(s) for s in slots]
             for i, s in enumerate(inputs):
                 s[3] = (s[3] or 6.8) if i < count else None
-            p = race_prediction(model, inputs, contexts)
+            p = race_prediction(model, inputs, ctxs)
             fixtures.append({
                 "slots": inputs,
-                "contexts": contexts,
+                "contexts": ctxs,
                 "probabilities": rank.marginal(p[None])[0].tolist(),
                 "tickets": p.tolist(),
             })
     return fixtures
 
 
-def verification_examples(version=4):
-    # Deliberately keep the home flag and the historical entry rate distinct.
-    # Use realistic feature values and both tagged and empty equipment/program fields.
+def verification_examples(version=5):
     if version < 4:
         slots = [[i, i, 28 + i, 6.64 + .03 * i, 33 + i] for i in range(1, 7)]
         contexts = [
@@ -945,10 +1433,34 @@ def verification_examples(version=4):
         return [([list(slot) for slot in slots], contexts) for _ in range(3)]
 
     series_samples = ["1 1211", "2 3241", "3 4523", "4 13F2", "5 564", "6 65"]
+    if version == 4:
+        slots = [
+            [i, i, 28.0 + i, 6.64 + .03 * i, 33.0 + i,
+             6.9 - 0.35 * i, 52.0 - 4.5 * i, (6.5 - 0.3 * i) if i % 2 else 0.0,
+             (48.0 - 4.0 * i) if i % 2 else 0.0, series_samples[i - 1]]
+            for i in range(1, 7)
+        ]
+        contexts = [
+            (([[20 + i, 3, 8, 11, .15 + i / 100]] * 3, 4.8 + i / 5, 51 + i),
+             [400, 90, 147, 160], [100, 17, 40, 57], [.02, -.06, .04],
+             i / 100, i % 2 == 0, "general", 2.5, 1.5,
+             [0.03 - 0.01 * i, 0.02 - 0.008 * i, 0.01 - 0.005 * i, 0.145 + 0.006 * i, 0.35 if i == 4 else 0.0],
+             [0.62 - 0.02 * i, 0.56 - 0.01 * i, 0.14 - 0.01 * i, 0.12 - 0.005 * i, 0.03 + 0.03 * (i >= 5)],
+             [12 + i, 4 if i == 1 else 1, 7 if i <= 2 else 3, 9 if i <= 3 else 5])
+            for i in range(1, 7)
+        ]
+        return [([list(slot) for slot in slots], contexts) for _ in range(4)]
+
+    # v5 verification fixtures (all 93 features including ext, beforeinfo, wind dir, tilt, parts)
+    race_meta = [1, 4.0, 13, 3.0, 16.5]
     slots = [
         [i, i, 28.0 + i, 6.64 + .03 * i, 33.0 + i,
          6.9 - 0.35 * i, 52.0 - 4.5 * i, (6.5 - 0.3 * i) if i % 2 else 0.0,
-         (48.0 - 4.0 * i) if i % 2 else 0.0, series_samples[i - 1]]
+         (48.0 - 4.0 * i) if i % 2 else 0.0, series_samples[i - 1],
+         [1 if i == 2 else 0, 0, 0.13 + 0.01 * i, 68.0 - 5.0 * i, (62.0 - 4.0 * i) if i % 2 else 0.0,
+          56.0 - 3.0 * i, 52.0 - 2.0 * i, 51.5 + 0.8 * i, 28 + 3 * i],
+         [i, -0.02 if i == 4 else 0.06 + 0.02 * i, 0.5 if i == 4 else -0.5 + 0.5 * (i % 2),
+          1.0 if i == 5 else 0.0, 1 if i == 3 else 0, 2 if i == 4 else 0]]
         for i in range(1, 7)
     ]
     contexts = [
@@ -957,10 +1469,11 @@ def verification_examples(version=4):
          i / 100, i % 2 == 0, "general", 2.5, 1.5,
          [0.03 - 0.01 * i, 0.02 - 0.008 * i, 0.01 - 0.005 * i, 0.145 + 0.006 * i, 0.35 if i == 4 else 0.0],
          [0.62 - 0.02 * i, 0.56 - 0.01 * i, 0.14 - 0.01 * i, 0.12 - 0.005 * i, 0.03 + 0.03 * (i >= 5)],
-         [12 + i, 4 if i == 1 else 1, 7 if i <= 2 else 3, 9 if i <= 3 else 5])
+         [12 + i, 4 if i == 1 else 1, 7 if i <= 2 else 3, 9 if i <= 3 else 5],
+         list(race_meta))
         for i in range(1, 7)
     ]
-    return [([list(slot) for slot in slots], contexts) for _ in range(4)]
+    return [([list(slot) for slot in slots], [list(c) for c in contexts]) for _ in range(5)]
 
 
 def main():
@@ -972,13 +1485,20 @@ def main():
     cli.add_argument("--db", default=".work/boatrace_history.sqlite")
     cli.add_argument("--work", default=".work", type=Path)
     cli.add_argument("--verify-model", type=Path)
+    cli.add_argument("--champion-eval", type=Path)
     args = cli.parse_args()
     if args.verify_model:
         model = json.loads(args.verify_model.read_text())
         write_json(args.work / "parity.json", parity_fixtures(model, verification_examples(model.get("version", 3))))
         return
+    champ_eval = None
+    if args.champion_eval and args.champion_eval.exists():
+        try:
+            champ_eval = json.loads(args.champion_eval.read_text())
+        except Exception:
+            champ_eval = None
     db = connect(args.db)
-    model, report, fixtures = train(db, FanHistory(db))
+    model, report, fixtures = train(db, FanHistory(db), champion_eval=champ_eval)
     for name, value in (("model_params", model), ("model_eval", report), ("parity", fixtures)):
         write_json(args.work / f"{name}.json", value)
 

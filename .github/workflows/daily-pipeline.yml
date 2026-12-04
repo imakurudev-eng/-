@@ -74,19 +74,29 @@ jobs:
           done
           exit 1
       - name: Restore rolling history cache
+        id: cache-restore
         if: env.PHASE == 'evening'
         uses: actions/cache/restore@v4
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: boatrace-history-v1-final-
-      - name: Update result history and official course tables
+      - name: Fallback restore from GitHub Releases snapshot
+        if: env.PHASE == 'evening' && steps.cache-restore.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -f .work/boatrace_history.sqlite.gz ]; then
+            mkdir -p .work
+            gh release download history-snapshot -p boatrace_history.sqlite.gz -D .work || echo "::warning::No release snapshot available yet"
+          fi
+      - name: Update result history, pre-race enrichment and original exhibition
         if: env.PHASE == 'evening'
         run: |
           bash scripts/history_cache.sh unpack
           python scripts/fetch_results_and_programs.py daily
           python scripts/fetch_kibetsu.py
           python scripts/fetch_stadiums.py
+          python scripts/fetch_enrichment.py --workers 8 || echo "::warning::Pre-race enrichment fetch skipped"
+          python scripts/fetch_original_exh.py --lookback-days 2 || echo "::warning::Original exhibition fetch skipped"
           bash scripts/history_cache.sh pack
       - name: Store rolling history cache
         if: env.PHASE == 'evening'
@@ -94,18 +104,35 @@ jobs:
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Train and export
+      - name: Backup rolling history snapshot to GitHub Releases
+        if: env.PHASE == 'evening'
+        run: |
+          if [ -f .work/boatrace_history.sqlite.gz ]; then
+            dow=$(TZ=Asia/Tokyo date +%u)
+            if [ "$dow" = "7" ] || ! gh release view history-snapshot >/dev/null 2>&1; then
+              if ! gh release view history-snapshot >/dev/null 2>&1; then
+                gh release create history-snapshot --title "BOATRATE rolling history snapshot" --notes "Automated weekly SQLite backup for zero-cost continuous learning." --latest=false
+              fi
+              gh release upload history-snapshot .work/boatrace_history.sqlite.gz --clobber || echo "::warning::Release snapshot upload skipped"
+            fi
+          fi
+      - name: Train, auto-promote and export
         if: env.PHASE == 'evening'
         run: |
           python -m pip install -r scripts/requirements.txt
-          python scripts/train_models.py
+          python scripts/train_models.py --champion-eval boatrace/data/model_eval.json
           python scripts/export_web_json.py
+          python scripts/update_eval_history.py
       - name: Verify Python and browser predictions
         run: |
           node --check boatrace/app.js
+          node --check boatrace/race-model.mjs
+          node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
           if [ "$PHASE" = evening ]; then
-            node scripts/verify_parity.mjs .work/parity.json
+            node scripts/verify_parity.mjs .work/parity.json .work/model_params.json
+            python scripts/train_models.py --verify-model boatrace/data/model_params.json --work .work/deployed_parity
+            node scripts/verify_parity.mjs .work/deployed_parity/parity.json boatrace/data/model_params.json
           else
             node scripts/verify_parity.mjs
           fi
@@ -117,7 +144,7 @@ jobs:
           if [ "$PHASE" = morning ]; then
             git add boatrace/data/today_races.json
           else
-            git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,model_params,model_eval}.json
+            git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,model_params,model_eval,eval_history}.json
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Update BOAT RACE ${PHASE} data [skip ci]"
