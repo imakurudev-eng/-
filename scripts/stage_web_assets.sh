@@ -12,8 +12,12 @@ cp "$packages/tesseract.js/LICENSE.md" "$destination/LICENSE-TESSERACT.md"
 
 for font in jetbrains-mono noto-sans-jp plus-jakarta-sans; do
   source="$packages/@fontsource-variable/$font"
-  output="$1/boatrace/fonts/$font"
-  mkdir -p "$output/files"
-  cp "$source/index.css" "$source/LICENSE" "$output/"
-  cp "$source/files/"*-wght-normal.woff2 "$output/files/"
+  for app in boatrace jra; do
+    if [ -d "$1/$app" ]; then
+      output="$1/$app/fonts/$font"
+      mkdir -p "$output/files"
+      cp "$source/index.css" "$source/LICENSE" "$output/"
+      cp "$source/files/"*-wght-normal.woff2 "$output/files/"
+    fi
+  done
 done

@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TURFRATE｜JRA中央競馬 勝率即時予測 &amp; 全国10場データラボ</title>
+  <meta name="description" content="JRA公式の競走成績・出馬表・血統・馬場実測から、全18頭の1着率・複勝率・3連単理論オッズ・期待値(EV)をゼロリーク機械学習で即算出。" />
+  <meta property="og:title" content="TURFRATE｜JRA中央競馬 勝率即時予測 &amp; 全国10場データラボ" />
+  <meta property="og:description" content="全国10競馬場のJRA公式データ×条件付きロジット＋残差GBDTで、最大18頭の勝率・複勝率・馬連/馬単/3連単理論オッズを予測。" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%230d4f34'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3ETR%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
+  <link rel="stylesheet" href="./fonts/noto-sans-jp/index.css" />
+  <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
+  <link rel="stylesheet" href="./style.css?v=20261206-1" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="#predict" class="brand" id="brand-home">
+        <span class="brand-mark" aria-hidden="true">TR</span>
+        <span class="brand-text">
+          <span class="brand-name">TURFRATE</span>
+          <span class="brand-sub">JRA公式データ × ゼロリーク勝率予測</span>
+        </span>
+      </a>
+
+      <nav class="main-nav" role="tablist" aria-label="メインナビゲーション">
+        <button id="nav-predict" class="nav-btn is-active" role="tab" aria-selected="true" data-view="predict">勝率即時予測</button>
+        <button id="nav-race" class="nav-btn" role="tab" aria-selected="false" data-view="race">出馬表レース予想</button>
+        <button id="nav-courses" class="nav-btn" role="tab" aria-selected="false" data-view="courses">全国10場比較</button>
+        <button id="nav-analytics" class="nav-btn" role="tab" aria-selected="false" data-view="analytics">データ解説・ランキング</button>
+      </nav>
+
+      <div class="header-actions">
+        <a href="../boatrace/" class="chip-btn nav-sister-link" title="BOATRATE（競艇版）を開く">競艇版 ↗</a>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="ライト・ダークテーマ切替" title="テーマ切替">
+          <svg id="theme-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-wrap">
+    <div id="loading-state" class="loading-bar" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>JRA公式データと予測モデルを読み込み中…</span>
+    </div>
+
+    <div id="app-root" hidden>
+      <!-- VIEW 1: INSTANT WIN-RATE PREDICTOR -->
+      <section id="view-predict" class="view-panel is-active" aria-labelledby="main-heading">
+        <div class="hero-intro">
+          <div>
+            <h1 id="main-heading">騎手・競馬場・枠順を選ぶだけで勝率を即算出</h1>
+            <p class="hero-lead">JRA公式の競走成績・スピード指数・血統・騎手実績をゼロリーク学習。</p>
+          </div>
+          <div class="meta-strip num">
+            <span class="meta-chip">騎手 <strong id="active-jockey-count">—</strong>名 × <strong>10場</strong></span>
+            <span class="meta-chip">実測 <strong id="history-race-count">—</strong></span>
+            <span class="meta-chip" id="eval-summary"></span>
+            <button type="button" id="go-today-races" class="chip-btn today-cta">今週の出馬表</button>
+          </div>
+        </div>
+
+        <!-- 3-Step Selector Card -->
+        <div class="card selector-panel">
+          <div class="selector-grid">
+            <!-- Step 1: Jockey -->
+            <div class="step-block">
+              <div class="step-label">
+                <span><span class="step-num">1</span>騎手を選ぶ</span>
+                <span class="section-sub">名前で検索</span>
+              </div>
+              <div class="ac-wrap">
+                <input id="jockey-input" type="text" class="search-input" autocomplete="off"
+                  placeholder="例: ルメール / 川田 / 武豊 / 戸崎" aria-label="騎手検索" aria-expanded="false" aria-controls="jockey-ac-list" />
+                <button id="jockey-clear" type="button" class="search-clear" aria-label="入力クリア">×</button>
+                <div id="jockey-ac-list" class="ac-list" role="listbox"></div>
+              </div>
+              <div id="quick-jockeys" class="quick-chips" aria-label="注目騎手クイック選択"></div>
+            </div>
+
+            <!-- Step 2: Racecourse + Surface + Distance -->
+            <div class="step-block">
+              <div class="step-label">
+                <span><span class="step-num">2</span>競馬場・コース（全国10場）</span>
+                <span id="course-quick-meta" class="section-sub num"></span>
+              </div>
+              <select id="course-select" class="field-select" aria-label="競馬場選択"></select>
+              <div class="course-sub-row">
+                <select id="surface-select" class="mini-select" aria-label="芝・ダート">
+                  <option value="芝">芝</option>
+                  <option value="ダート">ダート</option>
+                </select>
+                <select id="dist-select" class="mini-select" aria-label="距離">
+                  <option value="1200">1200m（短距離）</option>
+                  <option value="1400">1400m（短距離）</option>
+                  <option value="1600" selected>1600m（マイル）</option>
+                  <option value="1800">1800m（マイル）</option>
+                  <option value="2000">2000m（中距離）</option>
+                  <option value="2200">2200m（中距離）</option>
+                  <option value="2400">2400m（長距離）</option>
+                </select>
+              </div>
+              <div id="quick-courses" class="quick-chips" aria-label="主要競馬場クイック選択"></div>
+            </div>
+
+            <!-- Step 3: Waku (1-8 Official JRA Frame Colors) -->
+            <div class="step-block step-waku">
+              <div class="step-label">
+                <span><span class="step-num">3</span>枠番（公式8枠）</span>
+                <span id="waku-hint" class="section-sub num"></span>
+              </div>
+              <div id="waku-grid" class="waku-grid" role="group" aria-label="枠番選択"></div>
+              <div class="quick-chips">
+                <span class="section-sub">公式枠色（1白・2黒・3赤・4青・5黄・6緑・7橙・8桃）</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Optional Racing Conditions -->
+          <div class="env-bar">
+            <div class="env-controls">
+              <label class="sr-only" for="sire-select">種牡馬（父）</label>
+              <select id="sire-select" class="mini-select" title="種牡馬（血統適性）">
+                <option value="">種牡馬：標準（指定なし）</option>
+              </select>
+
+              <label class="sr-only" for="cond-select">馬場状態</label>
+              <select id="cond-select" class="mini-select" title="馬場状態">
+                <option value="良">馬場：良</option>
+                <option value="稍重">馬場：稍重</option>
+                <option value="重">馬場：重</option>
+                <option value="不良">馬場：不良</option>
+              </select>
+
+              <label class="sr-only" for="style-select">想定脚質</label>
+              <select id="style-select" class="mini-select" title="想定脚質">
+                <option value="std">脚質：標準</option>
+                <option value="nige">脚質：逃げ</option>
+                <option value="senko">脚質：先行</option>
+                <option value="sashi">脚質：差し</option>
+                <option value="oikomi">脚質：追込</option>
+              </select>
+
+              <label class="sr-only" for="form-select">近走状態</label>
+              <select id="form-select" class="mini-select" title="近走の勢い">
+                <option value="std">近走：平均的</option>
+                <option value="hot">近走：好調（前走1〜2着級）</option>
+                <option value="cold">近走：巻き返し狙い</option>
+                <option value="debut">新馬・初出走</option>
+              </select>
+
+              <label class="sr-only" for="field-select">出走頭数</label>
+              <select id="field-select" class="mini-select" title="出走頭数">
+                <option value="12">12頭立て</option>
+                <option value="14">14頭立て</option>
+                <option value="16" selected>16頭立て</option>
+                <option value="18">18頭立て</option>
+              </select>
+            </div>
+
+            <button id="copy-url-btn" type="button" class="share-btn">この予想URLをコピー</button>
+          </div>
+        </div>
+
+        <!-- Result Hero Card -->
+        <article class="card result-hero" aria-live="polite">
+          <div class="result-top">
+            <div class="result-identity">
+              <span id="res-waku-pill" class="waku-pill waku-pill-lg w1">1</span>
+              <h2 id="res-title" class="result-title">C.ルメール × 東京 芝1600m × 1枠</h2>
+            </div>
+            <div id="res-badges" class="result-badges"></div>
+          </div>
+
+          <div class="metrics-layout">
+            <!-- Left: Ring Gauge & Top2/Top3 -->
+            <div>
+              <div class="kpi-cluster">
+                <div class="ring-wrap" aria-label="予測1着率ゲージ">
+                  <svg class="ring-svg" viewBox="0 0 120 120">
+                    <circle class="ring-track" cx="60" cy="60" r="50"></circle>
+                    <circle id="win-ring-arc" class="ring-fill" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16"></circle>
+                  </svg>
+                  <div class="ring-center">
+                    <span class="ring-label">予測 1着率</span>
+                    <span class="ring-value num"><span id="res-win-val">--</span><span class="ring-unit">%</span></span>
+                  </div>
+                </div>
+
+                <div class="kpi-side">
+                  <div class="kpi-sub-row">
+                    <div class="kpi-mini">
+                      <div class="kpi-mini-label">予測 連対率（2着内）</div>
+                      <div id="res-top2-val" class="kpi-mini-val num">--%</div>
+                      <div id="res-top2-diff" class="kpi-mini-diff num"></div>
+                    </div>
+                    <div class="kpi-mini">
+                      <div class="kpi-mini-label">予測 複勝率（3着内）</div>
+                      <div id="res-top3-val" class="kpi-mini-val num">--%</div>
+                      <div id="res-top3-diff" class="kpi-mini-diff num"></div>
+                    </div>
+                  </div>
+                  <div id="res-meta-line" class="kpi-meta-line num"></div>
+                </div>
+              </div>
+
+              <div id="res-verdict" class="verdict-box"></div>
+            </div>
+
+            <!-- Right: Diverging Factor Breakdown -->
+            <div class="factors-box">
+              <div class="factors-title">
+                <span>1着率の要因分解（ロジット寄与）</span>
+                <span id="res-base-hint" class="section-sub num"></span>
+              </div>
+              <div id="factor-list"></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- 2-Column Detail Cards -->
+        <div class="two-col">
+          <!-- Jockey Detail -->
+          <div class="card card-pad">
+            <div class="section-heading">
+              <div>
+                <h2 id="jockey-detail-title">騎手の条件別・公式実績</h2>
+                <div id="jockey-detail-sub" class="section-sub num"></div>
+              </div>
+              <div class="seg-tabs" role="group" aria-label="表示切替">
+                <button class="seg-btn is-active" data-jtab="surf">芝・ダート/距離</button>
+                <button class="seg-btn" data-jtab="jyo">全国10場別</button>
+              </div>
+            </div>
+            <div id="jockey-detail-list" class="course-list"></div>
+            <div id="jockey-extra-info" class="info-footnote num"></div>
+          </div>
+
+          <!-- Racecourse Detail -->
+          <div class="card card-pad">
+            <div class="section-heading">
+              <div>
+                <h2 id="course-detail-title">競馬場の枠順・脚質傾向</h2>
+                <div id="course-detail-sub" class="section-sub"></div>
+              </div>
+              <span id="course-manshu-badge" class="badge-soft num"></span>
+            </div>
+            <div id="course-waku-list" class="course-list"></div>
+            <div id="course-style-grid" class="season-grid num"></div>
+            <div id="course-extra-info" class="info-footnote num"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: FULL RACECARD SIMULATOR (UP TO 18 HORSES) -->
+      <section id="view-race" class="view-panel" aria-labelledby="race-heading">
+        <section id="today-races" class="card card-pad today-races" aria-labelledby="today-race-heading">
+          <div class="section-heading">
+            <div>
+              <h2 id="today-race-heading">開催場・レース選択（JRA公式自動取得）</h2>
+              <div class="section-sub">開催日・競馬場・1R〜12Rを選ぶだけで出馬表・血統・馬場・戦績を自動反映</div>
+            </div>
+            <span id="race-model-mode" class="badge-soft"></span>
+          </div>
+
+          <div class="today-controls">
+            <label>開催日 <select id="today-date" class="mini-select num" aria-label="開催日"></select></label>
+            <label class="today-venue-field">競馬場 <select id="today-venue" class="mini-select" aria-label="開催中の競馬場"></select></label>
+            <div id="preset-buttons" class="quick-chips" style="margin:0;"></div>
+          </div>
+
+          <div id="today-race-buttons" class="today-race-buttons" aria-label="レース番号"></div>
+          <p id="today-race-status" class="section-sub" role="status">最新のJRA公式出馬表を読み込み中…</p>
+
+          <div id="today-race-summary" class="today-race-summary" hidden></div>
+
+          <!-- Quick Race-Day Override Bar (Track Condition & Horse Weights!) -->
+          <div id="quick-override-panel" class="quick-exh-panel" hidden>
+            <div class="quick-exh-head">
+              <div class="quick-exh-title">
+                <span>直前条件の即時シミュレーション（馬場状態・馬体重増減）</span>
+                <span class="section-sub" style="margin:0;">当日の馬場悪化や馬体重発表を入力すると直前モードへ即再計算</span>
+              </div>
+              <div class="quick-exh-actions">
+                <label class="inline-cond-label">馬場
+                  <select id="sim-cond-select" class="mini-select" style="min-height:32px;padding:3px 8px;">
+                    <option value="良">良</option>
+                    <option value="稍重">稍重</option>
+                    <option value="重">重</option>
+                    <option value="不良">不良</option>
+                  </select>
+                </label>
+                <button type="button" id="toggle-weights-btn" class="chip-btn">馬体重を手入力</button>
+                <button type="button" id="reset-race-overrides-btn" class="chip-btn">公式値に戻す</button>
+              </div>
+            </div>
+            <div id="quick-weight-grid" class="quick-weight-grid" hidden></div>
+          </div>
+        </section>
+
+        <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・ペース・波乱警戒ポイント" hidden></section>
+        <section id="race-result-review" class="card card-pad result-review-card" aria-label="確定結果とモデル答え合わせ" hidden></section>
+
+        <!-- Full Runners Probability & EV Table -->
+        <div class="card card-pad" style="margin-top:16px;">
+          <div class="section-heading">
+            <div>
+              <h2 id="race-heading">全出走馬 予測確率 &amp; 期待値（EV）テーブル</h2>
+              <span class="section-sub">※AI予測はオッズ不使用の純粋実力モデル。単勝オッズ欄（公式自動反映／手入力可）との乖離から妙味馬（EV&gt;100%）を抽出します。</span>
+            </div>
+            <div class="seg-tabs" role="group" aria-label="並び替え">
+              <button class="seg-btn is-active" data-rsort="prob">予測1着率順</button>
+              <button class="seg-btn" data-rsort="uma">馬番順</button>
+              <button class="seg-btn" data-rsort="ev">期待値(EV)順</button>
+            </div>
+          </div>
+          <div id="race-table-wrap" class="table-wrap"></div>
+        </div>
+
+        <!-- Tickets Grid (3連単 / 馬単 / 馬連 / 3連複) -->
+        <div class="race-results-grid" style="margin-top:16px;">
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2>3連単 理論確率 TOP15</h2>
+              <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
+                <option value="all">全馬頭（TOP15）</option>
+              </select>
+            </div>
+            <div id="race-trifecta-grid" class="combo-grid num"></div>
+          </div>
+
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2>馬連・馬単・3連複 理論確率</h2>
+              <div class="seg-tabs" role="group" aria-label="券種切替">
+                <button class="seg-btn is-active" data-ticket="quinella">馬連</button>
+                <button class="seg-btn" data-ticket="exacta">馬単</button>
+                <button class="seg-btn" data-ticket="trio">3連複</button>
+              </div>
+            </div>
+            <div id="race-secondary-grid" class="combo-grid num"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: 10 JRA RACECOURSES HEATMAP -->
+      <section id="view-courses" class="view-panel" aria-labelledby="courses-heading">
+        <div class="hero-intro">
+          <div>
+            <h2 id="courses-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">全国10競馬場 枠順・脚質・配当データ比較</h2>
+            <p class="hero-lead">JRA全10場の枠番別勝率（1〜8枠）・芝ダート別・逃げ先行率・万馬券率・平均3連単配当を一覧比較。行をクリックすると即座に勝率予測へセットされます。</p>
+          </div>
+        </div>
+
+        <div class="card card-pad">
+          <div class="toolbar">
+            <div class="env-controls">
+              <select id="hm-metric" class="mini-select">
+                <option value="waku_w">全レース 枠番別1着率 (%)</option>
+                <option value="turf_waku_w">芝コース 枠番別1着率 (%)</option>
+                <option value="dirt_waku_w">ダート 枠番別1着率 (%)</option>
+                <option value="waku_t3">全レース 枠番別複勝率 (%)</option>
+                <option value="style">脚質別 1着シェア（逃げ〜追込）</option>
+              </select>
+              <select id="hm-sort" class="mini-select">
+                <option value="jyo_asc">場コード順（01札幌〜10小倉）</option>
+                <option value="fav_desc">本命堅い順（1人気勝率）</option>
+                <option value="manshu_desc">波乱順（万馬券率・高配当）</option>
+                <option value="front_desc">逃げ先行有利順</option>
+              </select>
+            </div>
+            <span class="section-sub">行をクリック → 勝率即時予測に反映</span>
+          </div>
+          <div id="hm-table-wrap" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ANALYTICS, RANKINGS, ZERO-LEAKAGE VALIDATION & AUTO-LOOP MONITOR -->
+      <section id="view-analytics" class="view-panel" aria-labelledby="analytics-heading">
+        <div class="hero-intro">
+          <div>
+            <h2 id="analytics-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">JRA公式データの分析・ランキング・ゼロリーク検証</h2>
+            <p class="hero-lead">集計期間 <span id="history-range">—</span>（すべてJRA公式競走成績より算出）</p>
+          </div>
+        </div>
+
+        <!-- Rankings Card -->
+        <div class="card card-pad" style="margin-bottom:20px;">
+          <div class="toolbar">
+            <div>
+              <h2 style="margin:0;font-size:16px;font-weight:800;">JRA 騎手・種牡馬・調教師ランキング</h2>
+              <div class="section-sub">騎手・種牡馬の行をクリックすると「勝率即時予測」に即セットします</div>
+            </div>
+            <select id="rank-select" class="mini-select">
+              <option value="jockey_wins">騎手リーディング（勝利数 TOP12）</option>
+              <option value="jockey_overall">騎手 勝率TOP12（80騎乗以上）</option>
+              <option value="jockey_turf">芝コース最強騎手 TOP10</option>
+              <option value="jockey_dirt">ダート最強騎手 TOP10</option>
+              <option value="jockey_graded">重賞（G1〜G3）最強騎手 TOP10</option>
+              <option value="local_kings">コースの鬼（当地勝率超過 TOP10）</option>
+              <option value="sire_turf">芝リーディング種牡馬 TOP10</option>
+              <option value="sire_dirt">ダートリーディング種牡馬 TOP10</option>
+              <option value="trainer_overall">調教師リーディング TOP12</option>
+            </select>
+          </div>
+          <div id="rank-table-wrap" class="table-wrap"></div>
+        </div>
+
+        <!-- 2-Column Insights -->
+        <div class="two-col" style="margin-bottom:20px;">
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2>馬場状態別 脚質・枠順・配当シフト</h2>
+              <span class="section-sub">良〜不良での傾向変化</span>
+            </div>
+            <div id="cond-bars-wrap"></div>
+          </div>
+
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2>芝 vs ダート 枠番・脚質実測マトリクス</h2>
+              <span class="section-sub">外枠ダート有利・内枠芝傾向</span>
+            </div>
+            <div id="waku-surf-wrap" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2 id="eval-heading">ゼロリーク未来検証（オッズ不使用）</h2>
+              <span class="section-sub">時間分離による厳密評価</span>
+            </div>
+            <div id="eval-table-wrap" class="table-wrap"></div>
+            <div id="eval-footnote" class="info-footnote num"></div>
+          </div>
+
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2>人気別 勝率・複勝率・単勝回収率 ＆ 枠連出目TOP8</h2>
+              <span class="section-sub">JRA公式実測値</span>
+            </div>
+            <div id="pop-table-wrap" class="table-wrap"></div>
+            <div id="top-wakuren-wrap" class="combo-grid num" style="margin-top:14px;"></div>
+          </div>
+        </div>
+
+        <!-- Phase 3 Autonomous Learning Loop Monitor -->
+        <section id="eval-history-card" class="card card-pad autoloop-card" aria-label="自動データ収集と開催日別精度推移" hidden></section>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div><strong>TURFRATE</strong> — JRA中央競馬 ゼロリーク統計予測ラボ（JRA公式データ自動集計）</div>
+      <div>※本サイトの予測は統計的参考値であり、馬券購入の的中・利益を保証するものではありません。20歳未満の勝馬投票券購入は法律で禁止されています。</div>
+    </div>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./app.js?v=20261206-1"></script>
+</body>
+</html>

@@ -1,0 +1,179 @@
+name: JRA autonomous pipeline and Pages
+
+on:
+  schedule:
+    # Fri 19:30 JST, Sat 09:00 JST, Sun 09:00 JST -> live racecards (出馬表・馬場・オッズ)
+    - cron: '30 10 * * 5'
+    - cron: '0 0 * * 6,0'
+    # Sun 20:30 JST & Mon 20:30 JST -> ingest results, retrain, auto-promote, backup & deploy
+    - cron: '30 11 * * 0,1'
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: JRA pipeline phase
+        required: true
+        type: choice
+        options: [racecard, evening, backfill]
+
+permissions:
+  contents: read
+
+jobs:
+  jra-pipeline:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    concurrency:
+      group: jra-history-and-data
+      cancel-in-progress: false
+    outputs:
+      publish: ${{ steps.commit.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '30 11 * * 0,1' && 'evening' || 'racecard') }}
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Python ML dependencies
+        run: python -m pip install -r scripts/requirements.txt
+      - name: Restore rolling JRA SQLite cache
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/jra_history.sqlite.gz
+          key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: jra-history-v1-
+      - name: Fallback restore from GitHub Releases snapshot
+        if: steps.cache-restore.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -f .work/jra_history.sqlite.gz ]; then
+            mkdir -p .work
+            gh release download jra-history-snapshot -p jra_history.sqlite.gz -D .work || echo "::warning::No JRA release snapshot yet"
+          fi
+      - name: Unpack SQLite history
+        run: bash scripts/jra/jra_history_cache.sh unpack
+      - name: Publish live JRA racecards (出馬表)
+        if: env.PHASE == 'racecard'
+        run: |
+          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --output jra/data/today_races.json
+      - name: Backfill official JRA history & pedigrees (polite chunked newest-first)
+        if: env.PHASE == 'backfill'
+        run: |
+          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 backfill --months 24 --max-races 2200 --with-pedigrees --pedigree-limit 1600
+      - name: Ingest weekend JRA results & pedigrees
+        if: env.PHASE == 'evening'
+        run: |
+          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 daily --months 2 --pedigree-limit 600
+      - name: Train, Champion/Challenger auto-promote, export & refresh racecards
+        if: env.PHASE == 'evening' || env.PHASE == 'backfill'
+        run: |
+          python scripts/jra/train_jra.py --db .work/jra_history.sqlite --work .work/jra --champion-eval jra/data/model_eval.json
+          python scripts/jra/export_jra_json.py --db .work/jra_history.sqlite --work .work/jra --output jra/data
+          python scripts/jra/update_jra_history.py --work .work/jra --output jra/data
+          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --output jra/data/today_races.json || echo "::warning::Live racecard refresh skipped"
+          bash scripts/jra/jra_history_cache.sh pack
+      - name: Store rolling JRA SQLite cache
+        if: env.PHASE == 'evening' || env.PHASE == 'backfill'
+        uses: actions/cache/save@v4
+        with:
+          path: .work/jra_history.sqlite.gz
+          key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Backup rolling JRA SQLite snapshot to GitHub Releases
+        if: env.PHASE == 'evening' || env.PHASE == 'backfill'
+        run: |
+          if [ -f .work/jra_history.sqlite.gz ]; then
+            if ! gh release view jra-history-snapshot >/dev/null 2>&1; then
+              gh release create jra-history-snapshot --title "TURFRATE JRA rolling history snapshot" --notes "Automated weekly official JRA SQLite backup for zero-cost continuous learning." --latest=false
+            fi
+            gh release upload jra-history-snapshot .work/jra_history.sqlite.gz --clobber || echo "::warning::JRA release upload skipped"
+          fi
+      - name: Verify JS syntax and strict <1e-9 Python-JS parity
+        run: |
+          node --check jra/app.js
+          node --check jra/race-model.mjs
+          if [ "$PHASE" = evening ] || [ "$PHASE" = backfill ]; then
+            node scripts/jra/verify_parity.mjs .work/jra/parity.json .work/jra/model_params.json
+            python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
+            node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
+          else
+            python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
+            node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
+          fi
+      - name: Commit verified JRA data
+        id: commit
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [ "$PHASE" = racecard ]; then
+            git add jra/data/today_races.json
+          else
+            git add jra/data/{jra_data,model_params,model_eval,eval_history,today_races}.json
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "Update JRA ${PHASE} data [skip ci]"
+            git push origin HEAD:main
+          fi
+          echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+  pages:
+    if: always() && github.ref == 'refs/heads/main' && needs.jra-pipeline.result == 'success' && needs.jra-pipeline.outputs.publish == 'true'
+    needs: jra-pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: boatrace-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install prediction test dependencies
+        run: python -m pip install -r scripts/requirements.txt
+      - name: Install locked browser OCR and font assets
+        run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
+      - name: Verify both BOATRATE & TURFRATE and stage Pages root
+        run: |
+          node --check boatrace/app.js
+          node --check jra/app.js
+          node --check jra/race-model.mjs
+          python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
+          node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
+          mkdir "$RUNNER_TEMP/public"
+          git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
+          bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          name: github-pages-jra-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public
+      - name: Deploy the indexed artifact to GitHub Pages
+        id: deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGES_ARTIFACT: github-pages-jra-${{ github.run_attempt }}
+        run: bash scripts/deploy_pages.sh

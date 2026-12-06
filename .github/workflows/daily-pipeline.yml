@@ -19,12 +19,14 @@ on:
     branches: [main]
     paths:
       - 'boatrace/**'
+      - 'jra/**'
       - 'eva/**'
       - 'index.html'
       - 'scripts/ocr/**'
       - 'scripts/train_models.py'
       - 'scripts/rank_model.py'
       - 'scripts/verify_parity.mjs'
+      - 'scripts/jra/**'
       - 'scripts/stage_web_assets.sh'
       - 'scripts/deploy_pages.sh'
       - '.github/workflows/daily-pipeline.yml'
@@ -190,8 +192,14 @@ jobs:
           node --check boatrace/screenshot-ocr.mjs
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
+          if [ -f jra/data/model_params.json ]; then
+            node --check jra/app.js
+            node --check jra/race-model.mjs
+            python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
+            node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
+          fi
           mkdir "$RUNNER_TEMP/public"
-          git archive HEAD -- index.html eva boatrace | tar -x -C "$RUNNER_TEMP/public"
+          git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
       - name: Wait for any branch-based Pages deployment
         env:
