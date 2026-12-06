@@ -492,21 +492,25 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
     for tr in trs:
         if "<th" in tr and '<td class="waku">' not in tr:
             continue
-        wm = re.search(r'<td class="waku">.*?waku/(\d)\.png', tr, re.S)
-        nm = re.search(r'<td class="num">(\d+)</td>', tr, re.S)
-        if not nm:
+        wm = re.search(r'<td class="waku[^"]*">.*?waku/(\d)\.png', tr, re.S)
+        num_td_m = re.search(r'<td class="num[^"]*">(.*?)</td>', tr, re.S)
+        if not num_td_m:
+            continue
+        num_td = num_td_m.group(1)
+        uma_m = re.search(r"(\d+)", strip_tags(num_td))
+        if not uma_m:
             continue
         waku = int(wm.group(1)) if wm else 0
-        umaban = int(nm.group(1))
+        umaban = int(uma_m.group(1))
 
-        htd_m = re.search(r'<td class="horse">(.*?)</td>', tr, re.S)
-        jtd_m = re.search(r'<td class="jockey">(.*?)</td>', tr, re.S)
+        htd_m = re.search(r'<td class="horse[^"]*">(.*?)</td>', tr, re.S)
+        jtd_m = re.search(r'<td class="jockey[^"]*">(.*?)</td>', tr, re.S)
         if not htd_m or not jtd_m:
             continue
         htd = htd_m.group(1)
         jtd = jtd_m.group(1)
 
-        # Horse ID, name, blinker
+        # Horse ID, name, blinker (icon may appear inside td.num or td.horse)
         hm = re.search(r'accessU\.html\?CNAME=(pw01dud\d{2}(\d{10})/[0-9A-F]{2})[^>]*>(.*?)</a>', htd, re.S | re.I)
         if hm:
             h_cname, horse_id, horse_name = hm.group(1), hm.group(2), strip_tags(hm.group(3))
@@ -514,12 +518,12 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
             h_cname, horse_id = "", ""
             nm2 = re.search(r'<div class="name">(.*?)</div>', htd, re.S)
             horse_name = strip_tags(nm2.group(1)) if nm2 else ""
-        blinker = 1 if "icon_blinker" in htd or "ブリンカー" in htd else 0
+        blinker = 1 if ("icon_blinker" in num_td or "icon_blinker" in htd or "ブリンカー" in num_td or "ブリンカー" in htd) else 0
 
-        # Live odds & pop (reference only!)
+        # Live odds & pop (reference only! Single-digit favorites use <strong class="red">)
         odds = None
         pop = None
-        om = re.search(r'<div class="odds_line">.*?<strong>([\d.]+)</strong>', htd, re.S)
+        om = re.search(r'<div class="odds_line">.*?<strong[^>]*>([\d.]+)</strong>', htd, re.S)
         if om:
             odds = float(om.group(1))
         pm = re.search(r'<span class="pop_rank">\((\d+)', htd, re.S)
