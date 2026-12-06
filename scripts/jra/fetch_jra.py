@@ -1039,7 +1039,7 @@ def fetch_horse_pedigrees(con: sqlite3.Connection, workers: int = 8, pause: floa
         JOIN races r ON r.race_id = e.race_id
         WHERE (h.sire_name IS NULL OR h.sire_name = '') AND h.horse_cname != ''
         GROUP BY h.horse_id
-        ORDER BY last_d DESC, cnt DESC
+        ORDER BY cnt DESC, last_d DESC
         LIMIT ?
         """,
         (limit,),

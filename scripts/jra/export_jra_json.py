@@ -412,20 +412,32 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
 
     # Format active Sires (top 120 by starts, min 15 starts)
     sires_out = []
+    sb_hv = wf.sire_base_heavy
+    p_ht3_b = (sb_hv[2] / sb_hv[0]) if sb_hv[0] >= 50 else 0.22
+    sb_db = wf.sire_base_debut
+    p_dbw_b = (sb_db[1] / sb_db[0]) if sb_db[0] >= 50 else 0.075
+    sb_all_n = sum(v[0] for v in wf.sire_base_surf.values())
+    p_t3_all = (sum(v[2] for v in wf.sire_base_surf.values()) / sb_all_n) if sb_all_n >= 50 else 0.22
     for sname, sa in sorted(s_agg.items(), key=lambda kv: (-kv[1]["w"], -kv[1]["n"]))[:140]:
         if sa["n"] < 15:
             continue
         snap_surf = {}
         for sf in (0, 1, 2):
+            sb_sf = wf.sire_base_surf.get(sf)
+            p_sw_b = (sb_sf[1] / sb_sf[0]) if (sb_sf and sb_sf[0] >= 50) else 0.075
+            p_st3_b = (sb_sf[2] / sb_sf[0]) if (sb_sf and sb_sf[0] >= 50) else 0.22
             ss = wf.s_surf.get((sname, sf))
             if ss and ss[0] > 0:
-                snap_surf[str(sf)] = [r4(_eb_logit(ss[1], ss[3], ss[0], 60.0, 0.075)), r4(_eb_logit(ss[2], ss[4], ss[0], 50.0, 0.22))]
+                snap_surf[str(sf)] = [
+                    r4(_eb_logit(ss[1], ss[0] * p_sw_b, ss[0], 60.0, p_sw_b)),
+                    r4(_eb_logit(ss[2], ss[0] * p_st3_b, ss[0], 50.0, p_st3_b)),
+                ]
             else:
                 snap_surf[str(sf)] = [0.0, 0.0]
         snap_dist = []
         for db in range(4):
             sd = wf.s_dist.get((sname, db))
-            snap_dist.append(r4(_eb_logit(sd[1], sd[2], sd[0], 50.0, 0.22)) if sd else 0.0)
+            snap_dist.append(r4(_eb_logit(sd[1], sd[0] * p_t3_all, sd[0], 50.0, p_t3_all)) if sd else 0.0)
         sh = wf.s_heavy.get(sname)
         sdb = wf.s_debut.get(sname)
         sires_out.append({
@@ -445,8 +457,8 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
             "dist_t3": [pct(sa["dist"][b][2], sa["dist"][b][0]) for b in range(4)],
             "snap_surf": snap_surf,
             "snap_dist": snap_dist,
-            "snap_heavy": r4(_eb_logit(sh[1], sh[2], sh[0], 35.0, 0.22)) if sh else 0.0,
-            "snap_debut": r4(_eb_logit(sdb[1], sdb[2], sdb[0], 30.0, 0.075)) if sdb else 0.0,
+            "snap_heavy": r4(_eb_logit(sh[1], sh[0] * p_ht3_b, sh[0], 35.0, p_ht3_b)) if sh else 0.0,
+            "snap_debut": r4(_eb_logit(sdb[1], sdb[0] * p_dbw_b, sdb[0], 30.0, p_dbw_b)) if sdb else 0.0,
         })
 
     # Trainers (top 120)

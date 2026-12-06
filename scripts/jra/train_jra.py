@@ -154,13 +154,17 @@ class WalkForwardState:
         self.t_rec90: dict[str, deque] = defaultdict(deque)
         self.jt = defaultdict(lambda: [0.0, 0.0, 0.0])
 
-        # Sire & Damsire stats
+        # Sire & Damsire stats + causal pedigree-known baselines (eliminates partial-coverage survivorship bias!)
         self.s_surf = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
         self.s_dist = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.s_jyo = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.s_heavy = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.s_debut = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.ds_surf = defaultdict(lambda: [0.0, 0.0, 0.0])
+        self.sire_base_surf = defaultdict(lambda: [0.0, 0.0, 0.0])  # surf -> [n, w, t3]
+        self.sire_base_heavy = [0.0, 0.0, 0.0]
+        self.sire_base_debut = [0.0, 0.0, 0.0]
+        self.ds_base_surf = defaultdict(lambda: [0.0, 0.0, 0.0])
 
         # Course × Surface × DistBand gate-tertile & running-style bias
         self.course_gate = defaultdict(lambda: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
@@ -558,23 +562,33 @@ class WalkForwardState:
         jtc = self.jt.get((jid, tid))
         jt_t3 = _eb_logit(jtc[1], jtc[2], jtc[0], 20.0, 0.22) if jtc else 0.0
 
-        # Sire & Damsire stats
+        # Sire & Damsire stats (centered strictly against causal pedigree-known baseline to prevent survivorship bias!)
+        sb_sf = self.sire_base_surf.get(surf)
+        p_sw_base = (sb_sf[1] / sb_sf[0]) if (sb_sf and sb_sf[0] >= 50) else 0.075
+        p_st3_base = (sb_sf[2] / sb_sf[0]) if (sb_sf and sb_sf[0] >= 50) else 0.22
+        sb_hv = self.sire_base_heavy
+        p_ht3_base = (sb_hv[2] / sb_hv[0]) if sb_hv[0] >= 50 else 0.22
+        sb_db = self.sire_base_debut
+        p_dbw_base = (sb_db[1] / sb_db[0]) if sb_db[0] >= 50 else 0.075
+        dsb = self.ds_base_surf.get(surf)
+        p_dst3_base = (dsb[2] / dsb[0]) if (dsb and dsb[0] >= 50) else 0.22
+
         ss = self.s_surf.get((sire, surf)) if sire else None
         if ss and ss[0] > 0:
-            s_sw = _eb_logit(ss[1], ss[3], ss[0], 60.0, 0.075)
-            s_st3 = _eb_logit(ss[2], ss[4], ss[0], 50.0, 0.22)
+            s_sw = _eb_logit(ss[1], ss[0] * p_sw_base, ss[0], 60.0, p_sw_base)
+            s_st3 = _eb_logit(ss[2], ss[0] * p_st3_base, ss[0], 50.0, p_st3_base)
         else:
             s_sw = s_st3 = 0.0
         sd = self.s_dist.get((sire, db)) if sire else None
-        s_dt3 = _eb_logit(sd[1], sd[2], sd[0], 50.0, 0.22) if sd else 0.0
+        s_dt3 = _eb_logit(sd[1], sd[0] * p_st3_base, sd[0], 50.0, p_st3_base) if sd else 0.0
         sj = self.s_jyo.get((sire, jyo)) if sire else None
-        s_jt3 = _eb_logit(sj[1], sj[2], sj[0], 50.0, 0.22) if sj else 0.0
+        s_jt3 = _eb_logit(sj[1], sj[0] * p_st3_base, sj[0], 50.0, p_st3_base) if sj else 0.0
         sh = self.s_heavy.get(sire) if sire else None
-        s_ht3 = _eb_logit(sh[1], sh[2], sh[0], 35.0, 0.22) if sh else 0.0
+        s_ht3 = _eb_logit(sh[1], sh[0] * p_ht3_base, sh[0], 35.0, p_ht3_base) if sh else 0.0
         sdb = self.s_debut.get(sire) if sire else None
-        s_dbw = _eb_logit(sdb[1], sdb[2], sdb[0], 30.0, 0.075) if sdb else 0.0
+        s_dbw = _eb_logit(sdb[1], sdb[0] * p_dbw_base, sdb[0], 30.0, p_dbw_base) if sdb else 0.0
         dss = self.ds_surf.get((dsire, surf)) if dsire else None
-        ds_st3 = _eb_logit(dss[1], dss[2], dss[0], 60.0, 0.22) if dss else 0.0
+        ds_st3 = _eb_logit(dss[1], dss[0] * p_dst3_base, dss[0], 60.0, p_dst3_base) if dss else 0.0
 
         r5 = lambda x: round(float(x), 5)
         return {
@@ -796,6 +810,8 @@ class WalkForwardState:
 
             sire = e.get("sire_name") or ""
             if sire:
+                sb_sf = self.sire_base_surf[surf]
+                sb_sf[0] += 1.0; sb_sf[1] += won; sb_sf[2] += t3
                 ss = self.s_surf[(sire, surf)]
                 ss[0] += 1.0; ss[1] += won; ss[2] += t3; ss[3] += exp_w; ss[4] += exp_t3
                 sd = self.s_dist[(sire, db)]
@@ -803,13 +819,17 @@ class WalkForwardState:
                 sj = self.s_jyo[(sire, jyo)]
                 sj[0] += 1.0; sj[1] += t3; sj[2] += exp_t3
                 if is_heavy:
+                    self.sire_base_heavy[0] += 1.0; self.sire_base_heavy[1] += won; self.sire_base_heavy[2] += t3
                     sh = self.s_heavy[sire]
                     sh[0] += 1.0; sh[1] += t3; sh[2] += exp_t3
                 if grade_ord == 0:
+                    self.sire_base_debut[0] += 1.0; self.sire_base_debut[1] += won; self.sire_base_debut[2] += t3
                     sdb = self.s_debut[sire]
                     sdb[0] += 1.0; sdb[1] += won; sdb[2] += exp_w
             dsire = e.get("damsire_name") or ""
             if dsire:
+                dsb = self.ds_base_surf[surf]
+                dsb[0] += 1.0; dsb[1] += won; dsb[2] += t3
                 dss = self.ds_surf[(dsire, surf)]
                 dss[0] += 1.0; dss[1] += t3; dss[2] += exp_t3
 
@@ -1127,7 +1147,8 @@ def build_latest_snapshots(db_path: Path, before_date: str | None = None):
 
 # ---------- Compact Pure-JS Tree Serialization & Evaluation ----------
 def _serialize_lgb_trees(booster: lgb.Booster, scale: float = 1.0) -> list[list]:
-    dump = booster.dump_model()
+    best_it = getattr(booster, "best_iteration", 0) or None
+    dump = booster.dump_model(num_iteration=best_it)
     trees = []
     for tree_info in dump["tree_info"]:
         root = tree_info["tree_structure"]
@@ -1308,14 +1329,40 @@ def fit_residual_softmax_gbdt(
     cal_X_list: list[np.ndarray], cal_y: list[int], cal_init_list: list[np.ndarray],
     params: dict,
 ) -> tuple[list[list], float]:
-    """Fit compact depth-3 Residual Softmax / Plackett-Luce LightGBM calibrated on CAL win LL."""
-    tr_sizes = [len(x) for x in tr_X_list]
+    """Fit compact depth-3 Residual Softmax / Plackett-Luce LightGBM with nested early stopping.
+
+    Uses the last 18% of train races strictly for early stopping so `cal` stays 100% untouched
+    for residual weight `alpha` calibration and Challenger model selection.
+    Also guards against partial-pedigree missingness splits when sire coverage < 85%.
+    """
+    n_tr = len(tr_X_list)
+    es_cut = max(int(n_tr * 0.82), n_tr - max(120, int(n_tr * 0.18)))
+    if es_cut >= n_tr - 30:
+        es_cut = int(n_tr * 0.80)
+
+    fit_X_list = tr_X_list[:es_cut]
+    es_X_list = tr_X_list[es_cut:]
+    fit_orders = tr_orders[:es_cut]
+    es_y = [o[0] for o in tr_orders[es_cut:]]
+    fit_init = np.concatenate(tr_init_list[:es_cut])
+    es_init = np.concatenate(tr_init_list[es_cut:])
+
+    fit_sizes = [len(x) for x in fit_X_list]
+    es_sizes = [len(x) for x in es_X_list]
     cal_sizes = [len(x) for x in cal_X_list]
-    tr_X = np.vstack(tr_X_list)
+
+    fit_X = np.vstack(fit_X_list).copy()
+    es_X = np.vstack(es_X_list).copy()
     cal_X = np.vstack(cal_X_list)
-    tr_init = np.concatenate(tr_init_list)
     cal_init = np.concatenate(cal_init_list)
     gamma = float(params.get("gamma", 0.0))
+
+    # Guard against partial-pedigree survivorship splits in trees when historical pedigree coverage < 85%
+    if fit_X.shape[1] >= 51:
+        ped_cov = float(np.mean(np.any(fit_X[:, 44:51] != 0.0, axis=1)))
+        if ped_cov < 0.85:
+            fit_X[:, 44:51] = 0.0
+            es_X[:, 44:51] = 0.0
 
     def _pl_softmax_grad(preds, dataset):
         sizes = dataset._race_sizes
@@ -1369,12 +1416,12 @@ def fit_residual_softmax_gbdt(
             o += sz
         return "race_ll", tot / len(sizes), False
 
-    dtr = lgb.Dataset(tr_X, label=np.zeros(len(tr_X)), init_score=tr_init, free_raw_data=False)
-    dtr._race_sizes = tr_sizes
-    dtr._race_orders = tr_orders
-    dca = lgb.Dataset(cal_X, label=np.zeros(len(cal_X)), init_score=cal_init, reference=dtr, free_raw_data=False)
-    dca._race_sizes = cal_sizes
-    dca._race_winners = cal_y
+    dtr = lgb.Dataset(fit_X, label=np.zeros(len(fit_X)), init_score=fit_init, free_raw_data=False)
+    dtr._race_sizes = fit_sizes
+    dtr._race_orders = fit_orders
+    des = lgb.Dataset(es_X, label=np.zeros(len(es_X)), init_score=es_init, reference=dtr, free_raw_data=False)
+    des._race_sizes = es_sizes
+    des._race_winners = es_y
 
     lgb_params = {
         "objective": _pl_softmax_grad,
@@ -1397,12 +1444,14 @@ def fit_residual_softmax_gbdt(
         lgb_params,
         dtr,
         num_boost_round=params.get("max_rounds", 120),
-        valid_sets=[dca],
+        valid_sets=[des],
         feval=_race_softmax_eval,
-        callbacks=[lgb.early_stopping(20, verbose=False)],
+        callbacks=[lgb.early_stopping(18, verbose=False)],
     )
 
     raw_trees = _serialize_lgb_trees(booster, scale=1.0)
+    if not raw_trees:
+        return [], 0.0
     cal_res = eval_trees_batch(raw_trees, cal_X)
 
     def cal_ll_alpha(a: float) -> float:
@@ -1416,8 +1465,8 @@ def fit_residual_softmax_gbdt(
             o += sz
         return tot / len(cal_sizes)
 
-    alpha = minimize_scalar(cal_ll_alpha, bounds=(0.0, 1.5), method="bounded").x
-    if alpha < 0.03:
+    alpha = minimize_scalar(cal_ll_alpha, bounds=(0.0, 1.0), method="bounded").x
+    if alpha < 0.05:
         return [], 0.0
     trees = _serialize_lgb_trees(booster, scale=float(alpha))
     return trees, round(float(alpha), 5)
