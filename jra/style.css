@@ -2210,9 +2210,146 @@ button, input, select {
 
 .race-row-top { background: color-mix(in srgb, var(--teal-soft) 45%, transparent); }
 
+/* TURFRATE v2: Refresh button, Recent 3 Runs Chips, Elo/Style Tags & 3-Col Tactics */
+.refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-weight: 700;
+  border-color: var(--teal);
+  color: var(--teal);
+  background: var(--teal-soft);
+}
+.refresh-btn:hover {
+  background: var(--teal);
+  color: #fff;
+  border-color: var(--teal);
+}
+.refresh-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.refresh-ico {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+}
+.refresh-btn.is-loading .refresh-ico {
+  animation: spin 0.7s linear infinite;
+}
+
+.tactics-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 900px) {
+  .tactics-grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+.portfolio-list {
+  display: grid;
+  gap: 5px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.portfolio-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+}
+.portfolio-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: var(--navy);
+  color: var(--navy-ink);
+  flex-shrink: 0;
+}
+.portfolio-tag.is-ev { background: var(--up); color: #fff; }
+.portfolio-tag.is-sub { background: var(--teal); color: #fff; }
+
+.style-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+.st-nige { background: hsla(352, 70%, 48%, 0.14); color: var(--down); }
+.st-senko { background: hsla(34, 85%, 42%, 0.15); color: var(--warn); }
+.st-sashi { background: var(--teal-soft); color: var(--teal); }
+.st-oikomi { background: hsla(220, 60%, 48%, 0.14); color: hsl(220, 65%, 45%); }
+[data-theme="dark"] .st-oikomi { color: hsl(215, 85%, 70%); }
+
+.elo-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+.elo-pill.is-elite {
+  background: var(--up-soft);
+  border-color: var(--up);
+  color: var(--up);
+}
+
+.horse-runs-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.run-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.run-chip.is-win {
+  background: var(--up-soft);
+  border-color: color-mix(in srgb, var(--up) 45%, var(--border));
+  color: var(--up);
+  font-weight: 700;
+}
+.run-chip.is-podium {
+  background: var(--teal-soft);
+  border-color: color-mix(in srgb, var(--teal) 40%, var(--border));
+  color: var(--teal);
+  font-weight: 600;
+}
+.run-chip-nar {
+  font-weight: 800;
+  color: var(--warn);
+}
+
+.baba-chip-hard { background: hsla(34, 85%, 42%, 0.13); color: var(--warn); border: 1px solid hsla(34, 85%, 42%, 0.35); }
+.baba-chip-soft { background: hsla(210, 75%, 45%, 0.13); color: hsl(210, 72%, 42%); border: 1px solid hsla(210, 75%, 45%, 0.35); }
+[data-theme="dark"] .baba-chip-soft { color: hsl(208, 85%, 68%); }
+
 @media (max-width: 640px) {
   .nav-sister-link { display: none; }
   .prob-bar-track { display: none; }
   .odds-inline-input { min-height: 38px; font-size: 15px; width: 66px; }
   .qw-inputs input { min-height: 38px; font-size: 15px; }
+  #header-refresh-btn span:not(.refresh-ico) { display: none; }
 }

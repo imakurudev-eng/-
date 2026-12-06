@@ -102,27 +102,39 @@ function buildSingleTarget() {
   const biases = getCourseBiases(appState.jyo, surfCode, dist);
   const raceCtx = [surfCode, dist, condCode, 3, ...biases];
 
-  // Build horse & form snapshot reflecting user's style / form / sire selections
+  // Build horse & form snapshot reflecting user's style / form / sire selections (v2 lengths: h[26], tr[10], j[6])
   const styleMap = {
-    std: [0.50, 0.22],
-    nige: [0.08, 0.85],
-    senko: [0.28, 0.50],
-    sashi: [0.62, 0.12],
-    oikomi: [0.88, 0.03],
+    std: [0.50, 0.22, 0.0],
+    nige: [0.08, 0.85, -0.05],
+    senko: [0.28, 0.50, 0.0],
+    sashi: [0.62, 0.12, 0.12],
+    oikomi: [0.88, 0.03, 0.22],
   };
-  const [runStyle, frontRate] = styleMap[appState.style] || styleMap.std;
+  const [runStyle, frontRate, stretchG] = styleMap[appState.style] || styleMap.std;
 
-  let hVec = [6, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, runStyle, frontRate, 0, 0, 0, 0];
-  let trVec = [28, 3, dist, 0, 1, j.snap[0], 0];
+  let hVec = [
+    6, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, runStyle, frontRate, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, stretchG, 0, 0,
+  ];
+  let trVec = [28, 3, dist, 0, 1, j.snap[0], 0, 0, 0, 0];
   if (appState.form === "hot") {
-    hVec = [8, 0.45, 0.55, 0.26, 0.38, 0.22, -0.10, -0.25, 0.45, 0.55, runStyle, frontRate, 0.25, 0.20, 0.15, 0];
-    trVec = [28, 3, dist, 0, 1, j.snap[0], 1];
+    hVec = [
+      8, 0.45, 0.55, 0.26, 0.38, 0.22, -0.10, -0.25, 0.45, 0.55, runStyle, frontRate, 0.25, 0.20, 0.15, 0,
+      0.45, 0.15, 0.12, 0.55, 0.90, 0.65, 0.35, stretchG, 0.05, 0,
+    ];
+    trVec = [28, 3, dist, 0, 1, j.snap[0], 1, 0.65, 0.80, -0.05];
   } else if (appState.form === "cold") {
-    hVec = [10, -0.20, -0.18, -0.15, -0.25, -0.12, -0.95, -0.82, -0.20, -0.25, runStyle, frontRate, -0.10, -0.10, 0, 0];
-    trVec = [42, 3, dist, 0, 0, 0, 0];
+    hVec = [
+      10, -0.20, -0.18, -0.15, -0.25, -0.12, -0.95, -0.82, -0.20, -0.25, runStyle, frontRate, -0.10, -0.10, 0, 0,
+      -0.25, 0.0, -0.10, -0.25, 0.10, -0.35, -0.15, stretchG, 0, 0,
+    ];
+    trVec = [42, 3, dist, 0, 0, 0, 0, 0.10, 0.25, 0.45];
   } else if (appState.form === "debut") {
-    hVec = [0, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, runStyle, frontRate, 0, 0, 0, 0];
-    trVec = [null, 0, dist, 0, 0, 0, 0];
+    hVec = [
+      0, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, runStyle, frontRate, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    trVec = [null, 0, dist, 0, 0, 0, 0, 0, 0, 0];
     raceCtx[3] = 0; // 新馬
   }
 
@@ -132,6 +144,7 @@ function buildSingleTarget() {
     j.snap[2],
     j.snap_jyo?.[appState.jyo] ?? 0,
     j.snap_surf?.[surfCode] ?? 0,
+    j.snap[3] ?? 0,
   ];
 
   let sVec = [0, 0, 0, 0, 0, 0, 0];
@@ -468,13 +481,33 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset) {
   headSel.innerHTML = `<option value="all">全馬頭（TOP15）</option>` +
     race.horses.map(h => `<option value="${h.u}">1着 ${h.u}番 ${esc(h.name)}</option>`).join("");
 
-  // Race summary bar
+  // Race summary bar (with Official JRA Live Cushion Value, Turf/Dirt Moisture %, Rail Course & Rain Note!)
   const jyoName = JYO_NAMES[jyo] || jyo;
   const surfCls = race.surf === "芝" ? "surf-turf" : (race.surf === "ダート" ? "surf-dirt" : "surf-obs");
-  const baba = TODAY?.baba?.[jyo];
+  const baba = !isPreset ? TODAY?.baba?.[jyo] : null;
   const babaChips = [];
-  if (baba?.cushion != null) babaChips.push(`<span class="badge-soft tide-chip">クッション値 ${baba.cushion.toFixed(1)}</span>`);
-  if (baba?.moisture != null) babaChips.push(`<span class="badge-soft tide-chip">含水率 ${baba.moisture.toFixed(1)}%</span>`);
+  if (baba?.course && race.surf === "芝") {
+    babaChips.push(`<span class="badge-soft">${esc(baba.course)}</span>`);
+  }
+  if (baba?.cushion != null) {
+    const diffStr = baba.cushion_diff != null
+      ? ` (${baba.cushion_diff >= 0 ? "+" : ""}${baba.cushion_diff.toFixed(1)})`
+      : "";
+    const hardLbl = baba.cushion >= 10.0 ? "硬め" : (baba.cushion < 8.5 ? "軟らかめ" : "標準");
+    const hardCls = baba.cushion >= 10.0 ? "baba-chip-hard" : (baba.cushion < 8.5 ? "baba-chip-soft" : "tide-chip");
+    babaChips.push(`<span class="badge-soft ${hardCls}" title="${esc(baba.cushion_time || "JRA公式クッション値")}">クッション値 ${baba.cushion.toFixed(1)}${diffStr}・${hardLbl}</span>`);
+  }
+  if (race.surf === "ダート" && baba?.moist_d_g != null) {
+    const m4 = baba.moist_d_4c != null ? ` / 4角${baba.moist_d_4c.toFixed(1)}%` : "";
+    babaChips.push(`<span class="badge-soft tide-chip">ダ含水率 G${baba.moist_d_g.toFixed(1)}%${m4}</span>`);
+  } else if (baba?.moist_t_g != null || baba?.moisture != null) {
+    const mg = baba.moist_t_g ?? baba.moisture;
+    const m4 = baba.moist_t_4c != null ? ` / 4角${baba.moist_t_4c.toFixed(1)}%` : "";
+    babaChips.push(`<span class="badge-soft tide-chip">芝含水率 G${mg.toFixed(1)}%${m4}</span>`);
+  }
+  if (baba?.note) {
+    babaChips.push(`<span class="badge-soft baba-chip-soft">${esc(baba.note.replace("測定時刻までの", ""))}</span>`);
+  }
 
   const extLinks = [];
   if (race.dcn) {
@@ -550,6 +583,18 @@ function renderQuickWeightGrid() {
   });
 }
 
+const JRA_VENUE_SET = new Set(["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"]);
+
+function horseStyleMeta(snap) {
+  if (!snap || !snap.h || snap.h[0] <= 0) return null;
+  const rs = Number(snap.h[10] ?? 0.5);
+  const fr = Number(snap.h[11] ?? 0.22);
+  if (fr >= 0.52 || rs <= 0.16) return { lbl: "逃げ", cls: "st-nige" };
+  if (rs <= 0.38 || fr >= 0.36) return { lbl: "先行", cls: "st-senko" };
+  if (rs <= 0.68) return { lbl: "差し", cls: "st-sashi" };
+  return { lbl: "追込", cls: "st-oikomi" };
+}
+
 function renderRaceSimulation() {
   const ar = appState.activeRace;
   if (!ar || !MODEL) return;
@@ -582,17 +627,21 @@ function renderRaceSimulation() {
   const pred = predictRace(MODEL, raceCtx, entries, snaps, true);
   const modeBadge = document.getElementById("race-model-mode");
   if (modeBadge) {
+    const ver = MODEL?.version ?? 2;
     modeBadge.textContent = pred.mode === "live"
-      ? `馬体重反映（直前モード · ${pred.nTrees ? "残差GBDT " + pred.nTrees + "木" : "CondLogit"}）`
-      : `出走表モード（${pred.nTrees ? "残差GBDT " + pred.nTrees + "木" : "CondLogit"}）`;
+      ? `v${ver} 直前モード（馬体重反映 · ${pred.nTrees ? "PL3残差GBDT " + pred.nTrees + "木" : "PL3 CondLogit"}）`
+      : `v${ver} 出走表モード（${pred.nTrees ? "PL3残差GBDT " + pred.nTrees + "木" : "PL3 CondLogit"}）`;
   }
 
-  // Rank horses by predicted Win probability
   const rankedIdx = race.horses.map((_, i) => i).sort((a, b) => pred.win[b] - pred.win[a]);
   const rankOf = new Map();
   rankedIdx.forEach((idx, r) => rankOf.set(idx, r + 1));
 
-  // Compute live EV for every runner
+  // Identify top-3 Elo cutoff for badge highlight
+  const elosAll = race.horses.map(h => (h.snap?.h?.[0] > 0 && h.snap.h.length > 16) ? Math.round(1500 + h.snap.h[16] * 100) : null);
+  const sortedElos = elosAll.filter(v => v != null).sort((a, b) => b - a);
+  const eliteEloCut = sortedElos[Math.min(2, Math.max(0, sortedElos.length - 1))] ?? 9999;
+
   const rows = race.horses.map((h, i) => {
     const winP = pred.win[i];
     const t2P = pred.top2[i];
@@ -603,15 +652,15 @@ function renderRaceSimulation() {
     const ov = appState.weightOverrides.get(h.u);
     const hw = ov?.hw !== undefined ? ov.hw : h.hw;
     const hwd = ov?.hwd !== undefined ? ov.hwd : h.hwd;
-    return { h, i, rank: rankOf.get(i), winP, t2P, t3P, liveOdds, ev, topFactors: sortedF.slice(0, 2), hw, hwd };
+    const elo = elosAll[i];
+    const peakSp = (h.snap?.h?.[0] > 0 && h.snap.h.length > 20) ? Number(h.snap.h[20]) : null;
+    const bounceG = (h.snap?.tr && h.snap.tr.length > 9) ? Number(h.snap.tr[9]) : 0;
+    return { h, i, rank: rankOf.get(i), winP, t2P, t3P, liveOdds, ev, topFactors: sortedF.slice(0, 2), hw, hwd, elo, peakSp, bounceG };
   });
 
-  // Render Tactical Pace & Bias Panel
-  renderRaceTactics(race, jyo, rows, pred, biases);
-  // Render Finished-Race Review Card if official result exists
+  renderRaceTactics(race, jyo, rows, pred, biases, ar.isPreset);
   renderRaceResultReview(race, rows, pred);
 
-  // Sort table rows
   const displayRows = rows.slice();
   if (appState.raceSort === "prob") displayRows.sort((a, b) => b.winP - a.winP);
   else if (appState.raceSort === "uma") displayRows.sort((a, b) => a.h.u - b.h.u);
@@ -632,7 +681,7 @@ function renderRaceSimulation() {
         <tr>
           <th>印</th>
           <th>馬番</th>
-          <th>馬名 / 騎手 / 血統 / 馬体重</th>
+          <th>馬名 / 脚質・Elo / 騎手・血統・近走(地方/海外含)</th>
           <th class="r">AI 1着率</th>
           <th class="r">連対率</th>
           <th class="r">複勝率</th>
@@ -646,11 +695,24 @@ function renderRaceSimulation() {
           const { h } = r;
           const wtTxt = r.hw != null ? `${r.hw}kg(${r.hwd >= 0 ? "+" : ""}${r.hwd ?? 0})` : "未発表";
           const evCls = r.ev == null ? "" : (r.ev >= 110 ? "ev-pos" : (r.ev >= 85 ? "ev-mid" : "ev-neg"));
+          const stMeta = horseStyleMeta(h.snap);
           const fChips = r.topFactors.map(f => {
             const up = f.val >= 0;
             const shortLbl = f.label.split("・")[0];
             return `<span class="factor-chip-mini ${up ? "is-up" : "is-down"}">${esc(shortLbl)}${up ? "+" : ""}${f.val.toFixed(2)}</span>`;
           }).join("");
+
+          const runsHtml = (h.runs && h.runs.length)
+            ? `<div class="horse-runs-row num">${h.runs.slice(0, 3).map((rn, idx) => {
+                const finCls = rn.f === 1 ? "is-win" : (rn.f != null && rn.f <= 3 ? "is-podium" : "");
+                const isNar = rn.v && !JRA_VENUE_SET.has(rn.v);
+                const grTag = ["G1", "G2", "G3", "L"].includes(rn.gr) ? ` ${rn.gr}` : "";
+                const l3Tag = rn.l3 != null ? ` 3F${rn.l3.toFixed(1)}` : "";
+                const prefix = idx === 0 ? "前" : (idx === 1 ? "2" : "3");
+                return `<span class="run-chip ${finCls}" title="${esc(rn.d)} ${esc(rn.v)} ${esc(rn.nm)} (${rn.gr}) ${rn.f ?? "-"}着/${rn.n}頭">${prefix}:${rn.f ?? "-"}着 <span class="${isNar ? "run-chip-nar" : ""}">${esc(rn.v)}</span>${rn.dist || ""}${esc(rn.sf || "")}${esc(grTag)}${l3Tag}</span>`;
+              }).join("")}</div>`
+            : "";
+
           return `
             <tr class="${r.rank <= 3 ? "race-row-top" : ""}">
               <td>${markHtml(r.rank)}</td>
@@ -660,7 +722,10 @@ function renderRaceSimulation() {
                   <div class="horse-name-row">
                     <strong>${esc(h.name)}</strong>
                     <span style="font-size:11.5px;color:var(--ink-2);">${esc(h.sex)}${h.age} · ${h.wt ?? "—"}kg</span>
-                    ${h.blk ? `<span class="factor-chip-mini">B</span>` : ""}
+                    ${stMeta ? `<span class="style-tag ${stMeta.cls}">${stMeta.lbl}</span>` : ""}
+                    ${r.elo != null ? `<span class="elo-pill num ${r.elo >= eliteEloCut ? "is-elite" : ""}" title="対戦相手補正Elo指数">Elo ${r.elo}</span>` : ""}
+                    ${h.rt != null ? `<span class="elo-pill num" title="JRA公式プレレーティング">R${h.rt}</span>` : ""}
+                    ${h.blk ? `<span class="factor-chip-mini" title="ブリンカー着用">B</span>` : ""}
                     ${fChips}
                   </div>
                   <div class="horse-sub-row">
@@ -668,8 +733,10 @@ function renderRaceSimulation() {
                     ${h.sire ? `<span>父：${esc(h.sire)}</span>` : ""}
                     <span>${esc(h.t)}${h.st ? "(" + esc(h.st) + ")" : ""}</span>
                     <span class="num">体重：${esc(wtTxt)}</span>
+                    ${h.car ? `<span class="num">通算(${esc(h.car)})</span>` : ""}
                     ${h.pop ? `<span class="num">${h.pop}人気</span>` : ""}
                   </div>
+                  ${runsHtml}
                 </div>
               </td>
               <td class="r num">
@@ -693,7 +760,6 @@ function renderRaceSimulation() {
       </tbody>
     </table>`;
 
-  // Wire inline odds EV inputs without losing focus
   document.querySelectorAll("[data-horse-odds]").forEach(inp => {
     inp.onchange = () => {
       const u = Number(inp.dataset.horseOdds);
@@ -707,7 +773,7 @@ function renderRaceSimulation() {
   renderTicketGrids(race, pred);
 }
 
-function renderRaceTactics(race, jyo, rows, pred, biases) {
+function renderRaceTactics(race, jyo, rows, pred, biases, isPreset) {
   const panel = document.getElementById("race-tactics-panel");
   const frontCount = rows.filter(r => (r.h.snap?.h?.[11] ?? 0.22) >= 0.42).length;
   const frontNames = rows
@@ -726,12 +792,20 @@ function renderRaceTactics(race, jyo, rows, pred, biases) {
     paceTone = "is-danger";
   }
 
-  const top1 = rows.slice().sort((a, b) => b.winP - a.winP)[0];
-  const valuePicks = rows.filter(r => r.ev != null && r.ev >= 115 && r.winP >= 0.04).sort((a, b) => b.ev - a.ev).slice(0, 3);
+  const byRank = rows.slice().sort((a, b) => a.rank - b.rank);
+  const top1 = byRank[0];
+  const top2 = byRank[1];
+  const top3 = byRank[2];
+  const top4 = byRank[3];
+  const valuePicks = rows.filter(r => r.ev != null && r.ev >= 112 && r.winP >= 0.04).sort((a, b) => b.ev - a.ev).slice(0, 3);
+  const bouncePicks = rows.filter(r => r.bounceG >= 0.22 && r.h.snap?.h?.[0] > 0).sort((a, b) => b.bounceG - a.bounceG).slice(0, 2);
+  const topElo = rows.filter(r => r.elo != null).sort((a, b) => b.elo - a.elo)[0];
+  const topPeakSp = rows.filter(r => r.peakSp != null && r.peakSp > 0.2).sort((a, b) => b.peakSp - a.peakSp)[0];
+
   const alerts = [
     `<span class="alert-pill ${paceTone}">${paceLabel}（先行型 ${frontCount}頭）</span>`,
   ];
-  if (top1.winP >= 0.28) {
+  if (top1.winP >= 0.26) {
     alerts.push(`<span class="alert-pill is-up">軸信頼度高：◎${top1.h.u}番 ${esc(top1.h.name)}（${(top1.winP * 100).toFixed(1)}%）</span>`);
   } else if (top1.winP <= 0.16) {
     alerts.push(`<span class="alert-pill is-warn">混戦・波乱警戒（1位勝率 ${(top1.winP * 100).toFixed(1)}%）</span>`);
@@ -745,23 +819,75 @@ function renderRaceTactics(race, jyo, rows, pred, biases) {
     alerts.push(`<span class="alert-pill is-up">妙味EV馬：${valuePicks.map(v => `${v.h.u}番(EV${v.ev.toFixed(0)}%)`).join("・")}</span>`);
   }
 
+  // Same-day causal track bias text (earlier finished races on same date, venue, surface)
+  const db = race.day_bias;
+  let dayBiasHtml = "";
+  if (db && db.n > 0) {
+    const wakuLean = db.in_w > db.out_w ? "内枠寄り" : (db.out_w > db.in_w ? "外枠寄り" : "枠フラット");
+    const styleLean = db.fr_w > db.cl_w ? "先行有利" : (db.cl_w > db.fr_w ? "差し優勢" : "脚質互角");
+    dayBiasHtml = `<div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);" class="num"><strong>当日${esc(race.surf)}傾向</strong>（先行${db.n}R済）：内1-3枠 ${db.in_w}勝 / 外6-8枠 ${db.out_w}勝（${wakuLean}）・逃げ先行 ${db.fr_w}勝 / 差し追込 ${db.cl_w}勝（${styleLean}）</div>`;
+  } else {
+    const baba = !isPreset ? TODAY?.baba?.[jyo] : null;
+    if (baba?.cushion != null) {
+      const cNote = baba.cushion >= 10.0
+        ? "高速・時計が出やすい硬め馬場（スピード・先行力有利）"
+        : (baba.cushion < 8.5 ? "タフ・力要る軟らかめ馬場（パワー・差し警戒）" : "標準クッション値（実力・展開通り）");
+      dayBiasHtml = `<div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);"><strong>馬場傾向</strong>：クッション値 ${baba.cushion.toFixed(1)} → ${cNote}</div>`;
+    }
+  }
+
+  // Compute Recommended Ticket Portfolio (Quinella prob of ◎-○▲△ & Trio prob)
+  const qSum = [top2, top3, top4].filter(Boolean).reduce((acc, r) => {
+    const found = pred.quinella.find(([a, b]) => (a === top1.i && b === r.i) || (b === top1.i && a === r.i));
+    return acc + (found ? found[2] : 0);
+  }, 0);
+  const top5IdxSet = new Set(byRank.slice(0, 5).map(r => r.i));
+  const trioBoxProb = pred.trio.filter(([a, b, c]) => top5IdxSet.has(a) && top5IdxSet.has(b) && top5IdxSet.has(c))
+    .reduce((s, x) => s + x[3], 0);
+  const partnerList = [top2, top3, top4].filter(Boolean).map(r => `${r.h.u}番`).join("・");
+  const top5Umas = byRank.slice(0, 5).map(r => r.h.u).join("-");
+
   const c = courseById.get(jyo);
   panel.innerHTML = `
     <div class="section-heading" style="margin-bottom:0;">
-      <h2>展開・ペース・妙味ポイント</h2>
+      <h2>展開・当日馬場バイアス ＆ AI推奨買い目ポートフォリオ</h2>
       <span class="section-sub">${c ? esc(c.name) + "競馬場 · " + esc(c.note) : ""}</span>
     </div>
     <div class="tactics-alerts">${alerts.join("")}</div>
-    <div class="tactics-grid">
+    <div class="tactics-grid-3">
       <div class="tactics-box">
-        <div class="tactics-box-title">先行・逃げ勢力マップ（過去コーナー実績）</div>
+        <div class="tactics-box-title">先行勢力 ＆ 当日馬場バイアス</div>
         <div>${frontNames.length ? esc(frontNames.join(" / ")) : "明確な逃げ馬不在（スロー濃厚・先行抜け出し注意）"}</div>
+        ${dayBiasHtml}
       </div>
       <div class="tactics-box">
-        <div class="tactics-box-title">AI期待値（+EV）＆ 穴馬レーダー</div>
-        <div>${valuePicks.length
-          ? valuePicks.map(v => `<strong>${v.h.u}番 ${esc(v.h.name)}</strong>（AI ${(v.winP * 100).toFixed(1)}% vs ${v.liveOdds}倍 → <strong class="is-up">EV ${v.ev.toFixed(0)}%</strong>）`).join(" ／ ")
-          : "単勝オッズが未入力か、AI予測と市場オッズが概ね均衡しています（各馬のオッズ欄を編集してEV確認可）"}</div>
+        <div class="tactics-box-title">AI推奨買い目・期待値ポートフォリオ</div>
+        <div class="portfolio-list num">
+          <div class="portfolio-row">
+            <span class="portfolio-tag">馬連本線</span>
+            <span>◎${top1.h.u} − ${partnerList}（3点 / 理論的中 <strong>${(qSum * 100).toFixed(1)}%</strong>）</span>
+          </div>
+          <div class="portfolio-row">
+            <span class="portfolio-tag is-sub">3連複BOX</span>
+            <span>上位5頭 ${top5Umas}（10点 / 理論的中 <strong>${(trioBoxProb * 100).toFixed(1)}%</strong>）</span>
+          </div>
+          <div class="portfolio-row">
+            <span class="portfolio-tag is-ev">単勝+EV</span>
+            <span>${valuePicks.length
+              ? valuePicks.map(v => `<strong>${v.h.u}番${esc(v.h.name.slice(0, 6))}</strong>(EV${v.ev.toFixed(0)}%)`).join(" / ")
+              : "オッズ均衡（各馬オッズ入力で自動抽出）"}</span>
+          </div>
+        </div>
+      </div>
+      <div class="tactics-box">
+        <div class="tactics-box-title">Elo・スピード首位 ＆ 巻き返し警戒馬</div>
+        <div class="portfolio-list num">
+          ${topElo ? `<div><strong>Elo指数1位</strong>：${topElo.h.u}番 ${esc(topElo.h.name)}（Elo ${topElo.elo}）</div>` : ""}
+          ${topPeakSp ? `<div><strong>最高スピード</strong>：${topPeakSp.h.u}番 ${esc(topPeakSp.h.name)}（指数 +${topPeakSp.peakSp.toFixed(2)}）</div>` : ""}
+          <div><strong>前走人気裏切り巻き返し</strong>：${bouncePicks.length
+            ? bouncePicks.map(b => `<strong>${b.h.u}番${esc(b.h.name)}</strong>`).join(" / ")
+            : "該当なし（実力通り決着傾向）"}</div>
+        </div>
       </div>
     </div>`;
   panel.hidden = false;
@@ -1131,9 +1257,10 @@ function renderEvaluation() {
     ["baseline_gate", "枠順・頭数・コースのみ"],
     ["jockey_trainer_sire", "＋騎手・調教師・血統"],
     ["horse_form_speed", "＋馬近走・着差・上がり・スピード"],
-    ["pre_linear", "出走表 CondLogit（相対＋展開）"],
-    ["pre_deployed", "出走表 採用モデル（＋残差GBDT）"],
-    ["live_deployed", "直前馬体重 採用モデル（＋残差GBDT）"],
+    ["v1_linear", "v1基準 CondLogit（73特徴量・1着学習）"],
+    ["pre_linear", "v2出走表 PL3 CondLogit（92特徴量・Elo/前走格/末脚）"],
+    ["pre_deployed", "v2出走表 採用モデル（＋PL3残差GBDT）"],
+    ["live_deployed", "v2直前馬体重 採用モデル（＋PL3残差GBDT）"],
   ];
 
   const pct = v => `${(100 * v).toFixed(2)}%`;
@@ -1178,8 +1305,12 @@ function renderAutoLoopDashboard() {
   const assets = hist.assets || {};
   const promo = hist.promotion || {};
   const roll = hist.rolling || {};
-  const engName = e => (e === "hybrid_d3" ? "CondLogit＋残差GBDT(d3)"
-    : (e === "hybrid_d3_reg" ? "CondLogit＋強正則化GBDT" : "CondLogit線形"));
+  const engName = e => ({
+    hybrid_pl_d3: "PL3 CondLogit＋残差GBDT(d3)",
+    hybrid_pl_d3_reg: "PL3 CondLogit＋強正則化GBDT",
+    hybrid_d3: "CondLogit＋残差GBDT(d3)",
+    hybrid_d3_reg: "CondLogit＋強正則化GBDT",
+  }[e] || "PL3 CondLogit線形");
   const preTrees = MODEL?.pre?.trees?.length ?? 0;
   const liveTrees = MODEL?.live?.trees?.length ?? 0;
 
@@ -1385,40 +1516,127 @@ function refreshDataLabels() {
     : "ゼロリーク未来検証";
 }
 
-/* ---------- Bootstrap ---------- */
-async function init() {
-  initTheme();
+/* ---------- Live Data Fetch & Manual Refresh ---------- */
+async function fetchAllPayloads(bustCache = false) {
+  const qs = bustCache ? `?t=${Date.now()}` : "";
+  const opts = bustCache ? { cache: "no-store" } : undefined;
+  const optional = async name => {
+    try {
+      const r = await fetch(`./data/${name}.json${qs}`, opts);
+      return r.ok ? await r.json() : null;
+    } catch {
+      return null;
+    }
+  };
+  const [data, model, report, hist, today] = await Promise.all([
+    optional("jra_data"),
+    optional("model_params"),
+    optional("model_eval"),
+    optional("eval_history"),
+    optional("today_races"),
+  ]);
+  if (!data) throw new Error("jra_data.json が見つかりません");
+  return { data, model, report, hist, today };
+}
+
+function hydrateCatalogMaps(data) {
+  courseById.clear();
+  jockeyById.clear();
+  sireByName.clear();
+  jockeySearch = [];
+  data.courses.forEach(c => courseById.set(c.jyo, c));
+  data.jockeys.forEach(j => {
+    jockeyById.set(j.id, j);
+    jockeySearch.push({ ...j, hay: `${j.id}|${normSearch(j.name)}` });
+  });
+  (data.sires || []).forEach(s => sireByName.set(s.name, s));
+}
+
+async function refreshAllData() {
+  const btns = [
+    document.getElementById("header-refresh-btn"),
+    document.getElementById("race-refresh-btn"),
+  ].filter(Boolean);
+  btns.forEach(b => { b.disabled = true; b.classList.add("is-loading"); });
+
+  const prevUpdated = TODAY?.updated_at || "";
+  const prevDate = appState.raceDate;
+  const prevJyo = appState.raceJyo;
+  const prevRno = appState.activeRace?.race?.rno;
+  const prevPresetKey = appState.activePresetKey;
+
   try {
-    const optional = async name => {
-      try {
-        const r = await fetch(`./data/${name}.json`);
-        return r.ok ? await r.json() : null;
-      } catch {
-        return null;
-      }
-    };
-
-    const [data, model, report, hist, today] = await Promise.all([
-      optional("jra_data"),
-      optional("model_params"),
-      optional("model_eval"),
-      optional("eval_history"),
-      optional("today_races"),
-    ]);
-    if (!data) throw new Error("jra_data.json が見つかりません");
-
+    const { data, model, report, hist, today } = await fetchAllPayloads(true);
     DATA = data;
     MODEL = model;
     EVALUATION = report;
     EVAL_HISTORY = hist;
     TODAY = today;
+    hydrateCatalogMaps(DATA);
 
-    DATA.courses.forEach(c => courseById.set(c.jyo, c));
-    DATA.jockeys.forEach(j => {
-      jockeyById.set(j.id, j);
-      jockeySearch.push({ ...j, hay: `${j.id}|${normSearch(j.name)}` });
-    });
-    (DATA.sires || []).forEach(s => sireByName.set(s.name, s));
+    refreshDataLabels();
+    renderWakuButtons();
+    renderSinglePrediction();
+    renderCoursesHeatmap();
+    renderRankings();
+    renderStaticAnalytics();
+    renderEvaluation();
+    renderAutoLoopDashboard();
+
+    // Restore selected racecard seamlessly after refreshing TODAY!
+    if (TODAY?.dates?.length) {
+      const dateSel = document.getElementById("today-date");
+      dateSel.innerHTML = TODAY.dates.slice().reverse().map(d => {
+        const cnt = Object.values(TODAY.days[d] || {}).reduce((s, arr) => s + arr.length, 0);
+        return `<option value="${esc(d)}">${esc(d)}（${cnt}R）</option>`;
+      }).join("");
+      appState.raceDate = (prevDate && TODAY.dates.includes(prevDate))
+        ? prevDate
+        : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
+      dateSel.value = appState.raceDate;
+
+      const dayMap = TODAY.days[appState.raceDate] || {};
+      if (prevJyo && dayMap[prevJyo]) appState.raceJyo = prevJyo;
+      populateTodayVenues(false);
+
+      if (prevPresetKey) {
+        const found = DATA.presets?.find(p => p.key === prevPresetKey);
+        if (found) loadRaceIntoSimulator(found.race, found.race.date, found.race.jyo, true);
+      } else {
+        const races = dayMap[appState.raceJyo] || [];
+        const matchIdx = prevRno != null ? races.findIndex(r => r.rno === prevRno) : -1;
+        appState.raceIdx = matchIdx >= 0 ? matchIdx : Math.min(appState.raceIdx, Math.max(0, races.length - 1));
+        renderTodayRaceButtons(false);
+        if (races[appState.raceIdx]) {
+          loadRaceIntoSimulator(races[appState.raceIdx], appState.raceDate, appState.raceJyo, false);
+        }
+      }
+    }
+
+    const newUpdated = TODAY?.updated_at || "—";
+    if (newUpdated !== prevUpdated) {
+      showToast(`最新データに更新しました（${newUpdated}）`);
+    } else {
+      showToast(`最新データを再読込しました（取得済：${newUpdated}）`);
+    }
+  } catch (err) {
+    showToast(`データ更新に失敗しました（${err.message}）`);
+  } finally {
+    btns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
+  }
+}
+
+/* ---------- Bootstrap ---------- */
+async function init() {
+  initTheme();
+  try {
+    const { data, model, report, hist, today } = await fetchAllPayloads(false);
+    DATA = data;
+    MODEL = model;
+    EVALUATION = report;
+    EVAL_HISTORY = hist;
+    TODAY = today;
+    hydrateCatalogMaps(DATA);
 
     // Populate selectors
     const courseSel = document.getElementById("course-select");
@@ -1460,10 +1678,12 @@ async function init() {
       };
     });
 
-    // Wire Navigation & Controls
+    // Wire Navigation, Refresh & Controls
     document.querySelectorAll(".nav-btn").forEach(btn => { btn.onclick = () => switchView(btn.dataset.view); });
     document.getElementById("brand-home").onclick = e => { e.preventDefault(); switchView("predict"); };
     document.getElementById("go-today-races").onclick = () => switchView("race");
+    document.getElementById("header-refresh-btn")?.addEventListener("click", refreshAllData);
+    document.getElementById("race-refresh-btn")?.addEventListener("click", refreshAllData);
 
     attachJockeyAutocomplete();
     document.getElementById("jockey-clear").onclick = () => {

@@ -168,8 +168,8 @@ def parse_jra_header(cname: str, page_html: str) -> dict | None:
         return None
     race_id, race_date, jyo, kai, day, rno = parsed_id
 
-    hm = re.search(r'<div class="race_header">(.*?)<table', page_html, re.S)
-    block = hm.group(1) if hm else page_html[:45000]
+    hm = re.search(r'<div class="race_header">(.*?)(?:</caption>|<thead|<tbody|<table)', page_html, re.S)
+    block = hm.group(1) if hm else page_html
 
     tm = re.search(r"発走時刻：\s*(?:<[^>]+>)?(\d{1,2})時(\d{2})分", block)
     start_time = f"{int(tm.group(1)):02d}:{tm.group(2)}" if tm else ""
@@ -474,8 +474,95 @@ def parse_jra_result(cname: str, page_html: str) -> tuple[dict, list[dict], list
     return hdr, entries, horse_cnames, trainer_cnames
 
 
+def parse_jra_past_td(td: str) -> dict | None:
+    """Parse one official JRA past-run cell (<td class="past p1..p4">) including NAR & overseas runs."""
+    dm = re.search(r'<div class="date">(\d{4})年(\d{1,2})月(\d{1,2})日</div>', td)
+    if not dm:
+        return None
+    rdate = f"{int(dm.group(1)):04d}-{int(dm.group(2)):02d}-{int(dm.group(3)):02d}"
+    rcm = re.search(r'<div class="rc">(.*?)</div>', td, re.S)
+    venue = strip_tags(rcm.group(1)) if rcm else ""
+    rnm = re.search(r'<div class="name">(.*?)</div>', td, re.S)
+    rname = strip_tags(rnm.group(1)) if rnm else ""
+    gm = re.search(r"icon_grade_s_([a-z0-9]+)\.png", td, re.I)
+    graw = gm.group(1).lower() if gm else ""
+    gmap = {
+        "g1": "G1", "jpn1": "G1", "jg1": "G1",
+        "g2": "G2", "jpn2": "G2", "jg2": "G2",
+        "g3": "G3", "jpn3": "G3", "jg3": "G3",
+        "listed": "L", "l": "L",
+    }
+    grade = gmap.get(graw, "")
+    if not grade:
+        rc_m = re.search(r'<div class="r_class">(.*?)</div>', td, re.S)
+        rctxt = strip_tags(rc_m.group(1)) if rc_m else ""
+        if "新馬" in rctxt:
+            grade = "新馬"
+        elif "未勝利" in rctxt:
+            grade = "未勝利"
+        elif "1勝" in rctxt or "500万" in rctxt:
+            grade = "1勝"
+        elif "2勝" in rctxt or "1000万" in rctxt:
+            grade = "2勝"
+        elif "3勝" in rctxt or "1600万" in rctxt:
+            grade = "3勝"
+        elif "オープン" in rctxt or "OP" in rctxt:
+            grade = "OP"
+        else:
+            grade = "一般"
+    plm = re.search(r'<div class="place">(\d+)', td)
+    fin = int(plm.group(1)) if plm else None
+    mxm = re.search(r'<span class="max">(\d+)', td)
+    n_st = int(mxm.group(1)) if mxm else 14
+    ppm = re.search(r'<span class="pop">(\d+)', td)
+    pop = int(ppm.group(1)) if ppm else None
+    jm = re.search(r'<div class="jockey">(.*?)</div>', td, re.S)
+    jname = strip_tags(jm.group(1)) if jm else ""
+    wtm = re.search(r'<div class="weight">([\d.]+)', td)
+    wt = float(wtm.group(1)) if wtm else None
+    dsm = re.search(r'<span class="dist">(\d+)(芝|ダ|障)', td)
+    dist = int(dsm.group(1)) if dsm else 0
+    surf = {"芝": "芝", "ダ": "ダート", "障": "障害"}.get(dsm.group(2), "芝") if dsm else "芝"
+    tm = re.search(r'<p class="time">(.*?)</p>', td)
+    tsec = parse_time_sec(strip_tags(tm.group(1))) if tm else None
+    cdm = re.search(r'<span class="condition">(.*?)</span>', td)
+    cond = strip_tags(cdm.group(1)) if cdm else "良"
+    rtm = re.search(r'<p class="rating">(\d+)', td)
+    rating = int(rtm.group(1)) if rtm else None
+    hwm = re.search(r'<p class="h_weight">(\d{3,4})', td)
+    hw = int(hwm.group(1)) if hwm else None
+    corners = [int(x) for x in re.findall(r'<li[^>]*title="\dコーナー通過順位"[^>]*>(\d+)</li>', td)]
+    f3m = re.search(r'<div class="f3">\s*3F\s*([\d.]+)', td)
+    l3 = float(f3m.group(1)) if f3m else None
+    mgm = re.search(r'<p class="fin">.*?<span class="time">\(([+-]?[\d.]+)\)</span>', td, re.S)
+    raw_mg = float(mgm.group(1)) if mgm else None
+    # CRITICAL: for 1st-place winners, <span class="time"> is the winning margin over 2nd place -> deficit behind winner is 0.0!
+    margin = 0.0 if fin == 1 else (max(0.0, raw_mg) if raw_mg is not None else None)
+    return {
+        "d": rdate,
+        "v": venue,
+        "nm": rname[:12],
+        "gr": grade,
+        "f": fin,
+        "n": n_st,
+        "pop": pop,
+        "j": jname,
+        "wt": wt,
+        "dist": dist,
+        "sf": surf,
+        "t": tsec,
+        "cd": cond,
+        "rt": rating,
+        "hw": hw,
+        "c1": corners[0] if corners else None,
+        "c4": corners[-1] if corners else None,
+        "l3": l3,
+        "mg": margin,
+    }
+
+
 def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[dict]] | None:
-    """Parse official JRA live 出馬表 page (accessD.html)."""
+    """Parse official JRA live 出馬表 page (accessD.html) including all 4 past runs (NAR/overseas included)."""
     hdr = parse_jra_header(cname, page_html)
     if not hdr:
         return None
@@ -530,7 +617,7 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
         if pm:
             pop = int(pm.group(1))
 
-        # Live horse weight (published ~1h before race in <div class="cell h_weight"> or similar)
+        # Live horse weight (published ~1h before race)
         hw = None
         hw_diff = None
         hwm = re.search(r'(\d{3,4})\s*(?:<span>)?kg(?:</span>)?\s*\(([+-]?\d+|前計不)\)', htd)
@@ -554,7 +641,7 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
         dsm = re.search(r'<span class="bloodmare">\(母の父：([^)]+)\)</span>', htd, re.S)
         damsire_name = strip_tags(dsm.group(1)) if dsm else ""
 
-        # Sex, age, coat, weight carried, jockey, allowance
+        # Sex, age, coat, weight carried, jockey, allowance, JRA pre-rating
         agm = re.search(r'<p class="age">(.*?)</p>', jtd, re.S)
         age_raw = strip_tags(agm.group(1)) if agm else ""
         am = re.search(r"(牡|牝|せん)(\d+)", age_raw)
@@ -576,9 +663,21 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
         jockey_id = jm.group(1).zfill(5) if jm else ""
         jockey_name = strip_tags(jm.group(2)) if jm else ""
 
-        # Career record text (7.5.2.15) for display
+        rt_m = re.search(r'<div class="rating">.*?<span class="num">(\d+)</span>', jtd, re.S)
+        pre_rating = int(rt_m.group(1)) if rt_m else None
+
+        # Career record (W.2nd.3rd.out) & career prize money (万円)
         recm = re.search(r'<div class="cell result">\(([^)]+)\)</div>', htd)
         career_str = recm.group(1) if recm else ""
+        winp_m = re.search(r'<div class="cell win"[^>]*title="([\d,]+)円"', htd)
+        prize_man = int(int(winp_m.group(1).replace(",", "")) // 10000) if winp_m else None
+
+        # Parse ALL 4 official past-run cells (<td class="past ...">)
+        past_tds = re.findall(r'<td class="past[^"]*">(.*?)</td>', tr, re.S)
+        if not past_tds:
+            all_tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
+            past_tds = all_tds[4:8]
+        past_runs = [p for ptd in past_tds if (p := parse_jra_past_td(ptd))]
 
         if horse_id and sire_name:
             pedigrees.append(
@@ -614,6 +713,9 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
                 "odds": odds,
                 "pop": pop,
                 "career": career_str,
+                "prize_man": prize_man,
+                "pre_rating": pre_rating,
+                "past_runs": past_runs,
             }
         )
 
@@ -994,25 +1096,88 @@ def fetch_horse_pedigrees(con: sqlite3.Connection, workers: int = 8, pause: floa
 
 
 def fetch_baba_info() -> dict[str, dict]:
-    """Fetch official JRA track cushion value & moisture % from /keiba/baba/."""
-    html = jra_request("/keiba/baba/")
-    if not html:
-        return {}
+    """Fetch official JRA Cushion Value (+diff), Turf/Dirt Moisture % (Goal & 4C), Rail Course (A-D), and live cond."""
     out: dict[str, dict] = {}
     name_to_jyo = {v[0]: k for k, v in JYO_MAP.items()}
-    # Look for venue blocks mentioning クッション値 or 含水率
-    for vname, jyo in name_to_jyo.items():
-        # Find overview/live section for this venue
-        for m in re.finditer(rf"{vname}競馬場", html):
-            chunk = strip_tags(html[m.start() : m.start() + 3500])
-            cm = re.search(r"クッション値[^\d]{0,40}(\d{1,2}\.\d)", chunk)
-            mm = re.search(r"含水率[^\d]{0,60}(\d{1,2}\.\d)%", chunk)
-            if cm or mm:
-                out[jyo] = {
-                    "cushion": float(cm.group(1)) if cm else None,
-                    "moisture": float(mm.group(1)) if mm else None,
-                }
-                break
+
+    # 1. Official Cushion Value (_data_cushion.html)
+    ch = jra_request("/keiba/baba/_data_cushion.html") or ""
+    for m in re.finditer(r'<div id="rc([A-Z])" title="([^"]+)">(.*?)</div><!-- /\[#rc\1\] -->', ch, re.S):
+        _, vname, blk = m.groups()
+        jyo = name_to_jyo.get(vname.strip())
+        if not jyo:
+            continue
+        units = re.findall(
+            r'<div class="unit">.*?<div class="time">(.*?)</div>.*?<div class="cushion">([\d.]+)</div>',
+            blk, re.S,
+        )
+        if units:
+            cur = float(units[0][1])
+            prev = float(units[1][1]) if len(units) >= 2 else None
+            b = out.setdefault(jyo, {})
+            b["cushion"] = cur
+            if prev is not None:
+                b["cushion_diff"] = round(cur - prev, 1)
+            b["cushion_time"] = strip_tags(units[0][0])
+
+    # 2. Official Moisture % (_data_moist.html: turf & dirt Goal / 4C + rain note)
+    mh = jra_request("/keiba/baba/_data_moist.html") or ""
+    for m in re.finditer(r'<div id="rc([A-Z])" title="([^"]+)">(.*?)</div><!-- /\[#rc\1\] -->', mh, re.S):
+        _, vname, blk = m.groups()
+        jyo = name_to_jyo.get(vname.strip())
+        if not jyo:
+            continue
+        um = re.search(r'<div class="unit">(.*?)</div>\s*(?=<div class="unit">|$)', blk, re.S)
+        if not um:
+            continue
+        u0 = um.group(1)
+        b = out.setdefault(jyo, {})
+        tm = re.search(r'<div class="turf">(.*?)</div>', u0, re.S)
+        dm = re.search(r'<div class="dirt">(.*?)</div>', u0, re.S)
+        if tm:
+            mg = re.search(r'class="mg"[^>]*>([\d.]+)<', tm.group(1))
+            m4 = re.search(r'class="m4c"[^>]*>([\d.]+)<', tm.group(1))
+            if mg:
+                b["moist_t_g"] = float(mg.group(1))
+                b["moisture"] = float(mg.group(1))  # backward-compatible alias
+            if m4:
+                b["moist_t_4c"] = float(m4.group(1))
+        if dm:
+            mg = re.search(r'class="mg"[^>]*>([\d.]+)<', dm.group(1))
+            m4 = re.search(r'class="m4c"[^>]*>([\d.]+)<', dm.group(1))
+            if mg:
+                b["moist_d_g"] = float(mg.group(1))
+            if m4:
+                b["moist_d_4c"] = float(m4.group(1))
+        nm = re.search(r"注記：([^<]+)", u0)
+        if nm:
+            ntxt = nm.group(1).strip()
+            if "特になし" not in ntxt and "0.0ミリ" not in ntxt:
+                b["note"] = ntxt
+
+    # 3. Live weather / turf & dirt condition / rail course (accessJ.html + baba/index{,2,3}.html)
+    jh = jra_request("/JRADB/accessJ.html", "pw01iwtS3/CD")
+    if jh:
+        try:
+            jobj = json.loads(jh)
+            smap = {"A": "/keiba/baba/index.html", "B": "/keiba/baba/index2.html", "C": "/keiba/baba/index3.html"}
+            for k in jobj.get("kaisai_info") or []:
+                jyo = name_to_jyo.get(k.get("jyoname", ""))
+                if not jyo:
+                    continue
+                b = out.setdefault(jyo, {})
+                b["weather"] = k.get("weather", "")
+                b["ba_s"] = k.get("ba_s", "")
+                b["ba_d"] = k.get("ba_d", "")
+                b["decided"] = k.get("decided", "")
+                bp = smap.get(k.get("sort"))
+                if bp:
+                    bh = jra_request(bp) or ""
+                    rcm = re.search(r"使用コース\s*([A-D])\s*コース", strip_tags(bh))
+                    if rcm:
+                        b["course"] = rcm.group(1) + "コース"
+        except Exception:
+            pass
     return out
 
 
@@ -1052,7 +1217,7 @@ def cmd_daily(args):
 
 
 def cmd_racecard(args):
-    """Fetch official live JRA racecards (accessD.html) + any finished results -> today_races.json."""
+    """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
     now_jst = datetime.now(JST)
     today_iso = now_jst.date().isoformat()
 
@@ -1063,7 +1228,6 @@ def cmd_racecard(args):
     drls = sorted(set(re.findall(r"pw01drl[0-9A-Z]+/[0-9A-F]{2}", d_idx, re.I)))
     print(f"Official JRA live racecard venue-days: {len(drls)}", flush=True)
 
-    # List all races (pw01dde...) across active live venue-days
     def _list_drl(drl: str) -> list[str]:
         h = jra_request("/JRADB/accessD.html", drl, pause=args.pause)
         if not h:
@@ -1077,10 +1241,8 @@ def cmd_racecard(args):
     ddes = sorted(set(ddes))
     print(f"Found {len(ddes)} official live racecards.", flush=True)
 
-    # Also grab recent results index (pw01sli00/AF) to attach official results to completed races on the same weekend!
     s_idx = jra_request("/JRADB/accessS.html", "pw01sli00/AF")
     srls = sorted(set(re.findall(r"pw01srl[0-9A-Z]+/[0-9A-F]{2}", s_idx or "", re.I)))
-    # Only check srls whose dates overlap our live racecard dates
     live_dates = set()
     for dde in ddes:
         p = cname_to_race_id(dde)
@@ -1107,7 +1269,6 @@ def cmd_racecard(args):
 
     baba_info = fetch_baba_info()
 
-    # Load historical snapshot function if DB & train_jra are available
     hist_snap_fn = None
     if args.db.exists():
         try:
@@ -1130,6 +1291,7 @@ def cmd_racecard(args):
             return None
         hdr, ents, peds = dparsed
         res_info = None
+        winner_meta = None
         sde = sde_by_rid.get(rid)
         if sde:
             rhtml = jra_request("/JRADB/accessS.html", sde, pause=args.pause)
@@ -1150,6 +1312,7 @@ def cmd_racecard(args):
                                 e["weight_diff"] = re_row["weight_diff"]
                             if re_row.get("blinker"):
                                 e["blinker"] = 1
+                    finished = sorted([x for x in rents if x["finish"] is not None], key=lambda x: x["finish"])
                     podium = [
                         {
                             "fin": e["finish"],
@@ -1161,7 +1324,7 @@ def cmd_racecard(args):
                             "l3": e["last_3f"],
                             "pop": e["pop"],
                         }
-                        for e in sorted([x for x in rents if x["finish"] is not None], key=lambda x: x["finish"])[:3]
+                        for e in finished[:3]
                     ]
                     if len(podium) >= 3:
                         rp = json.loads(rhdr["payload"])
@@ -1172,48 +1335,88 @@ def cmd_racecard(args):
                             "last_3f": rhdr.get("last_3f"),
                             "result_cname": sde,
                         }
-        return hdr, ents, peds, res_info
+                        w0 = finished[0]
+                        n_f = max(5, len(finished))
+                        c4_pct = (w0["c4_pos"] - 1.0) / max(1.0, n_f - 1.0) if w0.get("c4_pos") is not None else None
+                        winner_meta = {
+                            "waku": w0.get("waku") or 0,
+                            "is_front": (c4_pct <= 0.35) if c4_pct is not None else None,
+                        }
+        # Sync live weather / track condition from official accessJ baba_info for today's unfinished races
+        if not res_info and hdr["race_date"] == today_iso:
+            b = baba_info.get(hdr["jyo"])
+            if b:
+                if b.get("weather") and not hdr.get("weather"):
+                    hdr["weather"] = b["weather"]
+                live_cond = b.get("ba_d") if hdr["surface"] == "ダート" else b.get("ba_s")
+                if live_cond in ("良", "稍重", "重", "不良"):
+                    hdr["track_cond"] = live_cond
+        return hdr, ents, peds, res_info, winner_meta
 
     days_out: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    winner_meta_by_rid: dict[str, dict] = {}
     all_peds: list[dict] = []
 
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         for res in ex.map(_fetch_one, ddes):
             if res is None:
                 continue
-            hdr, ents, peds, res_info = res
+            hdr, ents, peds, res_info, winner_meta = res
             all_peds.extend(peds)
             rdate = hdr["race_date"]
             jyo = hdr["jyo"]
+            if winner_meta:
+                winner_meta_by_rid[hdr["race_id"]] = winner_meta
             horses_out = []
             for e in ents:
                 snap = hist_snap_fn(e, hdr) if hist_snap_fn else None
-                horses_out.append(
+                # Compact last 3 official runs (includes NAR & overseas!) for View 2 display
+                compact_runs = [
                     {
-                        "u": e["umaban"],
-                        "w": e["waku"],
-                        "hid": e["horse_id"],
-                        "name": e["horse_name"],
-                        "sex": e["sex"],
-                        "age": e["age"],
-                        "wt": e["weight_carried"],
-                        "alw": e["allowance"],
-                        "jid": e["jockey_id"],
-                        "j": e["jockey_name"],
-                        "tid": e["trainer_id"],
-                        "t": e["trainer_name"],
-                        "st": e["stable"],
-                        "sire": e["sire_name"],
-                        "dsire": e["damsire_name"],
-                        "hw": e["horse_weight"],
-                        "hwd": e["weight_diff"],
-                        "blk": e["blinker"],
-                        "odds": e["odds"],
-                        "pop": e["pop"],
-                        "car": e["career"],
-                        "snap": snap,
+                        "d": pr["d"][5:],  # MM-DD
+                        "v": pr["v"],
+                        "nm": pr["nm"][:8],
+                        "gr": pr["gr"],
+                        "f": pr["f"],
+                        "n": pr["n"],
+                        "dist": pr["dist"],
+                        "sf": "ダ" if pr["sf"] == "ダート" else ("障" if pr["sf"] == "障害" else "芝"),
+                        "l3": pr["l3"],
+                        "mg": pr["mg"],
+                        "pop": pr["pop"],
                     }
-                )
+                    for pr in (e.get("past_runs") or [])[:3]
+                ]
+                h_obj = {
+                    "u": e["umaban"],
+                    "w": e["waku"],
+                    "hid": e["horse_id"],
+                    "name": e["horse_name"],
+                    "sex": e["sex"],
+                    "age": e["age"],
+                    "wt": e["weight_carried"],
+                    "alw": e["allowance"],
+                    "jid": e["jockey_id"],
+                    "j": e["jockey_name"],
+                    "tid": e["trainer_id"],
+                    "t": e["trainer_name"],
+                    "st": e["stable"],
+                    "sire": e["sire_name"],
+                    "dsire": e["damsire_name"],
+                    "hw": e["horse_weight"],
+                    "hwd": e["weight_diff"],
+                    "blk": e["blinker"],
+                    "odds": e["odds"],
+                    "pop": e["pop"],
+                    "car": e["career"],
+                    "snap": snap,
+                }
+                if e.get("pre_rating") is not None:
+                    h_obj["rt"] = e["pre_rating"]
+                if compact_runs:
+                    h_obj["runs"] = compact_runs
+                horses_out.append(h_obj)
+
             race_obj = {
                 "rid": hdr["race_id"],
                 "rno": hdr["rno"],
@@ -1235,7 +1438,6 @@ def cmd_racecard(args):
                 race_obj["result"] = res_info
             days_out[rdate][jyo].append(race_obj)
 
-    # Save live pedigrees back into SQLite if DB exists!
     if args.db.exists() and all_peds:
         con = init_db(args.db)
         with con:
@@ -1252,9 +1454,34 @@ def cmd_racecard(args):
             )
         con.close()
 
+    # Sort races by rno and attach strictly CAUSAL same-day earlier-race track bias per (date, jyo, surf)!
     for rdate in days_out:
         for jyo in days_out[rdate]:
-            days_out[rdate][jyo].sort(key=lambda r: r["rno"])
+            rlist = days_out[rdate][jyo]
+            rlist.sort(key=lambda r: r["rno"])
+            surf_acc: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0])  # [n, in_w, out_w, fr_w, cl_w]
+            for r in rlist:
+                sf = r["surf"]
+                st = surf_acc[sf]
+                if st[0] > 0:
+                    r["day_bias"] = {
+                        "n": st[0],
+                        "in_w": st[1],
+                        "out_w": st[2],
+                        "fr_w": st[3],
+                        "cl_w": st[4],
+                    }
+                wm = winner_meta_by_rid.get(r["rid"])
+                if wm:
+                    st[0] += 1
+                    if 1 <= wm["waku"] <= 3:
+                        st[1] += 1
+                    elif wm["waku"] >= 6:
+                        st[2] += 1
+                    if wm["is_front"] is True:
+                        st[3] += 1
+                    elif wm["is_front"] is False:
+                        st[4] += 1
 
     sorted_dates = sorted(days_out.keys())
     if not sorted_dates:

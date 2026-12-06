@@ -381,6 +381,8 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
         for sf in (0, 1, 2):
             js = wf.j_surf.get((jid, sf))
             snap_surf.append(r4(_eb_logit(js[1], js[2], js[0], 40.0, 0.075)) if js else 0.0)
+        jp = wf.j_pos.get(jid)
+        j_pos_b = (jp[0] / (jp[1] + 30.0)) if jp else 0.0
         jockeys_out.append({
             "id": jid,
             "name": ja["name"],
@@ -403,7 +405,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
             "gr_w": pct(ja["graded"][1], ja["graded"][0]),
             "gr_t3": pct(ja["graded"][2], ja["graded"][0]),
             "gr_n": ja["graded"][0],
-            "snap": [r4(eb_w), r4(eb_t3), r4(r90_eb)],
+            "snap": [r4(eb_w), r4(eb_t3), r4(r90_eb), r4(j_pos_b)],
             "snap_jyo": snap_jyo,
             "snap_surf": snap_surf,
         })

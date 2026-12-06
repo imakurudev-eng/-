@@ -1,11 +1,13 @@
 /**
- * TURFRATE (JRA) Pure-JS Inference Engine
+ * TURFRATE (JRA v2) Pure-JS Inference Engine
  * Exact <1e-9 mathematical parity with scripts/jra/train_jra.py & scripts/jra/rank_jra.py.
- * Supports variable field sizes (N = 2..18), Pre-Weight & Live-Weight modes,
- * Softmax CondLogit + Residual Softmax GBDT trees + Sequential Pace/Draw Rank Model.
+ * Supports variable field sizes (N = 2..18), 92 features (Multiplayer Elo, Grade+DayVariant Speed,
+ * Stretch Kick / Makuri, Pace Suitability, Jockey Style Bias, Prior-Race Standing & Bounce-Back),
+ * Pre-Weight & Live-Weight modes, Plackett-Luce Top-3 CondLogit + Residual Softmax GBDT trees
+ * + Sequential Pace/Draw Rank Model. Zero current-race market odds used.
  */
 
-export const N_FEATURES = 73;
+export const N_FEATURES = 92;
 const COND_HEAVY = [0.0, 0.35, 0.70, 1.0];
 
 export const SURF_CODE = { "芝": 0, "ダート": 1, "障害": 2 };
@@ -17,21 +19,25 @@ export const GRADE_ORD = {
 export const SEX_CODE = { "牡": 0, "牝": 1, "セ": 2 };
 
 export const NEUTRAL_SNAP = {
-  h: [0, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, 0.5, 0.22, 0, 0, 0, 0],
-  tr: [null, 2, 1600, 0, 0, 0, 0],
-  j: [0, 0, 0, 0, 0],
+  h: [
+    0, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, 0.5, 0.22, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  ],
+  tr: [null, 2, 1600, 0, 0, 0, 0, 0, 0, 0],
+  j: [0, 0, 0, 0, 0, 0],
   t: [0, 0, 0, 0],
   s: [0, 0, 0, 0, 0, 0, 0],
 };
 
 // Grouped feature index buckets for human-readable diverging logit factor bars
 const FACTOR_GROUPS = [
-  { key: "horse", label: "馬の実績・スピード・近走", idxs: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30, 31, 32, 63, 64, 65, 66, 67, 68, 72] },
-  { key: "jockey", label: "騎手実力・コース相性・鞍上", idxs: [33, 34, 35, 36, 37, 38, 39, 69] },
+  { key: "horse", label: "馬の実績・Elo・スピード", idxs: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30, 31, 32, 63, 64, 65, 66, 67, 68, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82] },
+  { key: "prior", label: "前走格・相手関係・巻き返し", idxs: [87, 88, 89, 90, 91] },
+  { key: "jockey", label: "騎手実力・コース相性・鞍上", idxs: [33, 34, 35, 36, 37, 38, 39, 69, 86] },
   { key: "trainer", label: "調教師・厩舎・コンビ勝負度", idxs: [40, 41, 42, 43, 58] },
   { key: "blood", label: "種牡馬・母父 血統適性", idxs: [44, 45, 46, 47, 48, 49, 50] },
+  { key: "pace", label: "脚質・末脚・捲り・展開適性", idxs: [70, 71, 83, 84, 85] },
   { key: "gate", label: "枠順・コース傾向", idxs: [0, 1, 2, 3, 4, 5, 6, 7] },
-  { key: "pace", label: "脚質・展開ペース適性", idxs: [70, 71] },
   { key: "cond", label: "馬場・斤量・性齢・馬体重", idxs: [8, 24, 51, 52, 53, 54, 55, 56, 57, 59, 60, 61, 62] },
 ];
 
@@ -74,10 +80,10 @@ export function evalTrees(trees, row) {
 }
 
 /**
- * Exact 73-feature matrix builder matching Python build_race_features().
+ * Exact 92-feature matrix builder matching Python build_race_features().
  * raceCtx = [surf_code, dist, cond_code, grade_ord, gate_b0, gate_b1, gate_b2, style_b0, style_b1]
  * entries[i] = [umaban, waku, sex_code, age, wt, alw, blk, is_ritto, hw, hwd]
- * snaps[i] = { h[16], tr[7], j[5], t[4], s[7] }
+ * snaps[i] = { h[26], tr[10], j[6], t[4], s[7] }
  */
 export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
   const n = entries.length;
@@ -103,8 +109,12 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
   const hL3s = new Array(n);
   const jWins = new Array(n);
   const frontRates = new Array(n);
+  const hElos = new Array(n);
+  const hCSpeeds = new Array(n);
+  const hPops = new Array(n);
 
   let sumWt = 0, sumHT3 = 0, sumSp = 0, sumMg = 0, sumL3 = 0, sumJw = 0, nFront = 0;
+  let sumElo = 0, sumCSp = 0, sumPop = 0;
   for (let i = 0; i < n; i++) {
     const e = entries[i];
     const sn = snaps[i] || NEUTRAL_SNAP;
@@ -117,12 +127,18 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
     const hl3 = Number(sn.h[8]);
     const jw = Number(sn.j[0]);
     const fr = Number(sn.h[11]);
+    const elo = sn.h.length > 16 ? Number(sn.h[16]) : 0.0;
+    const csp = sn.h.length > 19 ? Number(sn.h[19]) : 0.0;
+    const pop = sn.tr.length > 7 ? Number(sn.tr[7]) : 0.0;
     hTop3s[i] = ht3; sumHT3 += ht3;
     hSpeeds[i] = hsp; sumSp += hsp;
     hMargins[i] = hmg; sumMg += hmg;
     hL3s[i] = hl3; sumL3 += hl3;
     jWins[i] = jw; sumJw += jw;
     frontRates[i] = fr; nFront += fr;
+    hElos[i] = elo; sumElo += elo;
+    hCSpeeds[i] = csp; sumCSp += csp;
+    hPops[i] = pop; sumPop += pop;
   }
 
   const meanWt = sumWt / n;
@@ -131,8 +147,10 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
   const meanMg = sumMg / n;
   const meanL3 = sumL3 / n;
   const meanJw = sumJw / n;
+  const meanElo = sumElo / n;
+  const meanCSp = sumCSp / n;
+  const meanPop = sumPop / n;
 
-  // Gate rank sorted by umaban (stable)
   const orderIdx = Array.from({ length: n }, (_, k) => k).sort((a, b) => entries[a][0] - entries[b][0]);
   const gateRank = new Array(n);
   for (let pos = 0; pos < n; pos++) gateRank[orderIdx[pos]] = pos;
@@ -183,18 +201,39 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
 
     let otherT3 = -Infinity;
     let otherSp = -Infinity;
+    let otherElo = -Infinity;
+    let otherPop = -Infinity;
     for (let k = 0; k < n; k++) {
       if (k === i) continue;
       if (hTop3s[k] > otherT3) otherT3 = hTop3s[k];
       if (hSpeeds[k] > otherSp) otherSp = hSpeeds[k];
+      if (hElos[k] > otherElo) otherElo = hElos[k];
+      if (hPops[k] > otherPop) otherPop = hPops[k];
     }
     if (n <= 1) {
       otherT3 = 0.0;
       otherSp = 0.0;
+      otherElo = 0.0;
+      otherPop = 0.0;
     }
 
     const runStyle = Number(h[10]);
     const frontRate = Number(h[11]);
+
+    const elo = hElos[i];
+    const oppElo = h.length > 17 ? Number(h[17]) : 0.0;
+    const eloDelta = h.length > 18 ? Number(h[18]) : 0.0;
+    const cspeed = hCSpeeds[i];
+    const peakSp = h.length > 20 ? Number(h[20]) : 0.0;
+    const lastCSp = h.length > 21 ? Number(h[21]) : 0.0;
+    const midSp = h.length > 22 ? Number(h[22]) : 0.0;
+    const stretchG = h.length > 23 ? Number(h[23]) : 0.0;
+    const makuriG = h.length > 24 ? Number(h[24]) : 0.0;
+    const pacePref = h.length > 25 ? Number(h[25]) : 0.0;
+    const jPosB = j.length > 5 ? Number(j[5]) : 0.0;
+    const prevPop = hPops[i];
+    const lastPop = tr.length > 8 ? Number(tr[8]) : 0.0;
+    const bounceG = tr.length > 9 ? Number(tr[9]) : 0.0;
 
     const row = new Float64Array(N_FEATURES);
     row[0] = gp;
@@ -277,6 +316,30 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
     row[70] = frontRate * (nFront - 2.5);
     row[71] = (1.0 - runStyle) * sb0 + runStyle * sb1;
     row[72] = Number(tr[6]);
+
+    // v2 [73..91]
+    row[73] = elo;
+    row[74] = elo - meanElo;
+    row[75] = elo - otherElo;
+    row[76] = oppElo;
+    row[77] = eloDelta;
+
+    row[78] = cspeed;
+    row[79] = cspeed - meanCSp;
+    row[80] = peakSp;
+    row[81] = lastCSp - cspeed;
+    row[82] = midSp;
+
+    row[83] = stretchG;
+    row[84] = makuriG;
+    row[85] = pacePref * (nFront - 2.5);
+    row[86] = jPosB;
+
+    row[87] = prevPop;
+    row[88] = lastPop;
+    row[89] = bounceG;
+    row[90] = prevPop - meanPop;
+    row[91] = prevPop - otherPop;
 
     X[i] = row;
   }
@@ -397,6 +460,7 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) 
   const modeKey = hasAnyWeight ? "live" : "pre";
   const blk = model[modeKey];
   const X = buildRaceFeatures(raceCtx, entries, snaps, hasAnyWeight);
+  const nFeat = blk.w.length;
 
   const rawLin = new Float64Array(n);
   const rawGbdt = new Float64Array(n);
@@ -435,11 +499,11 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) 
   const dist = rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, blk.rank_heads);
 
   // Per-horse grouped logit factor decomposition (relative to field mean!)
-  const meanX = new Float64Array(N_FEATURES);
+  const meanX = new Float64Array(nFeat);
   for (let i = 0; i < n; i++) {
-    for (let f = 0; f < N_FEATURES; f++) meanX[f] += X[i][f];
+    for (let f = 0; f < nFeat; f++) meanX[f] += X[i][f];
   }
-  for (let f = 0; f < N_FEATURES; f++) meanX[f] /= n;
+  for (let f = 0; f < nFeat; f++) meanX[f] /= n;
   let meanGb = 0;
   for (let i = 0; i < n; i++) meanGb += rawGbdt[i];
   meanGb /= n;
@@ -448,7 +512,9 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) 
     const list = [];
     for (const grp of FACTOR_GROUPS) {
       let val = 0;
-      for (const fi of grp.idxs) val += (X[i][fi] - meanX[fi]) * blk.w[fi];
+      for (const fi of grp.idxs) {
+        if (fi < nFeat) val += (X[i][fi] - meanX[fi]) * blk.w[fi];
+      }
       list.push({ key: grp.key, label: grp.label, val });
     }
     if (blk.trees && blk.trees.length) {
@@ -474,7 +540,6 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) 
 export function predictSingle(model, raceCtx, targetEntry, targetSnap, fieldSize = 16, liveWeight = false) {
   const n = Math.max(6, Math.min(18, Math.trunc(fieldSize)));
   const waku = Math.max(1, Math.min(8, Math.trunc(targetEntry[1] || 1)));
-  // Map waku 1..8 to representative umaban inside 1..n
   const targetUma = Math.max(1, Math.min(n, Math.round(((waku - 0.5) / 8) * n)));
   const entries = [];
   const snaps = [];

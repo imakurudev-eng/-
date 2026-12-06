@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Zero-leakage walk-forward JRA ML pipeline:
-Variable-field-size (N=5..18) Softmax CondLogit + Compact Pure-JS Residual Softmax LightGBM
+"""Zero-leakage walk-forward JRA ML pipeline (TURFRATE v2):
+92-feature Variable-field-size (N=5..18) Plackett-Luce Top-3 CondLogit
++ Compact Pure-JS Plackett-Luce Residual Softmax LightGBM
 + Champion/Challenger Auto-Promotion Gate + Sequential Pace-Correlated Rank Model.
+
+Zero current-race market odds are ever used as ML inputs.
 """
 from __future__ import annotations
 
@@ -23,8 +26,8 @@ from scipy.special import expit, logsumexp
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rank_jra import evaluate_rank_heads, fit_rank_heads, race_rank_distribution
 
-MODEL_VERSION = 1
-N_FEATURES = 73
+MODEL_VERSION = 2
+N_FEATURES = 92
 
 SURF_MAP = {"芝": 0, "ダート": 1, "障害": 2}
 COND_MAP = {"良": 0, "稍重": 1, "重": 2, "不良": 3}
@@ -34,23 +37,42 @@ GRADE_MAP = {
     "3勝": 4, "OP": 5, "L": 5, "G3": 6, "G2": 7, "G1": 8,
 }
 SEX_MAP = {"牡": 0, "牝": 1, "セ": 2}
+JRA_VENUE_TO_JYO = {
+    "札幌": "01", "函館": "02", "福島": "03", "新潟": "04", "東京": "05",
+    "中山": "06", "中京": "07", "京都": "08", "阪神": "09", "小倉": "10",
+}
 
 FEATURE_NAMES = [
+    # [0..8] Gate, Field, Track & Course Bias
     "gate_pct", "gate_pct_sq", "is_inner", "is_outer", "gate_x_dirt", "gate_x_turf_short",
     "course_gate_bias", "log_inv_n", "track_heavy",
+    # [9..24] Horse Core Form, Margin, Last 3F, Speed & Affinities
     "h_starts_log", "h_is_debut", "h_eb_win", "h_eb_top3", "h_rec_fin", "h_last_fin",
     "h_last2_fin", "h_form_trend", "h_last_margin", "h_rec_margin", "h_last3f_rel",
     "h_speed_idx", "h_surf_top3", "h_dist_top3", "h_jyo_top3", "h_heavy_x_cond",
+    # [25..33] Rotation, Class & Condition Transitions
     "days_log", "is_rento", "is_layoff", "is_fresh", "class_diff", "prev_grade_lvl",
     "dist_diff", "surf_switch", "same_jockey",
+    # [34..43] Jockey, Trainer & Combo
     "j_eb_win", "j_eb_top3", "j_rec90_win", "j_jyo_win", "j_surf_win", "jockey_upgrade",
     "t_eb_win", "t_eb_top3", "t_rec90_win", "jt_combo_top3",
+    # [44..50] Pedigree (Sire & Damsire)
     "s_surf_win", "s_surf_top3", "s_dist_top3", "s_jyo_top3", "s_heavy_x_cond",
     "s_debut_x_debut", "ds_surf_top3",
+    # [51..62] Profile, Weight Carried, Equipment & Live Horse Weight
     "is_female", "is_gelding", "age_z", "age_sq", "wt_rel", "allowance", "blinker", "is_ritto",
     "hw_z", "hw_dirt", "hwd_val", "hwd_abs",
+    # [63..72] Within-Race Relative Strength & Pace Pressure
     "rel_h_top3", "gap_best_h_top3", "rel_speed", "gap_best_speed", "rel_last_margin",
     "rel_last3f", "rel_j_win", "pace_pressure", "course_style_match", "last_is_win",
+    # [73..77] v2 Group A: Causal Multiplayer Horse Elo & Competition Quality
+    "h_elo", "rel_elo", "gap_best_elo", "opp_elo_avg", "elo_delta",
+    # [78..82] v2 Group B: Grade+DayVariant Adjusted Speed, Peak & Mid-Race Speed
+    "h_cspeed_idx", "rel_cspeed", "h_peak_speed", "cspeed_trend", "h_mid_speed",
+    # [83..86] v2 Group C: Stretch Kick, Makuri, Pace Suitability & Jockey Position Bias
+    "h_stretch_gain", "h_makuri_gain", "pace_suit", "j_pos_bias",
+    # [87..91] v2 Group E: Prior-Race Standing & Unlucky Bounce-Back (ZERO current odds!)
+    "prev_pop_sc", "last_pop_sc", "bounce_gap", "rel_prev_pop", "gap_best_pop",
 ]
 assert len(FEATURE_NAMES) == N_FEATURES
 
@@ -63,6 +85,14 @@ def dist_band(dist: int) -> int:
     if dist <= 2200:
         return 2  # Mid
     return 3      # Long
+
+
+def grade_tier(gord: int) -> int:
+    if gord <= 1:
+        return 0  # 新馬/未勝利
+    if gord <= 3:
+        return 1  # 1-2勝
+    return 2      # 3勝/OP/重賞
 
 
 def _clamp_p(p: float) -> float:
@@ -95,25 +125,37 @@ def _rec_rate_logit(dq: deque, cur_day: int, window_days: int, prior_n: float, b
     return _eb_logit(w, e, n, prior_n, base_p)
 
 
+def _parse_career_str(career_str: str) -> tuple[int, int, int, int] | None:
+    if not career_str:
+        return None
+    parts = [p.strip() for p in career_str.replace("-", ".").split(".") if p.strip()]
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        return int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
+    return None
+
+
 class WalkForwardState:
     """Strict causal walk-forward accumulator updated ONLY AFTER a race completes."""
 
     def __init__(self):
-        # Horse stats: hid -> dict
         self.horse: dict[str, dict] = {}
-        # Jockey stats: jid -> [n, w, t3, exp_w, exp_t3], rec90 deque, (jid,jyo), (jid,surf)
+        self.h_elo: dict[str, float] = {}  # default 1500.0
+
+        # Jockey stats
         self.j_all = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
         self.j_rec90: dict[str, deque] = defaultdict(deque)
-        self.j_jyo = defaultdict(lambda: [0.0, 0.0, 0.0])  # [n, w, exp_w]
+        self.j_jyo = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.j_surf = defaultdict(lambda: [0.0, 0.0, 0.0])
+        self.j_pos = defaultdict(lambda: [0.0, 0.0])  # [sum(c4_pct - prior_style), n]
+        self.j_name_to_id: dict[str, str] = {}
 
         # Trainer stats
         self.t_all = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
         self.t_rec90: dict[str, deque] = defaultdict(deque)
-        self.jt = defaultdict(lambda: [0.0, 0.0, 0.0])  # [n, t3, exp_t3]
+        self.jt = defaultdict(lambda: [0.0, 0.0, 0.0])
 
         # Sire & Damsire stats
-        self.s_surf = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])  # [n, w, t3, exp_w, exp_t3]
+        self.s_surf = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
         self.s_dist = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.s_jyo = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.s_heavy = defaultdict(lambda: [0.0, 0.0, 0.0])
@@ -122,11 +164,14 @@ class WalkForwardState:
 
         # Course × Surface × DistBand gate-tertile & running-style bias
         self.course_gate = defaultdict(lambda: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
-        self.course_style = defaultdict(lambda: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])  # front vs closer
+        self.course_style = defaultdict(lambda: [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
 
-        # Causal par time per (jyo, surf, dist, cond_heavy_bin): [sum_time, count]
+        # Causal par times (grade-tier + static + surf_dist + mid-race) & same-day track speed variant
+        self.par_tier = defaultdict(lambda: [0.0, 0.0])
         self.par_time = defaultdict(lambda: [0.0, 0.0])
         self.par_surf_dist = defaultdict(lambda: [0.0, 0.0])
+        self.par_mid = defaultdict(lambda: [0.0, 0.0])
+        self.day_speed = defaultdict(lambda: [0.0, 0.0])  # (race_date, jyo, surf) -> [sum_delta_km, n]
 
     def get_course_biases(self, jyo: str, surf: int, dband: int) -> tuple[list[float], list[float]]:
         key = (jyo, surf, dband)
@@ -142,6 +187,201 @@ class WalkForwardState:
             sb = [0.0, 0.0]
         return gb, sb
 
+    def get_par(self, jyo: str, surf: int, dist: int, is_heavy: bool, gtier: int) -> float | None:
+        hbin = 1 if is_heavy else 0
+        p = self.par_tier.get((jyo, surf, dist, hbin, gtier))
+        if p and p[1] >= 4:
+            return p[0] / p[1]
+        p = self.par_time.get((jyo, surf, dist, hbin))
+        if p and p[1] >= 4:
+            return p[0] / p[1]
+        p = self.par_surf_dist.get((surf, dist))
+        return (p[0] / p[1]) if (p and p[1] >= 4) else None
+
+    def get_day_speed_variant(self, rdate: str, jyo: str, surf: int) -> float:
+        ds = self.day_speed.get((rdate, jyo, surf))
+        return (ds[0] / (ds[1] + 2.0)) if ds else 0.0
+
+    def _hydrate_horse_view(
+        self,
+        hs_orig: dict | None,
+        elo_orig: float | None,
+        race_day: int,
+        grade_ord: int,
+        past_runs: list[dict] | None,
+        career_str: str,
+        cur_jockey_name: str = "",
+        cur_jockey_id: str = "",
+    ) -> tuple[dict | None, float]:
+        """Strictly causal live-racecard hydration using JRA official td.past (NAR/overseas/pre-window) + career.
+
+        NEVER mutates self.horse / self.h_elo and NEVER reads current-race odds!
+        Keeps hydrated start counts aligned with the rolling walk-forward window distribution.
+        """
+        car = _parse_career_str(career_str)
+        valid_past = []
+        if past_runs:
+            for pr in past_runs:
+                if not pr.get("d") or pr.get("f") is None:
+                    continue
+                try:
+                    pday = date.fromisoformat(pr["d"]).toordinal()
+                except Exception:
+                    continue
+                if pday < race_day:
+                    valid_past.append((pday, pr))
+            valid_past.sort(key=lambda x: x[0])
+
+        if not valid_past and not car:
+            return hs_orig, (elo_orig if elo_orig is not None else 1500.0)
+
+        if hs_orig is not None:
+            hs = {
+                "n": hs_orig["n"], "w": hs_orig["w"], "t3": hs_orig["t3"],
+                "exp_w": hs_orig["exp_w"], "exp_t3": hs_orig["exp_t3"],
+                "surf": {k: v.copy() for k, v in hs_orig["surf"].items()},
+                "dist": {k: v.copy() for k, v in hs_orig["dist"].items()},
+                "jyo": {k: v.copy() for k, v in hs_orig["jyo"].items()},
+                "heavy": hs_orig["heavy"].copy(),
+                "runs": [r.copy() for r in hs_orig["runs"]],
+            }
+        else:
+            hs = {
+                "n": 0.0, "w": 0.0, "t3": 0.0, "exp_w": 0.0, "exp_t3": 0.0,
+                "surf": {}, "dist": {}, "jyo": {}, "heavy": [0.0, 0.0, 0.0],
+                "runs": [],
+            }
+
+        existing_days = {r["day"] for r in hs["runs"]}
+        missing_runs = [(pday, pr) for pday, pr in valid_past if pday not in existing_days]
+
+        # Compute career win/top3 rates for gentle prior ONLY when SQLite starts < 4 (avoid OOD lifetime start counts!)
+        car_w_rate = car_t3_rate = None
+        if car:
+            car_w, car_2, car_3, car_out = car
+            car_n = car_w + car_2 + car_3 + car_out
+            if car_n > 0:
+                car_w_rate = car_w / car_n
+                car_t3_rate = (car_w + car_2 + car_3) / car_n
+
+        # Seed Elo if absent from SQLite
+        if elo_orig is not None:
+            cur_elo = elo_orig
+        else:
+            top_p_gord = max((GRADE_MAP.get(pr.get("gr", ""), 2) for _, pr in valid_past), default=grade_ord)
+            t3_boost = ((car_t3_rate - 0.25) * 70.0) if car_t3_rate is not None else 0.0
+            cur_elo = 1500.0 + (top_p_gord - 2) * 18.0 + max(-25.0, min(45.0, t3_boost))
+
+        # Replay ONLY missing official past runs (up to 4 runs from td.past!) in chronological order
+        if missing_runs:
+            for pday, pr in missing_runs:
+                fin = int(pr["f"])
+                n_st = max(5, int(pr.get("n") or 14))
+                won = 1.0 if fin == 1 else 0.0
+                t3 = 1.0 if fin <= 3 else 0.0
+                exp_w = 1.0 / n_st
+                exp_t3 = min(1.0, 3.0 / n_st)
+                fin_pct = 0.5 - (fin - 1.0) / max(1.0, n_st - 1.0)
+                mg_raw = pr.get("mg")
+                margin = -min(float(mg_raw), 4.0) / 2.0 if mg_raw is not None else None
+                p_surf = SURF_MAP.get(pr.get("sf", "芝"), 0)
+                p_dist = int(pr.get("dist") or 1600)
+                p_db = dist_band(p_dist)
+                p_gord = GRADE_MAP.get(pr.get("gr", ""), 2)
+                p_gtier = grade_tier(p_gord)
+                p_cond = COND_MAP.get(pr.get("cd", "良"), 0)
+                p_heavy = p_cond >= 2
+                p_jyo = JRA_VENUE_TO_JYO.get(pr.get("v", ""), "")
+
+                hs["n"] += 1.0; hs["w"] += won; hs["t3"] += t3
+                hs["exp_w"] += exp_w; hs["exp_t3"] += exp_t3
+
+                # Speed / cspeed: exact JRA par time for JRA venues; for NAR/overseas use official JRA rating (rt)
+                speed = cspeed = mspeed = None
+                if p_jyo and pr.get("t") is not None and p_surf != 2 and p_dist > 0:
+                    par_t = self.get_par(p_jyo, p_surf, p_dist, p_heavy, p_gtier)
+                    if par_t is not None:
+                        val_sp = max(-4.0, min(4.0, (par_t - float(pr["t"])) / max(1.0, p_dist / 1000.0)))
+                        speed = val_sp
+                        cspeed = val_sp
+                    pm = self.par_mid.get((p_surf, p_dist))
+                    if pm and pm[1] >= 5 and pr.get("l3") and float(pr["t"]) > float(pr["l3"]) + 10.0:
+                        mid_t = float(pr["t"]) - float(pr["l3"])
+                        mspeed = max(-4.0, min(4.0, (pm[0] / pm[1] - mid_t) / max(0.5, (p_dist - 600) / 1000.0)))
+                elif pr.get("rt") is not None:
+                    # JRA official performance rating (e.g. 95=OP par, 115-119=elite G1 -> +2.0..+2.4)
+                    val_rt = max(-2.0, min(3.0, (float(pr["rt"]) - 95.0) / 10.0))
+                    speed = val_rt * 0.75
+                    cspeed = val_rt
+
+                c1_pct = (float(pr["c1"]) - 1.0) / max(1.0, n_st - 1.0) if pr.get("c1") is not None else None
+                c4_pct = (float(pr["c4"]) - 1.0) / max(1.0, n_st - 1.0) if pr.get("c4") is not None else None
+
+                pop = pr.get("pop")
+                if pop is not None and int(pop) >= 1:
+                    pop_sc = math.log(n_st / float(pop)) - 1.0
+                    pop_exp_pct = 0.5 - (min(int(pop), n_st) - 1.0) / max(1.0, n_st - 1.0)
+                else:
+                    # NAR/overseas run where JRA omits pop: estimate prior standing from official rating / finish / career
+                    rt_term = ((float(pr["rt"]) - 102.0) / 14.0) if pr.get("rt") is not None else 0.0
+                    car_term = ((car_t3_rate - 0.30) * 1.1) if car_t3_rate is not None else 0.0
+                    pop_sc = max(-0.45, min(1.35, 0.45 * fin_pct + 0.50 * rt_term + 0.45 * car_term + 0.06 * (p_gord - 3)))
+                    pop_exp_pct = None
+
+                opp_elo = 1500.0 + (p_gord - 2) * 18.0
+                elo_before_norm = (cur_elo - 1500.0) / 100.0
+                exp_s = 1.0 / (1.0 + 10.0 ** ((opp_elo - cur_elo) / 400.0))
+                act_s = (n_st - fin) / max(1.0, n_st - 1.0)
+                cur_elo = cur_elo + 24.0 * (act_s - exp_s)
+
+                for bmap, bkey in ((hs["surf"], p_surf), (hs["dist"], p_db)):
+                    row = bmap.get(bkey)
+                    if row is None:
+                        row = [0.0, 0.0, 0.0]
+                        bmap[bkey] = row
+                    row[0] += 1.0; row[1] += t3; row[2] += exp_t3
+                if p_jyo:
+                    row = hs["jyo"].get(p_jyo)
+                    if row is None:
+                        row = [0.0, 0.0, 0.0]
+                        hs["jyo"][p_jyo] = row
+                    row[0] += 1.0; row[1] += t3; row[2] += exp_t3
+                if p_heavy:
+                    hs["heavy"][0] += 1.0; hs["heavy"][1] += t3; hs["heavy"][2] += exp_t3
+
+                pj_norm = (pr.get("j") or "").replace(" ", "").replace("　", "")
+                cj_norm = (cur_jockey_name or "").replace(" ", "").replace("　", "")
+                p_jid = self.j_name_to_id.get(pj_norm, "")
+                if not p_jid and pj_norm and cj_norm and pj_norm == cj_norm:
+                    p_jid = cur_jockey_id or "__SAME__"
+                p_ja = self.j_all.get(p_jid) if p_jid else None
+                p_jwin = _eb_logit(p_ja[1], p_ja[3], p_ja[0], 50.0, 0.075) if (p_ja and p_ja[0] > 0) else 0.0
+
+                hs["runs"].append({
+                    "day": pday, "fin_pct": fin_pct, "margin": margin, "l3_rel": None,
+                    "speed": speed, "cspeed": cspeed, "mspeed": mspeed,
+                    "c1_pct": c1_pct, "c4_pct": c4_pct, "grade_ord": p_gord,
+                    "dist": p_dist, "surf": p_surf, "jid": p_jid, "j_win": p_jwin,
+                    "won": bool(won), "opp_elo": (opp_elo - 1500.0) / 100.0,
+                    "elo_before": elo_before_norm, "pop_sc": pop_sc,
+                    "pop_exp_pct": pop_exp_pct, "pace_diff": None,
+                })
+
+            hs["runs"].sort(key=lambda r: r["day"])
+            if len(hs["runs"]) > 8:
+                hs["runs"] = hs["runs"][-8:]
+
+        # If horse had career starts > 0 but zero runs parsed at all, blend max 2 pseudo-starts from career
+        if hs["n"] == 0 and car and (car[0] + car[1] + car[2] + car[3]) > 0:
+            cap_n = min(3.0, float(car[0] + car[1] + car[2] + car[3]))
+            hs["n"] = cap_n
+            hs["w"] = cap_n * (car_w_rate or 0.0)
+            hs["t3"] = cap_n * (car_t3_rate or 0.0)
+            hs["exp_w"] = cap_n / 13.5
+            hs["exp_t3"] = cap_n * 3.0 / 13.5
+
+        return (hs if hs["n"] > 0 else None), cur_elo
+
     def snapshot_horse(
         self,
         e: dict,
@@ -150,6 +390,8 @@ class WalkForwardState:
         surf: int,
         dist: int,
         grade_ord: int,
+        past_runs: list[dict] | None = None,
+        career_str: str = "",
     ) -> dict:
         db = dist_band(dist)
         hid = e.get("horse_id") or ""
@@ -158,56 +400,113 @@ class WalkForwardState:
         sire = e.get("sire_name") or ""
         dsire = e.get("damsire_name") or ""
 
-        hs = self.horse.get(hid)
-        if hs:
+        hs_raw = self.horse.get(hid)
+        elo_raw = self.h_elo.get(hid)
+        if past_runs or career_str:
+            hs, elo_val = self._hydrate_horse_view(
+                hs_raw, elo_raw, race_day, grade_ord, past_runs, career_str,
+                cur_jockey_name=e.get("jockey_name") or "",
+                cur_jockey_id=jid,
+            )
+        else:
+            hs = hs_raw
+            elo_val = elo_raw if elo_raw is not None else 1500.0
+
+        elo_norm = (elo_val - 1500.0) / 100.0
+
+        if hs and hs["n"] > 0:
             starts = hs["n"]
             eb_w = _eb_logit(hs["w"], hs["exp_w"], starts, 8.0, 0.075)
             eb_t3 = _eb_logit(hs["t3"], hs["exp_t3"], starts, 6.0, 0.22)
-            # Exponentially weighted recent form (decay 0.65 per run)
+
             hist_runs = hs["runs"]
-            w_sum = 0.0
-            fin_acc = 0.0
-            m_sum = 0.0
-            m_acc = 0.0
-            l3_sum = 0.0
-            l3_acc = 0.0
-            sp_sum = 0.0
-            sp_acc = 0.0
-            st_sum = 0.0
-            st_acc = 0.0
-            fr_cnt = 0.0
-            fr_n = 0.0
+            w_sum = fin_acc = m_sum = m_acc = l3_sum = l3_acc = 0.0
+            sp_sum = sp_acc = csp_sum = csp_acc = msp_sum = msp_acc = 0.0
+            st_sum = st_acc = fr_cnt = fr_n = 0.0
+            sg_sum = sg_acc = mk_sum = mk_acc = 0.0
+            opp_sum = opp_acc = pop_sum = pop_acc = 0.0
+            fast_f = fast_n = slow_f = slow_n = 0.0
+            peak_csp = -9.0
             wt = 1.0
+
             for run in reversed(hist_runs):
                 fin_acc += wt * run["fin_pct"]
                 w_sum += wt
                 if run["margin"] is not None:
-                    m_acc += wt * run["margin"]
-                    m_sum += wt
+                    m_acc += wt * run["margin"]; m_sum += wt
                 if run["l3_rel"] is not None:
-                    l3_acc += wt * run["l3_rel"]
-                    l3_sum += wt
+                    l3_acc += wt * run["l3_rel"]; l3_sum += wt
                 if run["speed"] is not None:
-                    sp_acc += wt * run["speed"]
-                    sp_sum += wt
+                    sp_acc += wt * run["speed"]; sp_sum += wt
+                if run["cspeed"] is not None:
+                    csp_acc += wt * run["cspeed"]; csp_sum += wt
+                    if run["cspeed"] > peak_csp:
+                        peak_csp = run["cspeed"]
+                if run["mspeed"] is not None:
+                    msp_acc += wt * run["mspeed"]; msp_sum += wt
                 if run["c4_pct"] is not None:
-                    st_acc += wt * run["c4_pct"]
-                    st_sum += wt
+                    st_acc += wt * run["c4_pct"]; st_sum += wt
+                    fin_pos_pct = 0.5 - run["fin_pct"]
+                    sg_acc += wt * (run["c4_pct"] - fin_pos_pct); sg_sum += wt
                 if run["c1_pct"] is not None:
                     fr_n += wt
                     if run["c1_pct"] <= 0.28:
                         fr_cnt += wt
+                    if run["c4_pct"] is not None:
+                        mk_acc += wt * (run["c1_pct"] - run["c4_pct"]); mk_sum += wt
+                if run["opp_elo"] is not None:
+                    opp_acc += wt * run["opp_elo"]; opp_sum += wt
+                if run["pop_sc"] is not None:
+                    pop_acc += wt * run["pop_sc"]; pop_sum += wt
+                if run["pace_diff"] is not None:
+                    if run["pace_diff"] > 0.4:
+                        fast_f += wt * run["fin_pct"]; fast_n += wt
+                    elif run["pace_diff"] < -0.4:
+                        slow_f += wt * run["fin_pct"]; slow_n += wt
                 wt *= 0.65
 
             rec_fin = (fin_acc / (w_sum + 1.2)) if w_sum > 0 else 0.0
-            last_fin = hist_runs[-1]["fin_pct"] if hist_runs else 0.0
-            last2_fin = hist_runs[-2]["fin_pct"] if len(hist_runs) >= 2 else rec_fin
-            last_margin = hist_runs[-1]["margin"] if (hist_runs and hist_runs[-1]["margin"] is not None) else -0.55
-            rec_margin = ((m_acc + 1.0 * (-0.55)) / (m_sum + 1.0)) if m_sum > 0 else -0.55
+            if hist_runs:
+                last_r = hist_runs[-1]
+                last_fin = last_r["fin_pct"]
+                last2_fin = hist_runs[-2]["fin_pct"] if len(hist_runs) >= 2 else rec_fin
+                last_margin = last_r["margin"] if last_r["margin"] is not None else -0.55
+                last_cspeed = last_r["cspeed"] if last_r["cspeed"] is not None else (csp_acc / (csp_sum + 1.2) if csp_sum > 0 else 0.0)
+                elo_delta = elo_norm - last_r["elo_before"]
+                last_pop_sc = last_r["pop_sc"] if last_r["pop_sc"] is not None else (pop_acc / (pop_sum + 0.8) if pop_sum > 0 else 0.0)
+                bounce_gap = (last_r["pop_exp_pct"] - last_fin) if last_r["pop_exp_pct"] is not None else 0.0
+                days_since = max(1, race_day - last_r["day"])
+                prev_grade = last_r["grade_ord"]
+                prev_dist = last_r["dist"]
+                surf_switch = 1 if last_r["surf"] != surf else 0
+                same_jockey = 1 if (last_r["jid"] == "__SAME__" or (jid and last_r["jid"] == jid)) else 0
+                prev_j_win = last_r["j_win"]
+                last_is_win = 1 if last_r["won"] else 0
+            else:
+                last_fin = last2_fin = rec_fin
+                last_margin = -0.55
+                last_cspeed = 0.0
+                elo_delta = 0.0
+                last_pop_sc = bounce_gap = 0.0
+                days_since = None
+                prev_grade = grade_ord
+                prev_dist = dist
+                surf_switch = same_jockey = last_is_win = 0
+                prev_j_win = 0.0
+
+            rec_margin = ((m_acc - 0.55) / (m_sum + 1.0)) if m_sum > 0 else -0.55
             last3f_rel = (l3_acc / (l3_sum + 1.2)) if l3_sum > 0 else 0.0
             speed_idx = (sp_acc / (sp_sum + 1.2)) if sp_sum > 0 else 0.0
-            run_style = ((st_acc + 1.5 * 0.5) / (st_sum + 1.5)) if st_sum > 0 else 0.5
-            front_rate = ((fr_cnt + 1.5 * 0.22) / (fr_n + 1.5)) if fr_n > 0 else 0.22
+            cspeed_idx = (csp_acc / (csp_sum + 1.2)) if csp_sum > 0 else 0.0
+            peak_speed = peak_csp if peak_csp > -8.0 else 0.0
+            mid_speed = (msp_acc / (msp_sum + 1.2)) if msp_sum > 0 else 0.0
+            run_style = ((st_acc + 0.75) / (st_sum + 1.5)) if st_sum > 0 else 0.5
+            front_rate = ((fr_cnt + 0.33) / (fr_n + 1.5)) if fr_n > 0 else 0.22
+            stretch_gain = (sg_acc / (sg_sum + 1.5)) if sg_sum > 0 else 0.0
+            makuri_gain = (mk_acc / (mk_sum + 1.5)) if mk_sum > 0 else 0.0
+            opp_elo_avg = (opp_acc / (opp_sum + 1.0)) if opp_sum > 0 else 0.0
+            prev_pop_sc = (pop_acc / (pop_sum + 0.8)) if pop_sum > 0 else 0.0
+            pace_pref = (fast_f / (fast_n + 1.5)) - (slow_f / (slow_n + 1.5))
 
             sf = hs["surf"].get(surf, [0.0, 0.0, 0.0])
             df = hs["dist"].get(db, [0.0, 0.0, 0.0])
@@ -217,30 +516,21 @@ class WalkForwardState:
             dist_t3 = _eb_logit(df[1], df[2], df[0], 5.0, 0.22)
             jyo_t3 = _eb_logit(jf[1], jf[2], jf[0], 5.0, 0.22)
             heavy_t3 = _eb_logit(hf[1], hf[2], hf[0], 4.0, 0.22)
-
-            last_r = hist_runs[-1]
-            days_since = max(1, race_day - last_r["day"])
-            prev_grade = last_r["grade_ord"]
-            prev_dist = last_r["dist"]
-            surf_switch = 1 if last_r["surf"] != surf else 0
-            same_jockey = 1 if (jid and last_r["jid"] == jid) else 0
-            prev_j_win = last_r["j_win"]
-            last_is_win = 1 if last_r["won"] else 0
         else:
             starts = 0
             eb_w = eb_t3 = rec_fin = last_fin = last2_fin = 0.0
             last_margin = rec_margin = -0.55
-            last3f_rel = speed_idx = 0.0
+            last3f_rel = speed_idx = cspeed_idx = peak_speed = last_cspeed = mid_speed = 0.0
             run_style = 0.5
             front_rate = 0.22
+            stretch_gain = makuri_gain = opp_elo_avg = elo_delta = 0.0
+            prev_pop_sc = last_pop_sc = bounce_gap = pace_pref = 0.0
             surf_t3 = dist_t3 = jyo_t3 = heavy_t3 = 0.0
             days_since = None
             prev_grade = grade_ord
             prev_dist = dist
-            surf_switch = 0
-            same_jockey = 0
+            surf_switch = same_jockey = last_is_win = 0
             prev_j_win = 0.0
-            last_is_win = 0
 
         # Jockey stats
         ja = self.j_all.get(jid)
@@ -254,6 +544,8 @@ class WalkForwardState:
         j_jyo = _eb_logit(jj[1], jj[2], jj[0], 40.0, 0.075) if jj else 0.0
         js = self.j_surf.get((jid, surf))
         j_surf = _eb_logit(js[1], js[2], js[0], 40.0, 0.075) if js else 0.0
+        jp = self.j_pos.get(jid)
+        j_pos_b = (jp[0] / (jp[1] + 30.0)) if jp else 0.0
 
         # Trainer stats
         ta = self.t_all.get(tid)
@@ -290,12 +582,16 @@ class WalkForwardState:
                 int(starts), r5(eb_w), r5(eb_t3), r5(rec_fin), r5(last_fin), r5(last2_fin),
                 r5(last_margin), r5(rec_margin), r5(last3f_rel), r5(speed_idx),
                 r5(run_style), r5(front_rate), r5(surf_t3), r5(dist_t3), r5(jyo_t3), r5(heavy_t3),
+                r5(elo_norm), r5(opp_elo_avg), r5(elo_delta),
+                r5(cspeed_idx), r5(peak_speed), r5(last_cspeed), r5(mid_speed),
+                r5(stretch_gain), r5(makuri_gain), r5(pace_pref),
             ],
             "tr": [
                 days_since, int(prev_grade), int(prev_dist), int(surf_switch),
                 int(same_jockey), r5(prev_j_win), int(last_is_win),
+                r5(prev_pop_sc), r5(last_pop_sc), r5(bounce_gap),
             ],
-            "j": [r5(j_w), r5(j_t3), r5(j_r90), r5(j_jyo), r5(j_surf)],
+            "j": [r5(j_w), r5(j_t3), r5(j_r90), r5(j_jyo), r5(j_surf), r5(j_pos_b)],
             "t": [r5(t_w), r5(t_t3), r5(t_r90), r5(jt_t3)],
             "s": [r5(s_sw), r5(s_st3), r5(s_dt3), r5(s_jt3), r5(s_ht3), r5(s_dbw), r5(ds_st3)],
         }
@@ -307,28 +603,62 @@ class WalkForwardState:
         if n < 3:
             return
         jyo = race["jyo"]
+        rdate = race["race_date"]
         surf = SURF_MAP.get(race["surface"], 0)
         dist = race["distance"] or 1600
         db = dist_band(dist)
         cond_code = COND_MAP.get(race["track_cond"], 0)
         is_heavy = cond_code >= 2
         grade_ord = GRADE_MAP.get(race["grade"], 2)
+        gtier = grade_tier(grade_ord)
         exp_w = 1.0 / n
         exp_t3 = min(1.0, 3.0 / n)
 
-        # Causal par time BEFORE adding this race's finish times
+        # Causal par times & same-day track speed variant BEFORE adding this race
         pk = (jyo, surf, dist, 1 if is_heavy else 0)
-        pt = self.par_time.get(pk)
-        if pt and pt[1] >= 5:
-            par_t = pt[0] / pt[1]
+        par_t = self.get_par(jyo, surf, dist, is_heavy, gtier)
+        pt_basic = self.par_time.get(pk)
+        if pt_basic and pt_basic[1] >= 5:
+            par_b_val = pt_basic[0] / pt_basic[1]
         else:
             ps = self.par_surf_dist.get((surf, dist))
-            par_t = (ps[0] / ps[1]) if (ps and ps[1] >= 5) else None
+            par_b_val = (ps[0] / ps[1]) if (ps and ps[1] >= 5) else None
+        day_spd_var = self.get_day_speed_variant(rdate, jyo, surf)
+
+        pm = self.par_mid.get((surf, dist))
+        par_mid_val = (pm[0] / pm[1]) if (pm and pm[1] >= 5) else None
 
         l3s = [e["last_3f"] for e in starters if e["last_3f"] is not None and 28.0 <= e["last_3f"] <= 50.0]
         mean_l3 = (sum(l3s) / len(l3s)) if len(l3s) >= 3 else None
 
-        # Pre-update jockey win logits for saving into horse's run history
+        # Pre-update Elos & multiplayer pairwise Elo update
+        elos_pre = {}
+        for e in starters:
+            hid = e.get("horse_id") or ""
+            elos_pre[hid] = self.h_elo.get(hid, 1500.0 + (grade_ord - 2) * 18.0)
+        mean_race_elo = sum(elos_pre.values()) / n
+
+        new_elos = {}
+        for i, ei in enumerate(starters):
+            hi = ei.get("horse_id") or ""
+            if not hi:
+                continue
+            ri = elos_pre[hi]
+            fi = ei["finish"]
+            exp_s = 0.0
+            act_s = 0.0
+            for j, ej in enumerate(starters):
+                if i == j:
+                    continue
+                rj = elos_pre[ej.get("horse_id") or ""]
+                exp_s += 1.0 / (1.0 + 10.0 ** ((rj - ri) / 400.0))
+                if fi < ej["finish"]:
+                    act_s += 1.0
+                elif fi == ej["finish"]:
+                    act_s += 0.5
+            new_elos[hi] = ri + 24.0 * (act_s - exp_s) / max(1.0, n - 1.0)
+
+        # Pre-update jockey win logits
         j_win_now = {}
         for e in starters:
             jid = e.get("jockey_id") or ""
@@ -336,10 +666,8 @@ class WalkForwardState:
                 ja = self.j_all.get(jid)
                 j_win_now[jid] = _eb_logit(ja[1], ja[3], ja[0], 50.0, 0.075) if (ja and ja[0] > 0) else 0.0
 
-        # Update course gate & running style biases
         cg = self.course_gate[(jyo, surf, db)]
         cs = self.course_style[(jyo, surf, db)]
-
         sorted_by_uma = sorted(starters, key=lambda x: x["umaban"])
         uma_rank = {e["umaban"]: idx for idx, e in enumerate(sorted_by_uma)}
 
@@ -347,7 +675,7 @@ class WalkForwardState:
             fin = e["finish"]
             won = 1.0 if fin == 1 else 0.0
             t3 = 1.0 if fin <= 3 else 0.0
-            fin_pct = 0.5 - (fin - 1.0) / max(1.0, n - 1.0)  # +0.5=1st, -0.5=last
+            fin_pct = 0.5 - (fin - 1.0) / max(1.0, n - 1.0)
             margin = -min(e["margin_sec"], 4.0) / 2.0 if e["margin_sec"] is not None else None
             l3_rel = (
                 max(-3.0, min(3.0, mean_l3 - e["last_3f"]))
@@ -355,33 +683,48 @@ class WalkForwardState:
                 else None
             )
             speed = (
-                max(-4.0, min(4.0, (par_t - e["time_sec"]) / max(1.0, dist / 1000.0)))
+                max(-4.0, min(4.0, (par_b_val - e["time_sec"]) / max(1.0, dist / 1000.0)))
+                if (par_b_val is not None and e["time_sec"] is not None and surf != 2)
+                else None
+            )
+            cspeed = (
+                max(-4.0, min(4.0, (par_t - e["time_sec"]) / max(1.0, dist / 1000.0) - day_spd_var))
                 if (par_t is not None and e["time_sec"] is not None and surf != 2)
                 else None
             )
+            mspeed = None
+            if (
+                par_mid_val is not None and e["time_sec"] is not None and e["last_3f"] is not None
+                and dist >= 1000 and surf != 2 and e["time_sec"] > e["last_3f"] + 10.0
+            ):
+                mid_t = e["time_sec"] - e["last_3f"]
+                mspeed = max(-4.0, min(4.0, (par_mid_val - mid_t) / max(0.5, (dist - 600) / 1000.0)))
+
             c1_pct = (e["c1_pos"] - 1.0) / max(1.0, n - 1.0) if e["c1_pos"] is not None else None
             c4_pct = (e["c4_pos"] - 1.0) / max(1.0, n - 1.0) if e["c4_pos"] is not None else None
 
-            # Gate tertile bias
             gp = uma_rank[e["umaban"]] / max(1.0, n - 1.0)
             gt = 0 if gp < 0.34 else (1 if gp < 0.67 else 2)
-            cg[gt][0] += 1.0
-            cg[gt][1] += won
-            cg[gt][2] += exp_w
+            cg[gt][0] += 1.0; cg[gt][1] += won; cg[gt][2] += exp_w
 
-            # Running style bias (using horse's PRIOR style before this race to stay strictly causal!)
             hid = e.get("horse_id") or ""
             prev_hs = self.horse.get(hid)
+            prior_style = 0.5
             if prev_hs and prev_hs["runs"]:
                 prev_c4s = [r["c4_pct"] for r in prev_hs["runs"][-4:] if r["c4_pct"] is not None]
                 if prev_c4s:
-                    avg_st = sum(prev_c4s) / len(prev_c4s)
-                    sb_idx = 0 if avg_st <= 0.40 else 1
-                    cs[sb_idx][0] += 1.0
-                    cs[sb_idx][1] += won
-                    cs[sb_idx][2] += exp_w
+                    prior_style = sum(prev_c4s) / len(prev_c4s)
+                    sb_idx = 0 if prior_style <= 0.40 else 1
+                    cs[sb_idx][0] += 1.0; cs[sb_idx][1] += won; cs[sb_idx][2] += exp_w
 
-            # Horse update
+            pop_sc = None
+            pop_exp_pct = None
+            if e["pop"] is not None and e["pop"] >= 1:
+                pop_sc = math.log(n / float(e["pop"])) - 1.0
+                pop_exp_pct = 0.5 - (min(e["pop"], n) - 1.0) / max(1.0, n - 1.0)
+
+            opp_elo_norm = ((mean_race_elo * n - elos_pre.get(hid, 1500.0)) / max(1, n - 1) - 1500.0) / 100.0
+
             if hid:
                 hs = self.horse.get(hid)
                 if hs is None:
@@ -391,122 +734,111 @@ class WalkForwardState:
                         "runs": [],
                     }
                     self.horse[hid] = hs
-                hs["n"] += 1.0
-                hs["w"] += won
-                hs["t3"] += t3
-                hs["exp_w"] += exp_w
-                hs["exp_t3"] += exp_t3
+                hs["n"] += 1.0; hs["w"] += won; hs["t3"] += t3
+                hs["exp_w"] += exp_w; hs["exp_t3"] += exp_t3
                 for bucket_map, bkey in ((hs["surf"], surf), (hs["dist"], db), (hs["jyo"], jyo)):
                     row = bucket_map.get(bkey)
                     if row is None:
                         row = [0.0, 0.0, 0.0]
                         bucket_map[bkey] = row
-                    row[0] += 1.0
-                    row[1] += t3
-                    row[2] += exp_t3
+                    row[0] += 1.0; row[1] += t3; row[2] += exp_t3
                 if is_heavy:
-                    hs["heavy"][0] += 1.0
-                    hs["heavy"][1] += t3
-                    hs["heavy"][2] += exp_t3
-                hs["runs"].append(
-                    {
-                        "day": race_day,
-                        "fin_pct": fin_pct,
-                        "margin": margin,
-                        "l3_rel": l3_rel,
-                        "speed": speed,
-                        "c1_pct": c1_pct,
-                        "c4_pct": c4_pct,
-                        "grade_ord": grade_ord,
-                        "dist": dist,
-                        "surf": surf,
-                        "jid": e.get("jockey_id") or "",
-                        "j_win": j_win_now.get(e.get("jockey_id") or "", 0.0),
-                        "won": bool(won),
-                    }
-                )
+                    hs["heavy"][0] += 1.0; hs["heavy"][1] += t3; hs["heavy"][2] += exp_t3
+                hs["runs"].append({
+                    "day": race_day,
+                    "fin_pct": fin_pct,
+                    "margin": margin,
+                    "l3_rel": l3_rel,
+                    "speed": speed,
+                    "cspeed": cspeed,
+                    "mspeed": mspeed,
+                    "c1_pct": c1_pct,
+                    "c4_pct": c4_pct,
+                    "grade_ord": grade_ord,
+                    "dist": dist,
+                    "surf": surf,
+                    "jid": e.get("jockey_id") or "",
+                    "j_win": j_win_now.get(e.get("jockey_id") or "", 0.0),
+                    "won": bool(won),
+                    "opp_elo": opp_elo_norm,
+                    "elo_before": (elos_pre.get(hid, 1500.0) - 1500.0) / 100.0,
+                    "pop_sc": pop_sc,
+                    "pop_exp_pct": pop_exp_pct,
+                    "pace_diff": race.get("pace_diff"),
+                })
                 if len(hs["runs"]) > 8:
                     hs["runs"] = hs["runs"][-8:]
 
-            # Jockey update
             jid = e.get("jockey_id") or ""
             if jid:
+                jn = (e.get("jockey_name") or "").replace(" ", "").replace("　", "")
+                if jn:
+                    self.j_name_to_id[jn] = jid
                 ja = self.j_all[jid]
-                ja[0] += 1.0
-                ja[1] += won
-                ja[2] += t3
-                ja[3] += exp_w
-                ja[4] += exp_t3
+                ja[0] += 1.0; ja[1] += won; ja[2] += t3; ja[3] += exp_w; ja[4] += exp_t3
                 self.j_rec90[jid].append((race_day, won, exp_w))
                 jj = self.j_jyo[(jid, jyo)]
-                jj[0] += 1.0
-                jj[1] += won
-                jj[2] += exp_w
+                jj[0] += 1.0; jj[1] += won; jj[2] += exp_w
                 js = self.j_surf[(jid, surf)]
-                js[0] += 1.0
-                js[1] += won
-                js[2] += exp_w
+                js[0] += 1.0; js[1] += won; js[2] += exp_w
+                if c4_pct is not None and prev_hs is not None:
+                    self.j_pos[jid][0] += (c4_pct - prior_style)
+                    self.j_pos[jid][1] += 1.0
 
-            # Trainer & JxT update
             tid = e.get("trainer_id") or ""
             if tid:
                 ta = self.t_all[tid]
-                ta[0] += 1.0
-                ta[1] += won
-                ta[2] += t3
-                ta[3] += exp_w
-                ta[4] += exp_t3
+                ta[0] += 1.0; ta[1] += won; ta[2] += t3; ta[3] += exp_w; ta[4] += exp_t3
                 self.t_rec90[tid].append((race_day, won, exp_w))
                 if jid:
                     jtc = self.jt[(jid, tid)]
-                    jtc[0] += 1.0
-                    jtc[1] += t3
-                    jtc[2] += exp_t3
+                    jtc[0] += 1.0; jtc[1] += t3; jtc[2] += exp_t3
 
-            # Sire & Damsire update
             sire = e.get("sire_name") or ""
             if sire:
                 ss = self.s_surf[(sire, surf)]
-                ss[0] += 1.0
-                ss[1] += won
-                ss[2] += t3
-                ss[3] += exp_w
-                ss[4] += exp_t3
+                ss[0] += 1.0; ss[1] += won; ss[2] += t3; ss[3] += exp_w; ss[4] += exp_t3
                 sd = self.s_dist[(sire, db)]
-                sd[0] += 1.0
-                sd[1] += t3
-                sd[2] += exp_t3
+                sd[0] += 1.0; sd[1] += t3; sd[2] += exp_t3
                 sj = self.s_jyo[(sire, jyo)]
-                sj[0] += 1.0
-                sj[1] += t3
-                sj[2] += exp_t3
+                sj[0] += 1.0; sj[1] += t3; sj[2] += exp_t3
                 if is_heavy:
                     sh = self.s_heavy[sire]
-                    sh[0] += 1.0
-                    sh[1] += t3
-                    sh[2] += exp_t3
+                    sh[0] += 1.0; sh[1] += t3; sh[2] += exp_t3
                 if grade_ord == 0:
                     sdb = self.s_debut[sire]
-                    sdb[0] += 1.0
-                    sdb[1] += won
-                    sdb[2] += exp_w
+                    sdb[0] += 1.0; sdb[1] += won; sdb[2] += exp_w
             dsire = e.get("damsire_name") or ""
             if dsire:
                 dss = self.ds_surf[(dsire, surf)]
-                dss[0] += 1.0
-                dss[1] += t3
-                dss[2] += exp_t3
+                dss[0] += 1.0; dss[1] += t3; dss[2] += exp_t3
 
-        # Update causal par time AFTER computing speed indices (use top-3 average time!)
+        for hid, val in new_elos.items():
+            self.h_elo[hid] = val
+
+        # Update causal par times & same-day track speed variant AFTER computing speeds
         top3_times = [e["time_sec"] for e in starters if e["finish"] <= 3 and e["time_sec"] is not None]
         if top3_times and surf != 2:
             avg_top3 = sum(top3_times) / len(top3_times)
-            pt_row = self.par_time[pk]
-            pt_row[0] += avg_top3
-            pt_row[1] += 1.0
-            ps_row = self.par_surf_dist[(surf, dist)]
-            ps_row[0] += avg_top3
-            ps_row[1] += 1.0
+            if par_t is not None:
+                delta_km = max(-3.0, min(3.0, (par_t - avg_top3) / max(1.0, dist / 1000.0)))
+                ds_row = self.day_speed[(rdate, jyo, surf)]
+                ds_row[0] += delta_km; ds_row[1] += 1.0
+            for d_map, k_p in (
+                (self.par_tier, (jyo, surf, dist, 1 if is_heavy else 0, gtier)),
+                (self.par_time, pk),
+                (self.par_surf_dist, (surf, dist)),
+            ):
+                d_map[k_p][0] += avg_top3; d_map[k_p][1] += 1.0
+
+        top3_mid = [
+            e["time_sec"] - e["last_3f"]
+            for e in starters
+            if e["finish"] <= 3 and e["time_sec"] and e["last_3f"] and e["time_sec"] > e["last_3f"] + 10.0 and surf != 2
+        ]
+        if top3_mid:
+            self.par_mid[(surf, dist)][0] += sum(top3_mid) / len(top3_mid)
+            self.par_mid[(surf, dist)][1] += 1.0
 
 
 def build_race_features(
@@ -515,10 +847,11 @@ def build_race_features(
     snaps: list[dict],
     live_weight: bool,
 ) -> np.ndarray:
-    """Pure deterministic 73-feature tensor builder — MUST match jra/race-model.mjs bit-for-bit (<1e-9)!
+    """Pure deterministic 92-feature tensor builder — MUST match jra/race-model.mjs bit-for-bit (<1e-9)!
 
     race_ctx = [surf_code, dist, cond_code, grade_ord, gate_b0, gate_b1, gate_b2, style_b0, style_b1]
     entry[i] = [umaban, waku, sex_code, age, wt, alw, blk, is_ritto, hw, hwd]
+    snap[i]  = { h[26], tr[10], j[6], t[4], s[7] }
     """
     n = len(entries)
     surf_code = int(race_ctx[0])
@@ -528,7 +861,6 @@ def build_race_features(
     gb0, gb1, gb2 = float(race_ctx[4]), float(race_ctx[5]), float(race_ctx[6])
     sb0, sb1 = float(race_ctx[7]), float(race_ctx[8])
 
-    is_turf = 1.0 if surf_code == 0 else 0.0
     is_dirt = 1.0 if surf_code == 1 else 0.0
     is_short_turf = 1.0 if (surf_code == 0 and dist <= 1400.0) else 0.0
     track_heavy = COND_HEAVY[cond_code] if 0 <= cond_code <= 3 else 0.0
@@ -543,6 +875,9 @@ def build_race_features(
     h_l3s = [float(sn["h"][8]) for sn in snaps]
     j_wins = [float(sn["j"][0]) for sn in snaps]
     front_rates = [float(sn["h"][11]) for sn in snaps]
+    h_elos = [float(sn["h"][16]) if len(sn["h"]) > 16 else 0.0 for sn in snaps]
+    h_cspeeds = [float(sn["h"][19]) if len(sn["h"]) > 19 else 0.0 for sn in snaps]
+    h_pops = [float(sn["tr"][7]) if len(sn["tr"]) > 7 else 0.0 for sn in snaps]
 
     mean_h_t3 = sum(h_top3s) / n
     mean_sp = sum(h_speeds) / n
@@ -550,8 +885,10 @@ def build_race_features(
     mean_l3 = sum(h_l3s) / n
     mean_jw = sum(j_wins) / n
     n_front = sum(front_rates)
+    mean_elo = sum(h_elos) / n
+    mean_csp = sum(h_cspeeds) / n
+    mean_pop = sum(h_pops) / n
 
-    # Sort order of umaban for normalized gate_pct
     order_idx = sorted(range(n), key=lambda k: entries[k][0])
     gate_rank = [0] * n
     for pos, k in enumerate(order_idx):
@@ -600,12 +937,28 @@ def build_race_features(
         else:
             hw_z = hw_dirt = hwd_val = hwd_abs = 0.0
 
-        # Max of others for top3 & speed
         other_t3 = max((h_top3s[k] for k in range(n) if k != i), default=0.0)
         other_sp = max((h_speeds[k] for k in range(n) if k != i), default=0.0)
+        other_elo = max((h_elos[k] for k in range(n) if k != i), default=0.0)
+        other_pop = max((h_pops[k] for k in range(n) if k != i), default=0.0)
 
         run_style = float(h[10])
         front_rate = float(h[11])
+
+        elo = h_elos[i]
+        opp_elo = float(h[17]) if len(h) > 17 else 0.0
+        elo_delta = float(h[18]) if len(h) > 18 else 0.0
+        cspeed = h_cspeeds[i]
+        peak_sp = float(h[20]) if len(h) > 20 else 0.0
+        last_csp = float(h[21]) if len(h) > 21 else 0.0
+        mid_sp = float(h[22]) if len(h) > 22 else 0.0
+        stretch_g = float(h[23]) if len(h) > 23 else 0.0
+        makuri_g = float(h[24]) if len(h) > 24 else 0.0
+        pace_pref = float(h[25]) if len(h) > 25 else 0.0
+        j_pos_b = float(j[5]) if len(j) > 5 else 0.0
+        prev_pop = h_pops[i]
+        last_pop = float(tr[8]) if len(tr) > 8 else 0.0
+        bounce_g = float(tr[9]) if len(tr) > 9 else 0.0
 
         row = X[i]
         row[0] = gp
@@ -689,6 +1042,30 @@ def build_race_features(
         row[71] = (1.0 - run_style) * sb0 + run_style * sb1
         row[72] = float(tr[6])
 
+        # v2 [73..91]
+        row[73] = elo
+        row[74] = elo - mean_elo
+        row[75] = elo - other_elo
+        row[76] = opp_elo
+        row[77] = elo_delta
+
+        row[78] = cspeed
+        row[79] = cspeed - mean_csp
+        row[80] = peak_sp
+        row[81] = last_csp - cspeed
+        row[82] = mid_sp
+
+        row[83] = stretch_g
+        row[84] = makuri_g
+        row[85] = pace_pref * (n_front - 2.5)
+        row[86] = j_pos_b
+
+        row[87] = prev_pop
+        row[88] = last_pop
+        row[89] = bounce_g
+        row[90] = prev_pop - mean_pop
+        row[91] = prev_pop - other_pop
+
     return X
 
 
@@ -739,7 +1116,11 @@ def build_latest_snapshots(db_path: Path, before_date: str | None = None):
         surf = SURF_MAP.get(hdr["surface"], 0)
         dist = hdr["distance"] or 1600
         gord = GRADE_MAP.get(hdr["grade"], 2)
-        return wf.snapshot_horse(entry, rday, hdr["jyo"], surf, dist, gord)
+        return wf.snapshot_horse(
+            entry, rday, hdr["jyo"], surf, dist, gord,
+            past_runs=entry.get("past_runs"),
+            career_str=entry.get("career") or "",
+        )
 
     return _snap_entry
 
@@ -796,9 +1177,8 @@ def eval_trees_batch(trees: list[list], X: np.ndarray) -> np.ndarray:
     return out
 
 
-# ---------- Variable-Field-Size Conditional Logit + Residual Softmax GBDT ----------
+# ---------- Variable-Field-Size Plackett-Luce CondLogit + Residual Softmax GBDT ----------
 def _pack_variable_races(race_X_list: list[np.ndarray], winners: list[int]):
-    """Pack variable-N races into padded 3D tensor (R, max_N, F) + valid mask (R, max_N)."""
     n_r = len(race_X_list)
     max_n = max(len(x) for x in race_X_list)
     n_f = race_X_list[0].shape[1]
@@ -816,8 +1196,10 @@ def fit_cond_logit(
     cal_X: np.ndarray, cal_mask: np.ndarray, cal_y: np.ndarray,
     feat_idx: list[int] | None = None,
     l2_grid: tuple[float, ...] = (0.002, 0.008, 0.025, 0.08),
+    tr_orders: np.ndarray | None = None,
+    gamma_grid: tuple[float, ...] = (0.0,),
 ) -> tuple[np.ndarray, float]:
-    """Fit variable-N Softmax Conditional Logit with L2 selection + temperature calibration."""
+    """Fit variable-N Softmax / Plackett-Luce Top-3 CondLogit with strict CAL selection & calibration."""
     if feat_idx is not None:
         tr_sub = tr_X[:, :, feat_idx]
         cal_sub = cal_X[:, :, feat_idx]
@@ -827,38 +1209,68 @@ def fit_cond_logit(
     rows = np.arange(n_r)
     crows = np.arange(len(cal_sub))
 
+    if tr_orders is not None:
+        r1 = tr_orders[:, 0]
+        r2 = tr_orders[:, 1]
+        r3 = tr_orders[:, 2]
+        mask2 = tr_mask.copy()
+        mask2[rows, r1] = False
+        mask3 = mask2.copy()
+        mask3[rows, r2] = False
+    else:
+        r1 = tr_y
+        r2 = r3 = mask2 = mask3 = None
+
     best = None
-    for reg in l2_grid:
-        def obj(w):
-            logits = np.where(tr_mask, tr_sub @ w, -np.inf)
-            lse = logsumexp(logits, axis=1)
-            probs = np.exp(logits - lse[:, None])
-            probs = np.where(tr_mask, probs, 0.0)
-            probs[rows, tr_y] -= 1.0
-            loss = float(np.mean(lse - logits[rows, tr_y])) + reg * float(w @ w)
-            grad = np.einsum("rn,rnf->f", probs, tr_sub) / n_r + 2.0 * reg * w
-            return loss, grad
+    for gamma in gamma_grid:
+        use_pl = (gamma > 0.0 and tr_orders is not None)
+        for reg in l2_grid:
+            def obj(w):
+                z = tr_sub @ w
+                z1 = np.where(tr_mask, z, -np.inf)
+                lse1 = logsumexp(z1, axis=1)
+                p1 = np.where(tr_mask, np.exp(z1 - lse1[:, None]), 0.0)
+                p1[rows, r1] -= 1.0
+                loss = float(np.mean(lse1 - z1[rows, r1]))
+                g_acc = p1
 
-        fit = minimize(obj, np.zeros(n_f), jac=True, method="L-BFGS-B", options={"ftol": 1e-10, "maxiter": 350})
-        cal_logits = np.where(cal_mask, cal_sub @ fit.x, -np.inf)
-        cal_lse = logsumexp(cal_logits, axis=1)
-        cal_ll = float(np.mean(cal_lse - cal_logits[crows, cal_y]))
-        if best is None or cal_ll < best[0]:
-            best = (cal_ll, fit.x, cal_logits)
+                if use_pl:
+                    z2 = np.where(mask2, z, -np.inf)
+                    lse2 = logsumexp(z2, axis=1)
+                    p2 = np.where(mask2, np.exp(z2 - lse2[:, None]), 0.0)
+                    p2[rows, r2] -= 1.0
+                    loss += gamma * float(np.mean(lse2 - z2[rows, r2]))
+                    g_acc = g_acc + gamma * p2
 
-    _, w_best, cal_logits = best
-    actual = cal_logits[crows, cal_y]
-    scale = minimize_scalar(
-        lambda t: float(np.mean(logsumexp(t * cal_logits, axis=1) - t * actual)),
-        bounds=(0.4, 1.8),
-        method="bounded",
-    ).x
+                    z3 = np.where(mask3, z, -np.inf)
+                    lse3 = logsumexp(z3, axis=1)
+                    p3 = np.where(mask3, np.exp(z3 - lse3[:, None]), 0.0)
+                    p3[rows, r3] -= 1.0
+                    loss += gamma * float(np.mean(lse3 - z3[rows, r3]))
+                    g_acc = g_acc + gamma * p3
+
+                loss += reg * float(w @ w)
+                grad = np.einsum("rn,rnf->f", g_acc, tr_sub) / n_r + 2.0 * reg * w
+                return loss, grad
+
+            fit = minimize(obj, np.zeros(n_f), jac=True, method="L-BFGS-B", options={"ftol": 1e-10, "maxiter": 350})
+            cal_logits = np.where(cal_mask, cal_sub @ fit.x, -np.inf)
+            actual = cal_logits[crows, cal_y]
+            t_opt = minimize_scalar(
+                lambda t: float(np.mean(logsumexp(t * cal_logits, axis=1) - t * actual)),
+                bounds=(0.4, 2.2),
+                method="bounded",
+            )
+            if best is None or t_opt.fun < best[0]:
+                best = (t_opt.fun, fit.x, float(t_opt.x), gamma)
+
+    _, w_best, scale, best_gamma = best
     w_full = np.zeros(tr_X.shape[2], dtype=np.float64)
     if feat_idx is not None:
         w_full[feat_idx] = scale * w_best
     else:
         w_full = scale * w_best
-    return np.round(w_full, 8), float(scale)
+    return np.round(w_full, 8), float(best_gamma)
 
 
 def fit_binary_logit(
@@ -882,7 +1294,6 @@ def fit_binary_logit(
 
     fit = minimize(obj, np.zeros(f + 1), jac=True, method="L-BFGS-B", options={"ftol": 1e-9, "maxiter": 250})
     b, w = fit.x[0], fit.x[1:]
-    # Calibrate on cal split
     cz = b + cal_X_flat @ w
     t = minimize_scalar(
         lambda s: float(np.mean(np.logaddexp(0.0, s * cz) - cal_y_flat * (s * cz))),
@@ -893,43 +1304,55 @@ def fit_binary_logit(
 
 
 def fit_residual_softmax_gbdt(
-    tr_X_list: list[np.ndarray], tr_y: list[int], tr_init_list: list[np.ndarray],
+    tr_X_list: list[np.ndarray], tr_orders: list[list[int]], tr_init_list: list[np.ndarray],
     cal_X_list: list[np.ndarray], cal_y: list[int], cal_init_list: list[np.ndarray],
     params: dict,
 ) -> tuple[list[list], float]:
-    """Fit compact depth-3 Residual Softmax LightGBM on exact variable-N race softmax cross-entropy."""
+    """Fit compact depth-3 Residual Softmax / Plackett-Luce LightGBM calibrated on CAL win LL."""
     tr_sizes = [len(x) for x in tr_X_list]
     cal_sizes = [len(x) for x in cal_X_list]
     tr_X = np.vstack(tr_X_list)
     cal_X = np.vstack(cal_X_list)
     tr_init = np.concatenate(tr_init_list)
     cal_init = np.concatenate(cal_init_list)
+    gamma = float(params.get("gamma", 0.0))
 
-    tr_y_flat = np.zeros(len(tr_X), dtype=np.float64)
-    off = 0
-    for sz, wy in zip(tr_sizes, tr_y):
-        tr_y_flat[off + wy] = 1.0
-        off += sz
-
-    cal_y_flat = np.zeros(len(cal_X), dtype=np.float64)
-    off = 0
-    for sz, wy in zip(cal_sizes, cal_y):
-        cal_y_flat[off + wy] = 1.0
-        off += sz
-
-    def _race_softmax_grad(preds, dataset):
+    def _pl_softmax_grad(preds, dataset):
         sizes = dataset._race_sizes
-        y = dataset.get_label()
+        orders = dataset._race_orders
         grad = np.empty_like(preds)
         hess = np.empty_like(preds)
         o = 0
-        for sz in sizes:
+        for sz, ord3 in zip(sizes, orders):
             sl = preds[o : o + sz]
-            m = np.max(sl)
-            e = np.exp(sl - m)
-            p = e / np.sum(e)
-            grad[o : o + sz] = p - y[o : o + sz]
-            hess[o : o + sz] = np.maximum(p * (1.0 - p), 1e-6)
+            m1 = np.max(sl)
+            e1 = np.exp(sl - m1)
+            p1 = e1 / np.sum(e1)
+            g = p1.copy()
+            g[ord3[0]] -= 1.0
+            h = np.maximum(p1 * (1.0 - p1), 1e-6)
+
+            if gamma > 0.0 and len(ord3) >= 3:
+                s2 = sl.copy()
+                s2[ord3[0]] = -np.inf
+                m2 = np.max(s2)
+                e2 = np.where(np.isfinite(s2), np.exp(s2 - m2), 0.0)
+                p2 = e2 / np.sum(e2)
+                g += gamma * p2
+                g[ord3[1]] -= gamma
+                h += gamma * np.maximum(p2 * (1.0 - p2), 1e-6)
+
+                s3 = s2.copy()
+                s3[ord3[1]] = -np.inf
+                m3 = np.max(s3)
+                e3 = np.where(np.isfinite(s3), np.exp(s3 - m3), 0.0)
+                p3 = e3 / np.sum(e3)
+                g += gamma * p3
+                g[ord3[2]] -= gamma
+                h += gamma * np.maximum(p3 * (1.0 - p3), 1e-6)
+
+            grad[o : o + sz] = g
+            hess[o : o + sz] = h
             o += sz
         return grad, hess
 
@@ -946,25 +1369,25 @@ def fit_residual_softmax_gbdt(
             o += sz
         return "race_ll", tot / len(sizes), False
 
-    dtr = lgb.Dataset(tr_X, label=tr_y_flat, init_score=tr_init, free_raw_data=False)
+    dtr = lgb.Dataset(tr_X, label=np.zeros(len(tr_X)), init_score=tr_init, free_raw_data=False)
     dtr._race_sizes = tr_sizes
-    dtr._race_winners = tr_y
-    dca = lgb.Dataset(cal_X, label=cal_y_flat, init_score=cal_init, reference=dtr, free_raw_data=False)
+    dtr._race_orders = tr_orders
+    dca = lgb.Dataset(cal_X, label=np.zeros(len(cal_X)), init_score=cal_init, reference=dtr, free_raw_data=False)
     dca._race_sizes = cal_sizes
     dca._race_winners = cal_y
 
     lgb_params = {
-        "objective": _race_softmax_grad,
+        "objective": _pl_softmax_grad,
         "boosting_type": "gbdt",
         "max_depth": params.get("max_depth", 3),
         "num_leaves": params.get("num_leaves", 7),
-        "learning_rate": params.get("lr", 0.04),
-        "min_child_samples": params.get("min_child", 120),
+        "learning_rate": params.get("lr", 0.035),
+        "min_child_samples": params.get("min_child", 140),
         "subsample": 0.8,
         "subsample_freq": 1,
         "colsample_bytree": params.get("colsample", 0.7),
         "reg_alpha": params.get("reg_alpha", 2.0),
-        "reg_lambda": params.get("reg_lambda", 25.0),
+        "reg_lambda": params.get("reg_lambda", 30.0),
         "verbose": -1,
         "n_jobs": 4,
         "seed": 42,
@@ -979,7 +1402,6 @@ def fit_residual_softmax_gbdt(
         callbacks=[lgb.early_stopping(20, verbose=False)],
     )
 
-    # Calibrate residual weight alpha on cal split!
     raw_trees = _serialize_lgb_trees(booster, scale=1.0)
     cal_res = eval_trees_batch(raw_trees, cal_X)
 
@@ -1011,7 +1433,6 @@ def binary_auc(y: np.ndarray, p: np.ndarray) -> float:
     order = np.argsort(p, kind="mergesort")
     ranks = np.empty(len(p), dtype=np.float64)
     ranks[order] = np.arange(1, len(p) + 1)
-    # Handle ties accurately
     sp = p[order]
     i = 0
     while i < len(sp):
@@ -1039,7 +1460,7 @@ def expected_cal_error(y: np.ndarray, p: np.ndarray, bins: int = 12) -> float:
 def evaluate_win_predictions(races_meta: list[dict], probs_list: list[np.ndarray]) -> dict:
     race_lls = []
     top1_hits = []
-    top3_hits = []  # winner in model's top 3 picks
+    top3_hits = []
     all_p = []
     all_y = []
     roi_bet = 0.0
@@ -1057,7 +1478,6 @@ def evaluate_win_predictions(races_meta: list[dict], probs_list: list[np.ndarray
         all_p.append(probs)
         all_y.append(y)
 
-        # Flat win bet on Top-1 pick (if winner odds known)
         roi_bet += 100.0
         if int(order[0]) == wy and meta.get("win_pay"):
             roi_ret += float(meta["win_pay"])
@@ -1103,14 +1523,13 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     warmup_cutoff = (min_date + timedelta(days=min(75, max(20, (max_date - min_date).days // 6)))).isoformat()
 
     print(
-        f"Walk-forward replay: {len(races):,} races ({all_dates[0]}..{all_dates[-1]}) | "
+        f"Walk-forward replay v{MODEL_VERSION} ({N_FEATURES} features): {len(races):,} races ({all_dates[0]}..{all_dates[-1]}) | "
         f"warmup<{warmup_cutoff} | cal>={cal_cutoff} | test>={test_cutoff}",
         flush=True,
     )
 
     wf = WalkForwardState()
-    dataset = []  # list of dicts per race after warmup
-
+    dataset = []
     rng = np.random.default_rng(20261205)
 
     for race, ents in races:
@@ -1122,14 +1541,12 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         cond_code = COND_MAP.get(race["track_cond"], 0)
         grade_ord = GRADE_MAP.get(race["grade"], 2)
 
-        # Build strictly causal features BEFORE updating state!
         if rdate >= warmup_cutoff:
             gb, sb = wf.get_course_biases(race["jyo"], surf, db)
             race_ctx = [surf, dist, cond_code, grade_ord, gb[0], gb[1], gb[2], sb[0], sb[1]]
             raw_entries = []
             snaps = []
             winner_idx = None
-            order = []
             fin_list = []
 
             for idx, e in enumerate(ents):
@@ -1155,11 +1572,9 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             order = [idx for _, idx in fin_list[:3]]
             if winner_idx is not None and len(order) >= 3:
                 X_pre = build_race_features(race_ctx, raw_entries, snaps, live_weight=False)
-                # Deterministic 15% weight masking on train races so live model stays robust when weights are missing
                 mask_hw = (rdate < cal_cutoff) and (rng.random() < 0.15)
                 X_live = build_race_features(race_ctx, raw_entries, snaps, live_weight=(not mask_hw))
 
-                # Extract official single win payout for flat-bet ROI evaluation (never ML feature!)
                 win_pay = None
                 try:
                     p_json = json.loads(race["payload"])
@@ -1170,29 +1585,25 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 except Exception:
                     pass
 
-                # Market odds popularity benchmark (strictly benchmark only!)
                 pops = [e["pop"] if e["pop"] is not None else 99 for e in ents]
                 fav_idx = int(np.argmin(pops))
 
-                dataset.append(
-                    {
-                        "race_id": race["race_id"],
-                        "race_date": rdate,
-                        "jyo": race["jyo"],
-                        "n": len(ents),
-                        "race_ctx": race_ctx,
-                        "entries": raw_entries,
-                        "snaps": snaps,
-                        "X_pre": X_pre,
-                        "X_live": X_live,
-                        "winner_idx": winner_idx,
-                        "order": order,
-                        "win_pay": win_pay,
-                        "fav_hit": 1.0 if fav_idx == winner_idx else 0.0,
-                    }
-                )
+                dataset.append({
+                    "race_id": race["race_id"],
+                    "race_date": rdate,
+                    "jyo": race["jyo"],
+                    "n": len(ents),
+                    "race_ctx": race_ctx,
+                    "entries": raw_entries,
+                    "snaps": snaps,
+                    "X_pre": X_pre,
+                    "X_live": X_live,
+                    "winner_idx": winner_idx,
+                    "order": order,
+                    "win_pay": win_pay,
+                    "fav_hit": 1.0 if fav_idx == winner_idx else 0.0,
+                })
 
-        # Update causal walk-forward state AFTER generating features
         wf.update_race(race, ents, rday)
 
     tr_races = [d for d in dataset if d["race_date"] < cal_cutoff]
@@ -1200,42 +1611,49 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     te_races = [d for d in dataset if d["race_date"] >= test_cutoff]
     print(f"Split: train={len(tr_races):,}R | cal={len(cal_races):,}R | frozen_test={len(te_races):,}R", flush=True)
 
-    # Pack arrays for fast optimization
     tr_Xp, tr_m, tr_y = _pack_variable_races([d["X_pre"] for d in tr_races], [d["winner_idx"] for d in tr_races])
     ca_Xp, ca_m, ca_y = _pack_variable_races([d["X_pre"] for d in cal_races], [d["winner_idx"] for d in cal_races])
     tr_Xl, _, _ = _pack_variable_races([d["X_live"] for d in tr_races], [d["winner_idx"] for d in tr_races])
     ca_Xl, _, _ = _pack_variable_races([d["X_live"] for d in cal_races], [d["winner_idx"] for d in cal_races])
+    tr_orders = np.array([d["order"] for d in tr_races], dtype=np.int64)
 
-    # ---------- Ablation Ladder (Zero-Leakage Frozen Test) ----------
-    ablation_groups = {
-        "baseline_gate": list(range(0, 9)),
-        "jockey_trainer_sire": list(range(0, 9)) + list(range(34, 59)),
-        "horse_form_speed": list(range(0, 59)) + [72],
-        "pre_linear": list(range(0, 59)) + list(range(63, 73)),
-        "live_linear": list(range(0, N_FEATURES)),
-    }
+    # ---------- Zero-Leakage Ablation Ladder (v1 -> v2 PL3) ----------
+    pre_v2_idx = list(range(0, 59)) + list(range(63, N_FEATURES))
+    ablation_specs = [
+        ("baseline_gate", list(range(0, 9)), False, (0.0,)),
+        ("jockey_trainer_sire", list(range(0, 9)) + list(range(34, 59)), False, (0.0,)),
+        ("horse_form_speed", list(range(0, 59)) + [72], False, (0.0,)),
+        ("v1_linear", list(range(0, 73)), True, (0.0,)),
+        ("pre_linear", pre_v2_idx, False, (0.0, 0.35, 0.65)),
+        ("live_linear", list(range(0, N_FEATURES)), True, (0.0, 0.35, 0.65)),
+    ]
     ablation_eval = {}
     weights_by_key = {}
-    for name, idxs in ablation_groups.items():
-        use_live = (name == "live_linear")
-        w, _ = fit_cond_logit(
+    for name, idxs, use_live, g_grid in ablation_specs:
+        w, g_best = fit_cond_logit(
             tr_Xl if use_live else tr_Xp, tr_m, tr_y,
             ca_Xl if use_live else ca_Xp, ca_m, ca_y,
-            feat_idx=idxs,
+            feat_idx=idxs, tr_orders=tr_orders, gamma_grid=g_grid,
         )
         weights_by_key[name] = w
         te_probs = [predict_race_win(d["X_live"] if use_live else d["X_pre"], w, [])[1] for d in te_races]
         ablation_eval[name] = evaluate_win_predictions(te_races, te_probs)
-        print(f"  ablation [{name:20s}]: race_LL={ablation_eval[name]['race_ll']:.5f} AUC={ablation_eval[name]['auc']:.5f} ECE={ablation_eval[name]['ece']*100:.2f}% Top1={ablation_eval[name]['top1_hit']*100:.2f}%", flush=True)
+        print(
+            f"  ablation [{name:20s}] (g={g_best:.2f}): race_LL={ablation_eval[name]['race_ll']:.5f} "
+            f"AUC={ablation_eval[name]['auc']:.5f} ECE={ablation_eval[name]['ece']*100:.2f}% "
+            f"Top1={ablation_eval[name]['top1_hit']*100:.2f}% Top3={ablation_eval[name]['top3_contains_winner']*100:.2f}%",
+            flush=True,
+        )
 
-    # ---------- Challenger Evaluation: Residual Softmax LightGBM ----------
+    # ---------- Challenger Evaluation: Linear vs Plackett-Luce Residual Softmax LightGBM ----------
     w_pre = weights_by_key["pre_linear"]
     w_live = weights_by_key["live_linear"]
 
     challenger_specs = [
         ("linear", None),
-        ("hybrid_d3", {"max_depth": 3, "num_leaves": 7, "lr": 0.04, "min_child": 140, "reg_lambda": 25.0, "max_rounds": 120}),
-        ("hybrid_d3_reg", {"max_depth": 3, "num_leaves": 6, "lr": 0.03, "min_child": 220, "reg_lambda": 45.0, "max_rounds": 120}),
+        ("hybrid_pl_d3", {"gamma": 0.40, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 140, "reg_lambda": 30.0, "max_rounds": 120}),
+        ("hybrid_pl_d3_reg", {"gamma": 0.40, "max_depth": 3, "num_leaves": 6, "lr": 0.03, "min_child": 210, "reg_lambda": 48.0, "max_rounds": 120}),
+        ("hybrid_d3", {"gamma": 0.0, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 140, "reg_lambda": 30.0, "max_rounds": 120}),
     ]
 
     def pick_best_engine(mode_name: str, w_lin: np.ndarray, use_live: bool):
@@ -1244,6 +1662,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         te_X_list = [d["X_live"] if use_live else d["X_pre"] for d in te_races]
         tr_init = [x @ w_lin for x in tr_X_list]
         ca_init = [x @ w_lin for x in ca_X_list]
+        tr_ord_list = [d["order"] for d in tr_races]
 
         cands = {}
         best_eng = ("linear", [], 0.0, None)
@@ -1252,7 +1671,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 trees, alpha = [], 0.0
             else:
                 trees, alpha = fit_residual_softmax_gbdt(
-                    tr_X_list, [d["winner_idx"] for d in tr_races], tr_init,
+                    tr_X_list, tr_ord_list, tr_init,
                     ca_X_list, [d["winner_idx"] for d in cal_races], ca_init,
                     spec,
                 )
@@ -1270,12 +1689,11 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 "alpha": alpha,
             }
             print(
-                f"  challenger [{mode_name}/{eng_name:13s}]: cal_LL={ca_m_ev['race_ll']:.5f} "
-                f"test_LL={te_m_ev['race_ll']:.5f} AUC={te_m_ev['auc']:.5f} "
+                f"  challenger [{mode_name}/{eng_name:16s}]: cal_LL={ca_m_ev['race_ll']:.5f} "
+                f"test_LL={te_m_ev['race_ll']:.5f} AUC={te_m_ev['auc']:.5f} ECE={te_m_ev['ece']*100:.2f}% "
                 f"Top1={te_m_ev['top1_hit']*100:.2f}% trees={len(trees)}",
                 flush=True,
             )
-            # Pick engine strictly on CAL race_ll (with tiny parsimony margin 0.0005 for GBDT)
             eff_ll = ca_m_ev["race_ll"] + (0.0005 if trees else 0.0)
             if best_eng[3] is None or eff_ll < best_eng[3]:
                 best_eng = (eng_name, trees, alpha, eff_ll)
@@ -1330,17 +1748,15 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             s3 = s3_all[off : off + k]
             s3 = s3 - float(np.mean(s3))
             off += k
-            items.append(
-                {
-                    "win_logits": wl,
-                    "s2": s2,
-                    "s3": s3,
-                    "win": wp,
-                    "gate_pct": X[:, 0],
-                    "run_style": np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
-                    "order": d["order"],
-                }
-            )
+            items.append({
+                "win_logits": wl,
+                "s2": s2,
+                "s3": s3,
+                "win": wp,
+                "gate_pct": X[:, 0],
+                "run_style": np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
+                "order": d["order"],
+            })
         return items
 
     trca_races = tr_races + cal_races
@@ -1354,7 +1770,6 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     pre_dir_h, pre_pow_h = fit_rank_heads(pre_trca_items, cal_mask)
     live_dir_h, live_pow_h = fit_rank_heads(live_trca_items, cal_mask)
 
-    # Evaluate both direct and power-harville on CAL to select active rank method (zero test snooping!)
     cal_slice = slice(len(tr_races), len(trca_races))
     cal_dir_ev = evaluate_rank_heads(live_trca_items[cal_slice], live_dir_h)
     cal_pow_ev = evaluate_rank_heads(live_trca_items[cal_slice], live_pow_h)
@@ -1370,12 +1785,10 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         flush=True,
     )
 
-    # Final test evaluation for deployed pre & live models
     pre_te_probs = [predict_race_win(d["X_pre"], w_pre, pre_trees)[1] for d in te_races]
     live_te_probs = [predict_race_win(d["X_live"], w_live, live_trees)[1] for d in te_races]
     ablation_eval["pre_deployed"] = evaluate_win_predictions(te_races, pre_te_probs)
     ablation_eval["live_deployed"] = evaluate_win_predictions(te_races, live_te_probs)
-    # Market 1st-favorite reference accuracy (for display comparison ONLY!)
     fav_acc = round(float(np.mean([d["fav_hit"] for d in te_races])), 5)
 
     # Daily test breakdown for Phase 3 Auto-Loop Monitor
@@ -1392,37 +1805,36 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         ev_p = evaluate_win_predictions(sub_r, sub_pre)
         ev_l = evaluate_win_predictions(sub_r, sub_live)
         rk_l = evaluate_rank_heads(sub_live_rank, live_heads)
-        daily_test.append(
-            {
-                "date": dt,
-                "races": len(sub_r),
-                "pre_top1": ev_p["top1_hit"],
-                "live_top1": ev_l["top1_hit"],
-                "live_top3": ev_l["top3_contains_winner"],
-                "live_t15": rk_l["top15_hit"],
-                "live_auc": ev_l["auc"],
-                "live_race_ll": ev_l["race_ll"],
-                "live_3t_ll": rk_l["trifecta_ll"],
-            }
-        )
+        daily_test.append({
+            "date": dt,
+            "races": len(sub_r),
+            "pre_top1": ev_p["top1_hit"],
+            "live_top1": ev_l["top1_hit"],
+            "live_top3": ev_l["top3_contains_winner"],
+            "live_t15": rk_l["top15_hit"],
+            "live_auc": ev_l["auc"],
+            "live_race_ll": ev_l["race_ll"],
+            "live_3t_ll": rk_l["trifecta_ll"],
+        })
 
     # Champion/Challenger promotion gate
     promoted = True
-    promo_reason = "initial_champion"
+    promo_reason = f"initial_champion_v{MODEL_VERSION}"
     if champion_eval and champion_eval.exists():
         try:
             old = json.loads(champion_eval.read_text(encoding="utf-8"))
             old_ll = (old.get("models") or {}).get("live_deployed", {}).get("race_ll")
+            old_ver = old.get("model_version", 1)
             new_ll = ablation_eval["live_deployed"]["race_ll"]
-            if old_ll is not None and new_ll > old_ll + 0.03:
+            if old_ver == MODEL_VERSION and old_ll is not None and new_ll > old_ll + 0.03:
                 promoted = False
                 promo_reason = f"kept_champion_guard ({new_ll:.5f} vs {old_ll:.5f})"
             else:
-                promo_reason = f"promoted ({new_ll:.5f} vs {old_ll:.5f})" if old_ll else "promoted"
+                promo_reason = f"promoted_v{MODEL_VERSION} ({new_ll:.5f} vs v{old_ver}:{old_ll:.5f})" if old_ll else f"promoted_v{MODEL_VERSION}"
         except Exception:
-            promo_reason = "promoted"
+            promo_reason = f"promoted_v{MODEL_VERSION}"
 
-    # Build Parity Test Fixtures (10 diverse test races covering N=7..18, turf/dirt, missing/present weight)
+    # Build Parity Test Fixtures
     parity_fixtures = []
     pick_idxs = np.linspace(0, len(te_races) - 1, min(10, len(te_races)), dtype=int).tolist()
     for pi in pick_idxs:
@@ -1446,21 +1858,19 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 h_u,
             )
             tris_top = sorted(rdist["trifecta"], key=lambda x: -x[3])[:5]
-            parity_fixtures.append(
-                {
-                    "race_id": d["race_id"],
-                    "live": live_flag,
-                    "race_ctx": d["race_ctx"],
-                    "entries": d["entries"],
-                    "snaps": d["snaps"],
-                    "expected": {
-                        "win": [round(float(x), 12) for x in rdist["win"]],
-                        "top2": [round(float(x), 12) for x in rdist["top2"]],
-                        "top3": [round(float(x), 12) for x in rdist["top3"]],
-                        "top5_tri": [[a, b, c, round(float(p), 12)] for a, b, c, p in tris_top],
-                    },
-                }
-            )
+            parity_fixtures.append({
+                "race_id": d["race_id"],
+                "live": live_flag,
+                "race_ctx": d["race_ctx"],
+                "entries": d["entries"],
+                "snaps": d["snaps"],
+                "expected": {
+                    "win": [round(float(x), 12) for x in rdist["win"]],
+                    "top2": [round(float(x), 12) for x in rdist["top2"]],
+                    "top3": [round(float(x), 12) for x in rdist["top3"]],
+                    "top5_tri": [[a, b, c, round(float(p), 12)] for a, b, c, p in tris_top],
+                },
+            })
 
     as_of = all_dates[-1]
     model_params = {
@@ -1490,7 +1900,6 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         "rank_active": rank_active,
     }
 
-    # DB asset stats for Auto-Loop Monitor
     con = sqlite3.connect(db_path)
     n_tot_races = con.execute("SELECT COUNT(*) FROM races").fetchone()[0]
     n_tot_entries = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
@@ -1584,6 +1993,7 @@ def run_verify_model(model_path: Path, work_dir: Path):
                         round(float(rng.uniform(0.1, 0.9)), 4),
                         round(float(rng.uniform(0.05, 0.7)), 4),
                         *[round(float(rng.normal(0, 0.35)), 4) for _ in range(4)],
+                        *[round(float(rng.normal(0, 0.45)), 4) for _ in range(10)],
                     ],
                     "tr": [
                         None if starts == 0 else int(rng.integers(7, 160)),
@@ -1593,8 +2003,11 @@ def run_verify_model(model_path: Path, work_dir: Path):
                         int(rng.integers(0, 2)),
                         round(float(rng.normal(0, 0.3)), 4),
                         int(rng.integers(0, 2)),
+                        round(float(rng.normal(0, 0.6)), 4),
+                        round(float(rng.normal(0, 0.6)), 4),
+                        round(float(rng.normal(0, 0.3)), 4),
                     ],
-                    "j": [round(float(rng.normal(0, 0.35)), 4) for _ in range(5)],
+                    "j": [round(float(rng.normal(0, 0.35)), 4) for _ in range(6)],
                     "t": [round(float(rng.normal(0, 0.3)), 4) for _ in range(4)],
                     "s": [round(float(rng.normal(0, 0.3)), 4) for _ in range(7)],
                 })
@@ -1612,28 +2025,26 @@ def run_verify_model(model_path: Path, work_dir: Path):
                 blk["rank_heads"],
             )
             tris_top = sorted(rdist["trifecta"], key=lambda x: -x[3])[:5]
-            fixtures.append(
-                {
-                    "race_id": f"synth_{n_h}_{int(live_flag)}",
-                    "live": live_flag,
-                    "race_ctx": race_ctx,
-                    "entries": entries,
-                    "snaps": snaps,
-                    "expected": {
-                        "win": [round(float(x), 12) for x in rdist["win"]],
-                        "top2": [round(float(x), 12) for x in rdist["top2"]],
-                        "top3": [round(float(x), 12) for x in rdist["top3"]],
-                        "top5_tri": [[a, b, c, round(float(p), 12)] for a, b, c, p in tris_top],
-                    },
-                }
-            )
+            fixtures.append({
+                "race_id": f"synth_{n_h}_{int(live_flag)}",
+                "live": live_flag,
+                "race_ctx": race_ctx,
+                "entries": entries,
+                "snaps": snaps,
+                "expected": {
+                    "win": [round(float(x), 12) for x in rdist["win"]],
+                    "top2": [round(float(x), 12) for x in rdist["top2"]],
+                    "top3": [round(float(x), 12) for x in rdist["top3"]],
+                    "top5_tri": [[a, b, c, round(float(p), 12)] for a, b, c, p in tris_top],
+                },
+            })
     pf = work_dir / "parity.json"
     pf.write_text(json.dumps(fixtures, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"Wrote {len(fixtures)} synthetic parity fixtures to {pf}", flush=True)
 
 
 def main():
-    cli = argparse.ArgumentParser(description="Train JRA zero-leakage CondLogit + Residual GBDT + Rank models")
+    cli = argparse.ArgumentParser(description="Train JRA zero-leakage PL3 CondLogit + Residual GBDT + Rank models (v2)")
     cli.add_argument("--db", default=".work/jra_history.sqlite", type=Path)
     cli.add_argument("--work", default=".work/jra", type=Path)
     cli.add_argument("--test-days", default=75, type=int)
