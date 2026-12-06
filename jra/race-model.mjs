@@ -1,13 +1,15 @@
 /**
- * TURFRATE (JRA v2) Pure-JS Inference Engine
+ * TURFRATE (JRA v3) Pure-JS Inference Engine
  * Exact <1e-9 mathematical parity with scripts/jra/train_jra.py & scripts/jra/rank_jra.py.
- * Supports variable field sizes (N = 2..18), 92 features (Multiplayer Elo, Grade+DayVariant Speed,
- * Stretch Kick / Makuri, Pace Suitability, Jockey Style Bias, Prior-Race Standing & Bounce-Back),
- * Pre-Weight & Live-Weight modes, Plackett-Luce Top-3 CondLogit + Residual Softmax GBDT trees
- * + Sequential Pace/Draw Rank Model. Zero current-race market odds used.
+ * Supports variable field sizes (N = 2..18), 100 features (Multiplayer Elo, Grade+DayVariant Speed,
+ * Stretch Kick / Makuri, Pace Suitability, Prior-Race Standing & Bounce-Back, Continuous Prize Class,
+ * Proven Class Ceiling, Direction Affinity, Horse-Jockey Pair, Trainer Surface, Jockey Distance,
+ * Handicap Elo Compression & Burden Ratio), Pre-Weight & Live-Weight modes,
+ * Plackett-Luce Top-3 CondLogit + 3-Seed Residual GBDT Ensemble + Sequential Rank Model.
+ * Zero current-race market odds used.
  */
 
-export const N_FEATURES = 92;
+export const N_FEATURES = 100;
 const COND_HEAVY = [0.0, 0.35, 0.70, 1.0];
 
 export const SURF_CODE = { "芝": 0, "ダート": 1, "障害": 2 };
@@ -16,29 +18,37 @@ export const GRADE_ORD = {
   "新馬": 0, "未勝利": 1, "一般": 2, "1勝": 2, "2勝": 3,
   "3勝": 4, "OP": 5, "L": 5, "G3": 6, "G2": 7, "G1": 8,
 };
+export const GRADE_DEFAULT_PRIZE = [720.0, 550.0, 800.0, 1140.0, 1840.0, 2400.0, 4300.0, 6700.0, 15000.0];
 export const SEX_CODE = { "牡": 0, "牝": 1, "セ": 2 };
+
+export function logPrizeVal(prize1, gradeOrd) {
+  const p = prize1 != null && Number(prize1) > 0
+    ? Number(prize1)
+    : (GRADE_DEFAULT_PRIZE[Math.max(0, Math.min(8, Math.trunc(gradeOrd || 2)))] ?? 550.0);
+  return Math.log1p(Math.max(100.0, p));
+}
 
 export const NEUTRAL_SNAP = {
   h: [
     0, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, 0.5, 0.22, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
   ],
-  tr: [null, 2, 1600, 0, 0, 0, 0, 0, 0, 0],
-  j: [0, 0, 0, 0, 0, 0],
-  t: [0, 0, 0, 0],
+  tr: [null, 2, 1600, 0, 0, 0, 0, 0, 0, 0, null, null, 0],
+  j: [0, 0, 0, 0, 0, 0, 0],
+  t: [0, 0, 0, 0, 0],
   s: [0, 0, 0, 0, 0, 0, 0],
 };
 
-// Grouped feature index buckets for human-readable diverging logit factor bars
+// Grouped feature index buckets for human-readable diverging logit factor bars (all 100/100 features)
 const FACTOR_GROUPS = [
-  { key: "horse", label: "馬の実績・Elo・スピード", idxs: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30, 31, 32, 63, 64, 65, 66, 67, 68, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82] },
-  { key: "prior", label: "前走格・相手関係・巻き返し", idxs: [87, 88, 89, 90, 91] },
-  { key: "jockey", label: "騎手実力・コース相性・鞍上", idxs: [33, 34, 35, 36, 37, 38, 39, 69, 86] },
-  { key: "trainer", label: "調教師・厩舎・コンビ勝負度", idxs: [40, 41, 42, 43, 58] },
+  { key: "horse", label: "馬の実績・Elo・スピード", idxs: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29, 30, 31, 32, 63, 64, 65, 66, 67, 68, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 94] },
+  { key: "prior", label: "前走格・昇降級・格上限・巻き返し", idxs: [87, 88, 89, 90, 91, 92, 93, 98] },
+  { key: "jockey", label: "騎手実力・距離/場相性・馬コンビ", idxs: [33, 34, 35, 36, 37, 38, 39, 69, 86, 95, 97] },
+  { key: "trainer", label: "調教師・芝ダ適性・厩舎コンビ", idxs: [40, 41, 42, 43, 58, 96] },
   { key: "blood", label: "種牡馬・母父 血統適性", idxs: [44, 45, 46, 47, 48, 49, 50] },
   { key: "pace", label: "脚質・末脚・捲り・展開適性", idxs: [70, 71, 83, 84, 85] },
   { key: "gate", label: "枠順・コース傾向", idxs: [0, 1, 2, 3, 4, 5, 6, 7] },
-  { key: "cond", label: "馬場・斤量・性齢・馬体重", idxs: [8, 24, 51, 52, 53, 54, 55, 56, 57, 59, 60, 61, 62] },
+  { key: "cond", label: "馬場・斤量比・性齢・馬体重", idxs: [8, 24, 51, 52, 53, 54, 55, 56, 57, 59, 60, 61, 62, 99] },
 ];
 
 export function distBand(dist) {
@@ -96,6 +106,8 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
   const gb2 = Number(raceCtx[6]);
   const sb0 = Number(raceCtx[7]);
   const sb1 = Number(raceCtx[8]);
+  const curLogPrize = raceCtx.length > 9 ? Number(raceCtx[9]) : logPrizeVal(null, gradeOrd);
+  const isHcap = raceCtx.length > 10 ? Number(raceCtx[10]) : 0.0;
 
   const isDirt = surfCode === 1 ? 1.0 : 0.0;
   const isShortTurf = surfCode === 0 && dist <= 1400.0 ? 1.0 : 0.0;
@@ -188,10 +200,11 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
 
     const hw = e[8];
     const hwd = e[9];
-    let hwZ = 0.0, hwDirt = 0.0, hwdVal = 0.0, hwdAbs = 0.0;
+    let hwZ = 0.0, hwDirt = 0.0, hwdVal = 0.0, hwdAbs = 0.0, burdenRatio = 0.0;
     if (liveWeight && hw != null && hw >= 340 && hw <= 640) {
       hwZ = (Number(hw) - 475.0) / 30.0;
       hwDirt = hwZ * isDirt;
+      burdenRatio = ((wts[i] / Number(hw)) - 0.116) * 50.0;
       if (hwd != null) {
         const cHwd = Math.max(-24.0, Math.min(24.0, Number(hwd))) / 10.0;
         hwdVal = cHwd;
@@ -230,10 +243,21 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
     const stretchG = h.length > 23 ? Number(h[23]) : 0.0;
     const makuriG = h.length > 24 ? Number(h[24]) : 0.0;
     const pacePref = h.length > 25 ? Number(h[25]) : 0.0;
+    const dirT3 = h.length > 26 ? Number(h[26]) : 0.0;
     const jPosB = j.length > 5 ? Number(j[5]) : 0.0;
+    const jDistW = j.length > 6 ? Number(j[6]) : 0.0;
+    const tSurfW = t.length > 4 ? Number(t[4]) : 0.0;
     const prevPop = hPops[i];
     const lastPop = tr.length > 8 ? Number(tr[8]) : 0.0;
     const bounceG = tr.length > 9 ? Number(tr[9]) : 0.0;
+    const lastLPrize = tr.length > 10 ? tr[10] : null;
+    const maxPT3 = tr.length > 11 ? tr[11] : null;
+    const hjT3 = tr.length > 12 ? Number(tr[12]) : 0.0;
+
+    const logPrizeDiff = lastLPrize != null ? Math.max(-2.5, Math.min(2.5, curLogPrize - Number(lastLPrize))) : 0.0;
+    const maxPrizeGap = maxPT3 != null
+      ? Math.max(-2.5, Math.min(2.5, Number(maxPT3) - curLogPrize))
+      : (starts > 0.0 ? -0.5 : 0.0);
 
     const row = new Float64Array(N_FEATURES);
     row[0] = gp;
@@ -340,6 +364,16 @@ export function buildRaceFeatures(raceCtx, entries, snaps, liveWeight) {
     row[89] = bounceG;
     row[90] = prevPop - meanPop;
     row[91] = prevPop - otherPop;
+
+    // v3 [92..99]
+    row[92] = logPrizeDiff;
+    row[93] = maxPrizeGap;
+    row[94] = dirT3;
+    row[95] = hjT3;
+    row[96] = tSurfW;
+    row[97] = jDistW;
+    row[98] = isHcap * (elo - meanElo);
+    row[99] = burdenRatio;
 
     X[i] = row;
   }

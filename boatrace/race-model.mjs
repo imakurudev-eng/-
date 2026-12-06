@@ -10,7 +10,22 @@ const NEUTRAL_WINDOW = [0, 0, 0, 0, 0.17];
 const EMPTY_COUNTS = [0, 0, 0, 0];
 const DEFAULT_RECENT = [0, 0, 0, 0.17, 0];
 const DEFAULT_TACTICAL = [0.55, 0.54, 0.11, 0.10, 0.05];
-const DEFAULT_RACE_META = [0, null, null, null, null];
+const DEFAULT_RACE_META = [0, null, null, null, null, 0, 0, 0, 0, 0, 0];
+export const CLASS_MAP = { A1: 1.0, A2: 0.33, B1: -0.33, B2: -1.0 };
+
+export function effectiveLiveCourses(slots) {
+  if (slots.some(s => s[1] !== s[0])) {
+    return slots.map(s => s[1] - 1);
+  }
+  const pvs = slots.map(s => (s.length > 11 && s[11] != null ? s[11] : null));
+  if (pvs.some(p => p !== null && Number.isInteger(p[0]) && p[0] >= 1 && p[0] <= 6)) {
+    const pvC = pvs.map((p, i) => (
+      p !== null && Number.isInteger(p[0]) && p[0] >= 1 && p[0] <= 6 ? p[0] - 1 : slots[i][1] - 1
+    ));
+    if (new Set(pvC).size === 6) return pvC;
+  }
+  return slots.map(s => s[1] - 1);
+}
 
 export function parseSeries(text) {
   if (!text) return 0;
@@ -168,6 +183,17 @@ function raceFeatures(model, slots, contexts, live) {
   const isHighClass = raceMeta[0] ? 1 : 0;
   const c1HasF = c1Idx !== undefined && flyings[c1Idx] > 0 ? 1 : 0;
 
+  // v6 Racer Class & Non-Stale Race Context [93:102]
+  const clss = exts.map(e => (e && e.length > 9 && e[9] != null ? Number(e[9]) : -0.33));
+  const meanCls = clss.reduce((a, b) => a + b, 0) / 6;
+  const c1Cls = c1Idx !== undefined ? clss[c1Idx] : meanCls;
+  const tideLv = raceMeta.length > 5 && raceMeta[5] != null ? Number(raceMeta[5]) : 0;
+  const tideSlope = raceMeta.length > 6 && raceMeta[6] != null ? Number(raceMeta[6]) : 0;
+  const isNight = raceMeta.length > 7 && raceMeta[7] != null ? Number(raceMeta[7]) : 0;
+  const isMorn = raceMeta.length > 8 && raceMeta[8] != null ? Number(raceMeta[8]) : 0;
+  const rnoNorm = raceMeta.length > 9 && raceMeta[9] != null ? Number(raceMeta[9]) : 0;
+  const gradeP = raceMeta.length > 10 && raceMeta[10] != null ? Number(raceMeta[10]) : 0;
+
   // v5 Live Beforeinfo aggregates [73:93]
   const pvs = slots.map(s => (live && s.length > 11 && s[11] != null ? s[11] : null));
   const hasPv = pvs.some(p => p !== null && (p[0] != null || p[1] != null || p[2] != null));
@@ -178,6 +204,11 @@ function raceFeatures(model, slots, contexts, live) {
   const pvAnyMovedIn = hasPv && pvCourses.some((pc, k) => pc < slots[k][0]) ? 1 : 0;
   const pvByCourse = new Map();
   pvCourses.forEach((pc, k) => pvByCourse.set(pc, k));
+
+  // v6 Permutation-safe pre-race courses for [102:108]
+  const pvCPerm = new Set(pvCourses).size === 6 ? pvCourses : slots.map(s => s[0]);
+  const pvPermByC = new Map();
+  pvCPerm.forEach((pc, k) => pvPermByC.set(pc, k));
 
   const pvStsRaw = pvs.map(p => (
     hasPv && p && p[1] != null ? Math.max(-0.10, Math.min(0.40, Number(p[1]))) : null
@@ -314,6 +345,42 @@ function raceFeatures(model, slots, contexts, live) {
       pvTail = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, pvWs, pvWv, pvHw, pvTw, pvWat];
     }
 
+    // v6 [93:102] Pre+Live context + [102:108] Live-only pv-course interactions
+    const v6PreTail = [
+      clss[i],
+      clss[i] - meanCls,
+      clss[i] - c1Cls,
+      tideLv,
+      tideSlope,
+      isNight,
+      isMorn,
+      rnoNorm,
+      gradeP,
+    ];
+    let v6PvTail;
+    if (live) {
+      const pcP = pvCPerm[i];
+      const pvinI = pcP > 1 ? pvPermByC.get(pcP - 1) : undefined;
+      const pvoutI = pcP < 6 ? pvPermByC.get(pcP + 1) : undefined;
+      const pvExhIn = hasExh && pvinI !== undefined && exhs[pvinI] !== null ? (exhs[pvinI] - exh) * 10 : 0;
+      const pvExhOut = hasExh && pvoutI !== undefined && exhs[pvoutI] !== null ? (exh - exhs[pvoutI]) * 10 : 0;
+      const pvInF = pvinI !== undefined && flyings[pvinI] > 0 ? 1 : 0;
+      const pvStInP = hasPv && pvStsRaw[i] !== null && pvinI !== undefined && pvStsRaw[pvinI] !== null
+        ? (pvStsRaw[pvinI] - pvStsRaw[i]) * 10
+        : 0;
+      const pvSlit = 0.5 * pvExhIn + 0.5 * pvStInP;
+      v6PvTail = [
+        pvExhIn,
+        pvExhOut,
+        pvInF,
+        pvSlit,
+        pcP >= 4 ? pvHw : 0,
+        pcP === 1 ? pvWs : 0,
+      ];
+    } else {
+      v6PvTail = [0, 0, 0, 0, 0, 0];
+    }
+
     return [0, 1, 2].map(t => {
       const prior = model.prior[course - 1][t];
       const base = logit(prior);
@@ -385,9 +452,11 @@ function raceFeatures(model, slots, contexts, live) {
         fieldStdWr,
         isFastestExh,
         motVsBestOther,
-        // [58:73] Extended program + [73:93] Live beforeinfo
+        // [58:73] Extended program + [73:93] Live beforeinfo + [93:108] v6 features
         ...extTail,
         ...pvTail,
+        ...v6PreTail,
+        ...v6PvTail,
       ];
     });
   });
@@ -521,6 +590,70 @@ export function finishDistributionV4(win, winLogits, scores, heads, courses) {
   return orders.map(([i, j, k]) => win[i] * second[i][j] * third[i][j][k]);
 }
 
+export function finishDistributionV5(win, winLogits, scores, heads, courses) {
+  const lanes = courses ?? [0, 1, 2, 3, 4, 5];
+  const logw = win.map(p => Math.log(Math.max(1e-7, Math.min(1, p))));
+  const s2m1 = scores.map((row, i) => row[1] - winLogits[i]);
+  const s3m2 = scores.map(row => row[2] - row[1]);
+
+  const base = heads.map(h => win.map((_, i) => {
+    const lane = lanes[i];
+    return logw[i] * h[0] + winLogits[i] * h[1] + scores[i][1] * h[2] + scores[i][2] * h[3]
+      + s2m1[i] * h[4] + s3m2[i] * h[5] + (lane > 0 ? h[5 + lane] : 0);
+  }));
+
+  function conditional(stage, previous) {
+    const h = heads[stage];
+    const w0Idx = previous[0];
+    const w0Lane = lanes[w0Idx];
+    const w0P = win[w0Idx];
+    const w0Out = Number(w0Lane >= 2);
+    const z = win.map((_, i) => {
+      if (previous.includes(i)) return -Infinity;
+      const lane = lanes[i];
+      let score = base[stage][i]
+        + Number(w0Lane === 0 && lane === 1) * h[11]
+        + Number(w0Lane === 0 && lane === 2) * h[12]
+        + Number(w0Lane === 0 && lane === 3) * h[13]
+        + Number(w0Lane === 0 && lane === 4) * h[14]
+        + Number(w0Lane === 1 && lane === 0) * h[15]
+        + Number(w0Lane === 1 && lane === 2) * h[16]
+        + Number(w0Lane === 1 && lane === 3) * h[17]
+        + Number(w0Lane === 2 && lane === 0) * h[18]
+        + Number(w0Lane === 2 && lane === 1) * h[19]
+        + Number(w0Lane === 2 && lane === 3) * h[20]
+        + Number(w0Lane === 3 && lane === 0) * h[21]
+        + Number(w0Lane === 3 && lane === 1) * h[22]
+        + Number(w0Lane === 3 && lane === 4) * h[23]
+        + Number(w0Lane >= 4 && lane === 0) * h[24]
+        + Number(w0Lane >= 4 && lane === 1) * h[25]
+        + (w0P * logw[i]) * h[26]
+        + (w0P * Number(lane === 0)) * h[27];
+      for (let k = 0; k < previous.length; k++) {
+        const gap = lane - lanes[previous[k]];
+        const off = 28 + 6 * k;
+        score += Number(gap > 0) * h[off]
+          + Number(gap === 1) * h[off + 1]
+          + Number(gap === -1) * h[off + 2]
+          + (Math.abs(gap) / 5) * h[off + 3];
+        if (k === 0) {
+          score += w0Out * Number(gap === 1) * h[off + 4]
+            + w0Out * Number(gap > 0) * h[off + 5];
+        } else {
+          score += w0Out * Number(gap > 0) * h[off + 4]
+            + Number(lane - w0Lane === 1) * h[off + 5];
+        }
+      }
+      return score;
+    });
+    return softmax(z);
+  }
+
+  const second = win.map((_, i) => conditional(0, [i]));
+  const third = win.map((_, i) => win.map((_, j) => i === j ? null : conditional(1, [i, j])));
+  return orders.map(([i, j, k]) => win[i] * second[i][j] * third[i][j][k]);
+}
+
 export function harville(win) {
   const neutral = win.map(() => [0, 0, 0]);
   const heads = [12, 16].map(size => Array.from({ length: size }, (_, i) => Number(i === 0)));
@@ -573,8 +706,9 @@ export function predictRace(model, slots, contexts) {
     return summarizeRace(before.map((p, i) => (1 - fraction) * p + fraction * after[i]));
   }
 
-  const courses = slots.map(s => s[1] - 1);
-  function ticketsV4V5(mode) {
+  const preCourses = slots.map(s => s[1] - 1);
+  const liveCourses = effectiveLiveCourses(slots);
+  function ticketsModern(mode) {
     const live = mode === "live";
     const cols = live ? model.live_cols : model.pre_cols;
     const wBin = live ? model.live_weights : model.pre_race_weights;
@@ -612,13 +746,16 @@ export function predictRace(model, slots, contexts) {
     });
 
     const win = softmax(winLogits);
-    return finishDistributionV4(win, winLogits, scores, model.rank_heads[mode], courses);
+    if (version >= 6) {
+      return finishDistributionV5(win, winLogits, scores, model.rank_heads[mode], live ? liveCourses : preCourses);
+    }
+    return finishDistributionV4(win, winLogits, scores, model.rank_heads[mode], preCourses);
   }
 
-  if (fraction === 0) return summarizeRace(ticketsV4V5("pre"));
-  if (fraction === 1) return summarizeRace(ticketsV4V5("live"));
-  const before = ticketsV4V5("pre");
-  const after = ticketsV4V5("live");
+  if (fraction === 0) return summarizeRace(ticketsModern("pre"));
+  if (fraction === 1) return summarizeRace(ticketsModern("live"));
+  const before = ticketsModern("pre");
+  const after = ticketsModern("live");
   return summarizeRace(before.map((p, i) => (1 - fraction) * p + fraction * after[i]));
 }
 
@@ -657,11 +794,12 @@ export function explainSingle(model, slot, modelContext, stadium = null, season 
   const wind = modelContext[7];
   const wave = modelContext[8];
   const avgWindows = [NEUTRAL_WINDOW, NEUTRAL_WINDOW, NEUTRAL_WINDOW];
+  const targetExt = slot.length > 10 && slot[10] != null ? slot[10] : null;
   const synSlots = [];
   const synContexts = [];
   for (let c = 1; c <= 6; c++) {
     if (c === course) {
-      synSlots.push([c, c, motor ?? null, null, null, null, null, null, null, "", null, null]);
+      synSlots.push([c, c, motor ?? null, null, null, null, null, null, null, "", targetExt, null]);
       synContexts.push(modelContext);
     } else {
       synSlots.push([c, c, 35, null, 35, null, null, null, null, "", null, null]);
@@ -694,13 +832,13 @@ export function explainSingle(model, slot, modelContext, stadium = null, season 
     contribByCol.set(cols[k], temp * wRow[k] * feats[cols[k]]);
   }
   const groups = [
-    ["選手コース実力・勝率", [1, 2, 3, 4, 5, 26, 27, 28, 38, 40, 41, 49, 53, 54, 55, 64, 65, 70, 71]],
+    ["選手コース実力・級別・勝率", [1, 2, 3, 4, 5, 26, 27, 28, 38, 40, 41, 49, 53, 54, 55, 64, 65, 70, 71, 93, 94, 95]],
     ["直近調子・F・決まり手", [34, 35, 36, 39, 45, 46, 47, 48, 58, 59, 60, 61]],
     ["競艇場・季節特性", [7, 8]],
     ["ST力（平均・スリット）", [6, 42, 43, 44, 62, 63]],
     ["当地相性（全体・コース別）", [9, 29, 30, 31, 37, 66]],
     ["地元支部・進入傾向", [10, 11]],
-    ["気象・開催区分・機力", [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 32, 33, 57, 67, 68, 69, 72]],
+    ["気象・潮位・時間帯・機力", [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 32, 33, 57, 67, 68, 69, 72, 96, 97, 98, 99, 100, 101]],
     ["コース別切片", [0]],
   ];
   const terms = groups.map(([label, indices]) => ({

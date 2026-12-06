@@ -26,8 +26,8 @@ from scipy.special import expit, logsumexp
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rank_jra import evaluate_rank_heads, fit_rank_heads, race_rank_distribution
 
-MODEL_VERSION = 2
-N_FEATURES = 92
+MODEL_VERSION = 3
+N_FEATURES = 100
 
 SURF_MAP = {"芝": 0, "ダート": 1, "障害": 2}
 COND_MAP = {"良": 0, "稍重": 1, "重": 2, "不良": 3}
@@ -36,10 +36,15 @@ GRADE_MAP = {
     "新馬": 0, "未勝利": 1, "一般": 2, "1勝": 2, "2勝": 3,
     "3勝": 4, "OP": 5, "L": 5, "G3": 6, "G2": 7, "G1": 8,
 }
+GRADE_DEFAULT_PRIZE = {0: 720.0, 1: 550.0, 2: 800.0, 3: 1140.0, 4: 1840.0, 5: 2400.0, 6: 4300.0, 7: 6700.0, 8: 15000.0}
 SEX_MAP = {"牡": 0, "牝": 1, "セ": 2}
 JRA_VENUE_TO_JYO = {
     "札幌": "01", "函館": "02", "福島": "03", "新潟": "04", "東京": "05",
     "中山": "06", "中京": "07", "京都": "08", "阪神": "09", "小倉": "10",
+}
+JYO_DEFAULT_DIR = {
+    "01": 1, "02": 1, "03": 1, "04": 0, "05": 0,
+    "06": 1, "07": 0, "08": 1, "09": 1, "10": 1,
 }
 
 FEATURE_NAMES = [
@@ -73,6 +78,9 @@ FEATURE_NAMES = [
     "h_stretch_gain", "h_makuri_gain", "pace_suit", "j_pos_bias",
     # [87..91] v2 Group E: Prior-Race Standing & Unlucky Bounce-Back (ZERO current odds!)
     "prev_pop_sc", "last_pop_sc", "bounce_gap", "rel_prev_pop", "gap_best_pop",
+    # [92..99] v3 Proven Domain Features: Continuous Prize Class, Direction, HJ/TS/JD Synergy, Handicap & Burden Ratio
+    "log_prize_diff", "max_prize_gap", "h_dir_top3", "hj_pair_top3",
+    "t_surf_win", "j_dist_win", "hcap_x_elo", "burden_ratio",
 ]
 assert len(FEATURE_NAMES) == N_FEATURES
 
@@ -85,6 +93,22 @@ def dist_band(dist: int) -> int:
     if dist <= 2200:
         return 2  # Mid
     return 3      # Long
+
+
+def direction_code(dir_str: str | None, jyo: str = "") -> int:
+    s = dir_str or ""
+    if "左" in s:
+        return 0
+    if "右" in s:
+        return 1
+    if "直" in s:
+        return 2
+    return JYO_DEFAULT_DIR.get(jyo, 1)
+
+
+def log_prize_val(prize1: int | float | None, grade_ord: int) -> float:
+    p = float(prize1) if (prize1 is not None and float(prize1) > 0) else GRADE_DEFAULT_PRIZE.get(grade_ord, 550.0)
+    return math.log1p(max(100.0, p))
 
 
 def grade_tier(gord: int) -> int:
@@ -146,13 +170,16 @@ class WalkForwardState:
         self.j_rec90: dict[str, deque] = defaultdict(deque)
         self.j_jyo = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.j_surf = defaultdict(lambda: [0.0, 0.0, 0.0])
+        self.j_dist = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.j_pos = defaultdict(lambda: [0.0, 0.0])  # [sum(c4_pct - prior_style), n]
         self.j_name_to_id: dict[str, str] = {}
 
-        # Trainer stats
+        # Trainer & Pair stats
         self.t_all = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
         self.t_rec90: dict[str, deque] = defaultdict(deque)
+        self.t_surf = defaultdict(lambda: [0.0, 0.0, 0.0])
         self.jt = defaultdict(lambda: [0.0, 0.0, 0.0])
+        self.hj_pair = defaultdict(lambda: [0.0, 0.0, 0.0])
 
         # Sire & Damsire stats + causal pedigree-known baselines (eliminates partial-coverage survivorship bias!)
         self.s_surf = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0.0])
@@ -246,13 +273,16 @@ class WalkForwardState:
                 "surf": {k: v.copy() for k, v in hs_orig["surf"].items()},
                 "dist": {k: v.copy() for k, v in hs_orig["dist"].items()},
                 "jyo": {k: v.copy() for k, v in hs_orig["jyo"].items()},
+                "dir": {k: v.copy() for k, v in hs_orig.get("dir", {}).items()},
                 "heavy": hs_orig["heavy"].copy(),
+                "max_prize_t3": hs_orig.get("max_prize_t3"),
                 "runs": [r.copy() for r in hs_orig["runs"]],
             }
         else:
             hs = {
                 "n": 0.0, "w": 0.0, "t3": 0.0, "exp_w": 0.0, "exp_t3": 0.0,
-                "surf": {}, "dist": {}, "jyo": {}, "heavy": [0.0, 0.0, 0.0],
+                "surf": {}, "dist": {}, "jyo": {}, "dir": {}, "heavy": [0.0, 0.0, 0.0],
+                "max_prize_t3": None,
                 "runs": [],
             }
 
@@ -296,9 +326,13 @@ class WalkForwardState:
                 p_cond = COND_MAP.get(pr.get("cd", "良"), 0)
                 p_heavy = p_cond >= 2
                 p_jyo = JRA_VENUE_TO_JYO.get(pr.get("v", ""), "")
+                p_dir = JYO_DEFAULT_DIR.get(p_jyo) if p_jyo else None
+                p_lprize = log_prize_val(None, p_gord)
 
                 hs["n"] += 1.0; hs["w"] += won; hs["t3"] += t3
                 hs["exp_w"] += exp_w; hs["exp_t3"] += exp_t3
+                if t3 > 0 and (hs["max_prize_t3"] is None or p_lprize > hs["max_prize_t3"]):
+                    hs["max_prize_t3"] = p_lprize
 
                 # Speed / cspeed: exact JRA par time for JRA venues; for NAR/overseas use official JRA rating (rt)
                 speed = cspeed = mspeed = None
@@ -350,6 +384,12 @@ class WalkForwardState:
                         row = [0.0, 0.0, 0.0]
                         hs["jyo"][p_jyo] = row
                     row[0] += 1.0; row[1] += t3; row[2] += exp_t3
+                if p_dir is not None:
+                    row = hs["dir"].get(p_dir)
+                    if row is None:
+                        row = [0.0, 0.0, 0.0]
+                        hs["dir"][p_dir] = row
+                    row[0] += 1.0; row[1] += t3; row[2] += exp_t3
                 if p_heavy:
                     hs["heavy"][0] += 1.0; hs["heavy"][1] += t3; hs["heavy"][2] += exp_t3
 
@@ -368,7 +408,7 @@ class WalkForwardState:
                     "dist": p_dist, "surf": p_surf, "jid": p_jid, "j_win": p_jwin,
                     "won": bool(won), "opp_elo": (opp_elo - 1500.0) / 100.0,
                     "elo_before": elo_before_norm, "pop_sc": pop_sc,
-                    "pop_exp_pct": pop_exp_pct, "pace_diff": None,
+                    "pop_exp_pct": pop_exp_pct, "pace_diff": None, "log_prize": p_lprize,
                 })
 
             hs["runs"].sort(key=lambda r: r["day"])
@@ -396,8 +436,10 @@ class WalkForwardState:
         grade_ord: int,
         past_runs: list[dict] | None = None,
         career_str: str = "",
+        direction: str = "",
     ) -> dict:
         db = dist_band(dist)
+        dcode = direction_code(direction, jyo)
         hid = e.get("horse_id") or ""
         jid = e.get("jockey_id") or ""
         tid = e.get("trainer_id") or ""
@@ -486,6 +528,7 @@ class WalkForwardState:
                 same_jockey = 1 if (last_r["jid"] == "__SAME__" or (jid and last_r["jid"] == jid)) else 0
                 prev_j_win = last_r["j_win"]
                 last_is_win = 1 if last_r["won"] else 0
+                last_log_prize = round(float(last_r["log_prize"]), 5) if last_r.get("log_prize") is not None else None
             else:
                 last_fin = last2_fin = rec_fin
                 last_margin = -0.55
@@ -497,6 +540,7 @@ class WalkForwardState:
                 prev_dist = dist
                 surf_switch = same_jockey = last_is_win = 0
                 prev_j_win = 0.0
+                last_log_prize = None
 
             rec_margin = ((m_acc - 0.55) / (m_sum + 1.0)) if m_sum > 0 else -0.55
             last3f_rel = (l3_acc / (l3_sum + 1.2)) if l3_sum > 0 else 0.0
@@ -515,11 +559,14 @@ class WalkForwardState:
             sf = hs["surf"].get(surf, [0.0, 0.0, 0.0])
             df = hs["dist"].get(db, [0.0, 0.0, 0.0])
             jf = hs["jyo"].get(jyo, [0.0, 0.0, 0.0])
+            drf = hs.get("dir", {}).get(dcode, [0.0, 0.0, 0.0])
             hf = hs["heavy"]
             surf_t3 = _eb_logit(sf[1], sf[2], sf[0], 5.0, 0.22)
             dist_t3 = _eb_logit(df[1], df[2], df[0], 5.0, 0.22)
             jyo_t3 = _eb_logit(jf[1], jf[2], jf[0], 5.0, 0.22)
+            dir_t3 = _eb_logit(drf[1], drf[2], drf[0], 4.0, 0.22)
             heavy_t3 = _eb_logit(hf[1], hf[2], hf[0], 4.0, 0.22)
+            max_prize_t3 = round(float(hs["max_prize_t3"]), 5) if hs.get("max_prize_t3") is not None else None
         else:
             starts = 0
             eb_w = eb_t3 = rec_fin = last_fin = last2_fin = 0.0
@@ -529,12 +576,14 @@ class WalkForwardState:
             front_rate = 0.22
             stretch_gain = makuri_gain = opp_elo_avg = elo_delta = 0.0
             prev_pop_sc = last_pop_sc = bounce_gap = pace_pref = 0.0
-            surf_t3 = dist_t3 = jyo_t3 = heavy_t3 = 0.0
+            surf_t3 = dist_t3 = jyo_t3 = dir_t3 = heavy_t3 = 0.0
             days_since = None
             prev_grade = grade_ord
             prev_dist = dist
             surf_switch = same_jockey = last_is_win = 0
             prev_j_win = 0.0
+            last_log_prize = None
+            max_prize_t3 = None
 
         # Jockey stats
         ja = self.j_all.get(jid)
@@ -548,10 +597,12 @@ class WalkForwardState:
         j_jyo = _eb_logit(jj[1], jj[2], jj[0], 40.0, 0.075) if jj else 0.0
         js = self.j_surf.get((jid, surf))
         j_surf = _eb_logit(js[1], js[2], js[0], 40.0, 0.075) if js else 0.0
+        jd = self.j_dist.get((jid, db))
+        j_dist = _eb_logit(jd[1], jd[2], jd[0], 40.0, 0.075) if jd else 0.0
         jp = self.j_pos.get(jid)
         j_pos_b = (jp[0] / (jp[1] + 30.0)) if jp else 0.0
 
-        # Trainer stats
+        # Trainer & Horse-Jockey Pair stats
         ta = self.t_all.get(tid)
         if ta and ta[0] > 0:
             t_w = _eb_logit(ta[1], ta[3], ta[0], 50.0, 0.075)
@@ -559,8 +610,12 @@ class WalkForwardState:
         else:
             t_w = t_t3 = 0.0
         t_r90 = _rec_rate_logit(self.t_rec90[tid], race_day, 90, 25.0, 0.075) if tid in self.t_rec90 else 0.0
+        ts = self.t_surf.get((tid, surf))
+        t_surf = _eb_logit(ts[1], ts[2], ts[0], 35.0, 0.075) if ts else 0.0
         jtc = self.jt.get((jid, tid))
         jt_t3 = _eb_logit(jtc[1], jtc[2], jtc[0], 20.0, 0.22) if jtc else 0.0
+        hjr = self.hj_pair.get((hid, jid)) if (hid and jid) else None
+        hj_t3 = _eb_logit(hjr[1], hjr[2], hjr[0], 4.0, 0.22) if hjr else 0.0
 
         # Sire & Damsire stats (centered strictly against causal pedigree-known baseline to prevent survivorship bias!)
         sb_sf = self.sire_base_surf.get(surf)
@@ -598,15 +653,16 @@ class WalkForwardState:
                 r5(run_style), r5(front_rate), r5(surf_t3), r5(dist_t3), r5(jyo_t3), r5(heavy_t3),
                 r5(elo_norm), r5(opp_elo_avg), r5(elo_delta),
                 r5(cspeed_idx), r5(peak_speed), r5(last_cspeed), r5(mid_speed),
-                r5(stretch_gain), r5(makuri_gain), r5(pace_pref),
+                r5(stretch_gain), r5(makuri_gain), r5(pace_pref), r5(dir_t3),
             ],
             "tr": [
                 days_since, int(prev_grade), int(prev_dist), int(surf_switch),
                 int(same_jockey), r5(prev_j_win), int(last_is_win),
                 r5(prev_pop_sc), r5(last_pop_sc), r5(bounce_gap),
+                last_log_prize, max_prize_t3, r5(hj_t3),
             ],
-            "j": [r5(j_w), r5(j_t3), r5(j_r90), r5(j_jyo), r5(j_surf), r5(j_pos_b)],
-            "t": [r5(t_w), r5(t_t3), r5(t_r90), r5(jt_t3)],
+            "j": [r5(j_w), r5(j_t3), r5(j_r90), r5(j_jyo), r5(j_surf), r5(j_pos_b), r5(j_dist)],
+            "t": [r5(t_w), r5(t_t3), r5(t_r90), r5(jt_t3), r5(t_surf)],
             "s": [r5(s_sw), r5(s_st3), r5(s_dt3), r5(s_jt3), r5(s_ht3), r5(s_dbw), r5(ds_st3)],
         }
 
@@ -621,10 +677,12 @@ class WalkForwardState:
         surf = SURF_MAP.get(race["surface"], 0)
         dist = race["distance"] or 1600
         db = dist_band(dist)
+        dcode = direction_code(race.get("direction"), jyo)
         cond_code = COND_MAP.get(race["track_cond"], 0)
         is_heavy = cond_code >= 2
         grade_ord = GRADE_MAP.get(race["grade"], 2)
         gtier = grade_tier(grade_ord)
+        cur_lprize = log_prize_val(race.get("prize1"), grade_ord)
         exp_w = 1.0 / n
         exp_t3 = min(1.0, 3.0 / n)
 
@@ -744,13 +802,16 @@ class WalkForwardState:
                 if hs is None:
                     hs = {
                         "n": 0.0, "w": 0.0, "t3": 0.0, "exp_w": 0.0, "exp_t3": 0.0,
-                        "surf": {}, "dist": {}, "jyo": {}, "heavy": [0.0, 0.0, 0.0],
+                        "surf": {}, "dist": {}, "jyo": {}, "dir": {}, "heavy": [0.0, 0.0, 0.0],
+                        "max_prize_t3": None,
                         "runs": [],
                     }
                     self.horse[hid] = hs
                 hs["n"] += 1.0; hs["w"] += won; hs["t3"] += t3
                 hs["exp_w"] += exp_w; hs["exp_t3"] += exp_t3
-                for bucket_map, bkey in ((hs["surf"], surf), (hs["dist"], db), (hs["jyo"], jyo)):
+                if t3 > 0 and (hs["max_prize_t3"] is None or cur_lprize > hs["max_prize_t3"]):
+                    hs["max_prize_t3"] = cur_lprize
+                for bucket_map, bkey in ((hs["surf"], surf), (hs["dist"], db), (hs["jyo"], jyo), (hs["dir"], dcode)):
                     row = bucket_map.get(bkey)
                     if row is None:
                         row = [0.0, 0.0, 0.0]
@@ -779,6 +840,7 @@ class WalkForwardState:
                     "pop_sc": pop_sc,
                     "pop_exp_pct": pop_exp_pct,
                     "pace_diff": race.get("pace_diff"),
+                    "log_prize": cur_lprize,
                 })
                 if len(hs["runs"]) > 8:
                     hs["runs"] = hs["runs"][-8:]
@@ -795,15 +857,22 @@ class WalkForwardState:
                 jj[0] += 1.0; jj[1] += won; jj[2] += exp_w
                 js = self.j_surf[(jid, surf)]
                 js[0] += 1.0; js[1] += won; js[2] += exp_w
+                jd = self.j_dist[(jid, db)]
+                jd[0] += 1.0; jd[1] += won; jd[2] += exp_w
                 if c4_pct is not None and prev_hs is not None:
                     self.j_pos[jid][0] += (c4_pct - prior_style)
                     self.j_pos[jid][1] += 1.0
+                if hid:
+                    hjr = self.hj_pair[(hid, jid)]
+                    hjr[0] += 1.0; hjr[1] += t3; hjr[2] += exp_t3
 
             tid = e.get("trainer_id") or ""
             if tid:
                 ta = self.t_all[tid]
                 ta[0] += 1.0; ta[1] += won; ta[2] += t3; ta[3] += exp_w; ta[4] += exp_t3
                 self.t_rec90[tid].append((race_day, won, exp_w))
+                ts = self.t_surf[(tid, surf)]
+                ts[0] += 1.0; ts[1] += won; ts[2] += exp_w
                 if jid:
                     jtc = self.jt[(jid, tid)]
                     jtc[0] += 1.0; jtc[1] += t3; jtc[2] += exp_t3
@@ -867,11 +936,11 @@ def build_race_features(
     snaps: list[dict],
     live_weight: bool,
 ) -> np.ndarray:
-    """Pure deterministic 92-feature tensor builder — MUST match jra/race-model.mjs bit-for-bit (<1e-9)!
+    """Pure deterministic 100-feature tensor builder — MUST match jra/race-model.mjs bit-for-bit (<1e-9)!
 
-    race_ctx = [surf_code, dist, cond_code, grade_ord, gate_b0, gate_b1, gate_b2, style_b0, style_b1]
+    race_ctx = [surf_code, dist, cond_code, grade_ord, gate_b0, gate_b1, gate_b2, style_b0, style_b1, cur_log_prize, is_handicap]
     entry[i] = [umaban, waku, sex_code, age, wt, alw, blk, is_ritto, hw, hwd]
-    snap[i]  = { h[26], tr[10], j[6], t[4], s[7] }
+    snap[i]  = { h[27], tr[13], j[7], t[5], s[7] }
     """
     n = len(entries)
     surf_code = int(race_ctx[0])
@@ -880,6 +949,8 @@ def build_race_features(
     grade_ord = float(race_ctx[3])
     gb0, gb1, gb2 = float(race_ctx[4]), float(race_ctx[5]), float(race_ctx[6])
     sb0, sb1 = float(race_ctx[7]), float(race_ctx[8])
+    cur_log_prize = float(race_ctx[9]) if len(race_ctx) > 9 else log_prize_val(None, int(grade_ord))
+    is_hcap = float(race_ctx[10]) if len(race_ctx) > 10 else 0.0
 
     is_dirt = 1.0 if surf_code == 1 else 0.0
     is_short_turf = 1.0 if (surf_code == 0 and dist <= 1400.0) else 0.0
@@ -947,6 +1018,7 @@ def build_race_features(
         if live_weight and hw is not None and 340 <= hw <= 640:
             hw_z = (float(hw) - 475.0) / 30.0
             hw_dirt = hw_z * is_dirt
+            burden_ratio = ((wts[i] / float(hw)) - 0.116) * 50.0
             if hwd is not None:
                 c_hwd = max(-24.0, min(24.0, float(hwd))) / 10.0
                 hwd_val = c_hwd
@@ -955,7 +1027,7 @@ def build_race_features(
                 hwd_val = 0.0
                 hwd_abs = 0.0
         else:
-            hw_z = hw_dirt = hwd_val = hwd_abs = 0.0
+            hw_z = hw_dirt = hwd_val = hwd_abs = burden_ratio = 0.0
 
         other_t3 = max((h_top3s[k] for k in range(n) if k != i), default=0.0)
         other_sp = max((h_speeds[k] for k in range(n) if k != i), default=0.0)
@@ -975,10 +1047,22 @@ def build_race_features(
         stretch_g = float(h[23]) if len(h) > 23 else 0.0
         makuri_g = float(h[24]) if len(h) > 24 else 0.0
         pace_pref = float(h[25]) if len(h) > 25 else 0.0
+        dir_t3 = float(h[26]) if len(h) > 26 else 0.0
         j_pos_b = float(j[5]) if len(j) > 5 else 0.0
+        j_dist_w = float(j[6]) if len(j) > 6 else 0.0
+        t_surf_w = float(t[4]) if len(t) > 4 else 0.0
         prev_pop = h_pops[i]
         last_pop = float(tr[8]) if len(tr) > 8 else 0.0
         bounce_g = float(tr[9]) if len(tr) > 9 else 0.0
+        last_lprize = tr[10] if len(tr) > 10 else None
+        max_p_t3 = tr[11] if len(tr) > 11 else None
+        hj_t3 = float(tr[12]) if len(tr) > 12 else 0.0
+
+        log_prize_diff = max(-2.5, min(2.5, cur_log_prize - float(last_lprize))) if last_lprize is not None else 0.0
+        if max_p_t3 is not None:
+            max_prize_gap = max(-2.5, min(2.5, float(max_p_t3) - cur_log_prize))
+        else:
+            max_prize_gap = -0.5 if starts > 0.0 else 0.0
 
         row = X[i]
         row[0] = gp
@@ -1086,6 +1170,16 @@ def build_race_features(
         row[90] = prev_pop - mean_pop
         row[91] = prev_pop - other_pop
 
+        # v3 [92..99]
+        row[92] = log_prize_diff
+        row[93] = max_prize_gap
+        row[94] = dir_t3
+        row[95] = hj_t3
+        row[96] = t_surf_w
+        row[97] = j_dist_w
+        row[98] = is_hcap * (elo - mean_elo)
+        row[99] = burden_ratio
+
     return X
 
 
@@ -1140,6 +1234,7 @@ def build_latest_snapshots(db_path: Path, before_date: str | None = None):
             entry, rday, hdr["jyo"], surf, dist, gord,
             past_runs=entry.get("past_runs"),
             career_str=entry.get("career") or "",
+            direction=hdr.get("direction") or "",
         )
 
     return _snap_entry
@@ -1328,11 +1423,12 @@ def fit_residual_softmax_gbdt(
     tr_X_list: list[np.ndarray], tr_orders: list[list[int]], tr_init_list: list[np.ndarray],
     cal_X_list: list[np.ndarray], cal_y: list[int], cal_init_list: list[np.ndarray],
     params: dict,
-) -> tuple[list[list], float]:
-    """Fit compact depth-3 Residual Softmax / Plackett-Luce LightGBM with nested early stopping.
+) -> tuple[list[list], float, float]:
+    """Fit compact depth-3 Residual Softmax / Plackett-Luce LightGBM (single or multi-seed ensemble)
+    with nested early stopping and joint (alpha, temp) calibration strictly on `cal`.
 
     Uses the last 18% of train races strictly for early stopping so `cal` stays 100% untouched
-    for residual weight `alpha` calibration and Challenger model selection.
+    for residual weight `alpha` & temperature `temp` calibration and Challenger selection.
     Also guards against partial-pedigree missingness splits when sire coverage < 85%.
     """
     n_tr = len(tr_X_list)
@@ -1355,7 +1451,6 @@ def fit_residual_softmax_gbdt(
     es_X = np.vstack(es_X_list).copy()
     cal_X = np.vstack(cal_X_list)
     cal_init = np.concatenate(cal_init_list)
-    gamma = float(params.get("gamma", 0.0))
 
     # Guard against partial-pedigree survivorship splits in trees when historical pedigree coverage < 85%
     if fit_X.shape[1] >= 51:
@@ -1363,45 +1458,6 @@ def fit_residual_softmax_gbdt(
         if ped_cov < 0.85:
             fit_X[:, 44:51] = 0.0
             es_X[:, 44:51] = 0.0
-
-    def _pl_softmax_grad(preds, dataset):
-        sizes = dataset._race_sizes
-        orders = dataset._race_orders
-        grad = np.empty_like(preds)
-        hess = np.empty_like(preds)
-        o = 0
-        for sz, ord3 in zip(sizes, orders):
-            sl = preds[o : o + sz]
-            m1 = np.max(sl)
-            e1 = np.exp(sl - m1)
-            p1 = e1 / np.sum(e1)
-            g = p1.copy()
-            g[ord3[0]] -= 1.0
-            h = np.maximum(p1 * (1.0 - p1), 1e-6)
-
-            if gamma > 0.0 and len(ord3) >= 3:
-                s2 = sl.copy()
-                s2[ord3[0]] = -np.inf
-                m2 = np.max(s2)
-                e2 = np.where(np.isfinite(s2), np.exp(s2 - m2), 0.0)
-                p2 = e2 / np.sum(e2)
-                g += gamma * p2
-                g[ord3[1]] -= gamma
-                h += gamma * np.maximum(p2 * (1.0 - p2), 1e-6)
-
-                s3 = s2.copy()
-                s3[ord3[1]] = -np.inf
-                m3 = np.max(s3)
-                e3 = np.where(np.isfinite(s3), np.exp(s3 - m3), 0.0)
-                p3 = e3 / np.sum(e3)
-                g += gamma * p3
-                g[ord3[2]] -= gamma
-                h += gamma * np.maximum(p3 * (1.0 - p3), 1e-6)
-
-            grad[o : o + sz] = g
-            hess[o : o + sz] = h
-            o += sz
-        return grad, hess
 
     def _race_softmax_eval(preds, dataset):
         sizes = dataset._race_sizes
@@ -1423,53 +1479,116 @@ def fit_residual_softmax_gbdt(
     des._race_sizes = es_sizes
     des._race_winners = es_y
 
-    lgb_params = {
-        "objective": _pl_softmax_grad,
-        "boosting_type": "gbdt",
-        "max_depth": params.get("max_depth", 3),
-        "num_leaves": params.get("num_leaves", 7),
-        "learning_rate": params.get("lr", 0.035),
-        "min_child_samples": params.get("min_child", 140),
-        "subsample": 0.8,
-        "subsample_freq": 1,
-        "colsample_bytree": params.get("colsample", 0.7),
-        "reg_alpha": params.get("reg_alpha", 2.0),
-        "reg_lambda": params.get("reg_lambda", 30.0),
-        "verbose": -1,
-        "n_jobs": 4,
-        "seed": 42,
-    }
+    members = params.get("members") or [params]
+    boosters = []
+    cal_res_sum = np.zeros(len(cal_X), dtype=np.float64)
 
-    booster = lgb.train(
-        lgb_params,
-        dtr,
-        num_boost_round=params.get("max_rounds", 120),
-        valid_sets=[des],
-        feval=_race_softmax_eval,
-        callbacks=[lgb.early_stopping(18, verbose=False)],
-    )
+    for m_idx, m_cfg in enumerate(members):
+        gamma = float(m_cfg.get("gamma", 0.0))
 
-    raw_trees = _serialize_lgb_trees(booster, scale=1.0)
-    if not raw_trees:
-        return [], 0.0
-    cal_res = eval_trees_batch(raw_trees, cal_X)
+        def _make_grad(g_val: float):
+            def _pl_softmax_grad(preds, dataset):
+                sizes = dataset._race_sizes
+                orders = dataset._race_orders
+                grad = np.empty_like(preds)
+                hess = np.empty_like(preds)
+                o = 0
+                for sz, ord3 in zip(sizes, orders):
+                    sl = preds[o : o + sz]
+                    m1 = np.max(sl)
+                    e1 = np.exp(sl - m1)
+                    p1 = e1 / np.sum(e1)
+                    g = p1.copy()
+                    g[ord3[0]] -= 1.0
+                    h = np.maximum(p1 * (1.0 - p1), 1e-6)
 
-    def cal_ll_alpha(a: float) -> float:
+                    if g_val > 0.0 and len(ord3) >= 3:
+                        s2 = sl.copy()
+                        s2[ord3[0]] = -np.inf
+                        m2 = np.max(s2)
+                        e2 = np.where(np.isfinite(s2), np.exp(s2 - m2), 0.0)
+                        p2 = e2 / np.sum(e2)
+                        g += g_val * p2
+                        g[ord3[1]] -= g_val
+                        h += g_val * np.maximum(p2 * (1.0 - p2), 1e-6)
+
+                        s3 = s2.copy()
+                        s3[ord3[1]] = -np.inf
+                        m3 = np.max(s3)
+                        e3 = np.where(np.isfinite(s3), np.exp(s3 - m3), 0.0)
+                        p3 = e3 / np.sum(e3)
+                        g += g_val * p3
+                        g[ord3[2]] -= g_val
+                        h += g_val * np.maximum(p3 * (1.0 - p3), 1e-6)
+
+                    grad[o : o + sz] = g
+                    hess[o : o + sz] = h
+                    o += sz
+                return grad, hess
+            return _pl_softmax_grad
+
+        lgb_params = {
+            "objective": _make_grad(gamma),
+            "boosting_type": "gbdt",
+            "max_depth": m_cfg.get("max_depth", 3),
+            "num_leaves": m_cfg.get("num_leaves", 7),
+            "learning_rate": m_cfg.get("lr", 0.035),
+            "min_child_samples": m_cfg.get("min_child", 130),
+            "subsample": 0.8,
+            "subsample_freq": 1,
+            "colsample_bytree": m_cfg.get("colsample", 0.68),
+            "reg_alpha": m_cfg.get("reg_alpha", 1.5),
+            "reg_lambda": m_cfg.get("reg_lambda", 25.0),
+            "verbose": -1,
+            "n_jobs": 4,
+            "seed": int(m_cfg.get("seed", 42 + m_idx * 59)),
+        }
+        bst = lgb.train(
+            lgb_params,
+            dtr,
+            num_boost_round=m_cfg.get("max_rounds", 120),
+            valid_sets=[des],
+            feval=_race_softmax_eval,
+            callbacks=[lgb.early_stopping(18, verbose=False)],
+        )
+        raw_t = _serialize_lgb_trees(bst, scale=1.0)
+        if raw_t:
+            boosters.append(bst)
+            cal_res_sum += eval_trees_batch(raw_t, cal_X)
+
+    if not boosters:
+        return [], 0.0, 1.0
+    k_mem = float(len(boosters))
+    cal_res = cal_res_sum / k_mem
+
+    def _cal_ll(a: float, t: float) -> float:
         o = 0
         tot = 0.0
         for sz, wy in zip(cal_sizes, cal_y):
-            sl = cal_init[o : o + sz] + a * cal_res[o : o + sz]
+            sl = t * (cal_init[o : o + sz] + a * cal_res[o : o + sz])
             m = np.max(sl)
             lse = m + math.log(float(np.sum(np.exp(sl - m))))
             tot += lse - float(sl[wy])
             o += sz
         return tot / len(cal_sizes)
 
-    alpha = minimize_scalar(cal_ll_alpha, bounds=(0.0, 1.0), method="bounded").x
+    max_alpha = float(params.get("max_alpha", 1.15))
+    best = None
+    for a_cand in np.linspace(0.0, max_alpha, 24):
+        res_t = minimize_scalar(lambda t: _cal_ll(float(a_cand), float(t)), bounds=(0.75, 1.25), method="bounded")
+        if best is None or res_t.fun < best[0]:
+            best = (float(res_t.fun), float(a_cand), float(res_t.x))
+    _, alpha, temp = best
     if alpha < 0.05:
-        return [], 0.0
-    trees = _serialize_lgb_trees(booster, scale=float(alpha))
-    return trees, round(float(alpha), 5)
+        res_t0 = minimize_scalar(lambda t: _cal_ll(0.0, float(t)), bounds=(0.75, 1.25), method="bounded")
+        return [], 0.0, round(float(res_t0.x), 5)
+
+    # Bake (temp * alpha / k_mem) directly into serialized leaves; caller scales w_lin by temp!
+    leaf_scale = float(temp * alpha / k_mem)
+    trees = []
+    for bst in boosters:
+        trees.extend(_serialize_lgb_trees(bst, scale=leaf_scale))
+    return trees, round(float(alpha), 5), round(float(temp), 5)
 
 
 # ---------- Evaluation Metrics ----------
@@ -1592,14 +1711,16 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
 
         if rdate >= warmup_cutoff:
             gb, sb = wf.get_course_biases(race["jyo"], surf, db)
-            race_ctx = [surf, dist, cond_code, grade_ord, gb[0], gb[1], gb[2], sb[0], sb[1]]
+            cur_lprize = round(log_prize_val(race.get("prize1"), grade_ord), 5)
+            is_hcap = 1.0 if "ハンデ" in (race.get("weight_cond") or "") else 0.0
+            race_ctx = [surf, dist, cond_code, grade_ord, gb[0], gb[1], gb[2], sb[0], sb[1], cur_lprize, is_hcap]
             raw_entries = []
             snaps = []
             winner_idx = None
             fin_list = []
 
             for idx, e in enumerate(ents):
-                sn = wf.snapshot_horse(e, rday, race["jyo"], surf, dist, grade_ord)
+                sn = wf.snapshot_horse(e, rday, race["jyo"], surf, dist, grade_ord, direction=race.get("direction") or "")
                 snaps.append(sn)
                 raw_entries.append([
                     int(e["umaban"]),
@@ -1650,7 +1771,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                     "winner_idx": winner_idx,
                     "order": order,
                     "win_pay": win_pay,
-                    "fav_hit": 1.0 if fav_idx == winner_idx else 0.0,
+                    "fav_hit": 1 if fav_idx == winner_idx else 0,
                 })
 
         wf.update_race(race, ents, rday)
@@ -1666,14 +1787,15 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     ca_Xl, _, _ = _pack_variable_races([d["X_live"] for d in cal_races], [d["winner_idx"] for d in cal_races])
     tr_orders = np.array([d["order"] for d in tr_races], dtype=np.int64)
 
-    # ---------- Zero-Leakage Ablation Ladder (v1 -> v2 PL3) ----------
-    pre_v2_idx = list(range(0, 59)) + list(range(63, N_FEATURES))
+    # ---------- Zero-Leakage Ablation Ladder (v1 -> v2 -> v3 PL3) ----------
+    pre_v3_idx = list(range(0, 59)) + list(range(63, 99))  # masks live weight [59..62] and burden_ratio [99]
     ablation_specs = [
         ("baseline_gate", list(range(0, 9)), False, (0.0,)),
         ("jockey_trainer_sire", list(range(0, 9)) + list(range(34, 59)), False, (0.0,)),
         ("horse_form_speed", list(range(0, 59)) + [72], False, (0.0,)),
         ("v1_linear", list(range(0, 73)), True, (0.0,)),
-        ("pre_linear", pre_v2_idx, False, (0.0, 0.35, 0.65)),
+        ("v2_linear", list(range(0, 92)), True, (0.35,)),
+        ("pre_linear", pre_v3_idx, False, (0.0, 0.35, 0.65)),
         ("live_linear", list(range(0, N_FEATURES)), True, (0.0, 0.35, 0.65)),
     ]
     ablation_eval = {}
@@ -1694,15 +1816,22 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             flush=True,
         )
 
-    # ---------- Challenger Evaluation: Linear vs Plackett-Luce Residual Softmax LightGBM ----------
-    w_pre = weights_by_key["pre_linear"]
-    w_live = weights_by_key["live_linear"]
+    # ---------- Challenger Evaluation: Linear vs Single & 3-Seed Diverse PL3+Softmax Residual GBDT ----------
+    w_pre_base = weights_by_key["pre_linear"]
+    w_live_base = weights_by_key["live_linear"]
 
     challenger_specs = [
         ("linear", None),
-        ("hybrid_pl_d3", {"gamma": 0.40, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 140, "reg_lambda": 30.0, "max_rounds": 120}),
-        ("hybrid_pl_d3_reg", {"gamma": 0.40, "max_depth": 3, "num_leaves": 6, "lr": 0.03, "min_child": 210, "reg_lambda": 48.0, "max_rounds": 120}),
-        ("hybrid_d3", {"gamma": 0.0, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 140, "reg_lambda": 30.0, "max_rounds": 120}),
+        ("hybrid_pl_d3", {"gamma": 0.35, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 130, "reg_lambda": 25.0, "max_rounds": 120, "max_alpha": 1.15}),
+        ("hybrid_d3", {"gamma": 0.0, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 130, "reg_lambda": 25.0, "max_rounds": 120, "max_alpha": 1.15}),
+        ("hybrid_ens3", {
+            "max_alpha": 1.20,
+            "members": [
+                {"gamma": 0.35, "seed": 42, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 120, "reg_lambda": 22.0, "max_rounds": 115},
+                {"gamma": 0.30, "seed": 101, "max_depth": 3, "num_leaves": 6, "lr": 0.032, "min_child": 160, "reg_lambda": 32.0, "max_rounds": 120},
+                {"gamma": 0.0, "seed": 202, "max_depth": 3, "num_leaves": 7, "lr": 0.035, "min_child": 130, "reg_lambda": 26.0, "max_rounds": 115},
+            ],
+        }),
     ]
 
     def pick_best_engine(mode_name: str, w_lin: np.ndarray, use_live: bool):
@@ -1711,21 +1840,31 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         te_X_list = [d["X_live"] if use_live else d["X_pre"] for d in te_races]
         tr_init = [x @ w_lin for x in tr_X_list]
         ca_init = [x @ w_lin for x in ca_X_list]
+        ca_y_list = [d["winner_idx"] for d in cal_races]
         tr_ord_list = [d["order"] for d in tr_races]
 
         cands = {}
-        best_eng = ("linear", [], 0.0, None)
+        best_eng = ("linear", w_lin.copy(), [], 0.0, 1.0, None)
         for eng_name, spec in challenger_specs:
             if spec is None:
+                def _lin_cal_ll(t: float) -> float:
+                    tot = 0.0
+                    for z, wy in zip(ca_init, ca_y_list):
+                        sl = t * z
+                        m = float(np.max(sl))
+                        tot += m + math.log(float(np.sum(np.exp(sl - m)))) - float(sl[wy])
+                    return tot / len(ca_y_list)
+                temp = round(float(minimize_scalar(_lin_cal_ll, bounds=(0.75, 1.25), method="bounded").x), 5)
                 trees, alpha = [], 0.0
             else:
-                trees, alpha = fit_residual_softmax_gbdt(
+                trees, alpha, temp = fit_residual_softmax_gbdt(
                     tr_X_list, tr_ord_list, tr_init,
-                    ca_X_list, [d["winner_idx"] for d in cal_races], ca_init,
+                    ca_X_list, ca_y_list, ca_init,
                     spec,
                 )
-            ca_probs = [predict_race_win(x, w_lin, trees)[1] for x in ca_X_list]
-            te_probs = [predict_race_win(x, w_lin, trees)[1] for x in te_X_list]
+            w_scaled = np.round(temp * w_lin, 8)
+            ca_probs = [predict_race_win(x, w_scaled, trees)[1] for x in ca_X_list]
+            te_probs = [predict_race_win(x, w_scaled, trees)[1] for x in te_X_list]
             ca_m_ev = evaluate_win_predictions(cal_races, ca_probs)
             te_m_ev = evaluate_win_predictions(te_races, te_probs)
             cands[eng_name] = {
@@ -1736,20 +1875,23 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 "test_top1": te_m_ev["top1_hit"],
                 "n_trees": len(trees),
                 "alpha": alpha,
+                "temp": temp,
             }
             print(
                 f"  challenger [{mode_name}/{eng_name:16s}]: cal_LL={ca_m_ev['race_ll']:.5f} "
                 f"test_LL={te_m_ev['race_ll']:.5f} AUC={te_m_ev['auc']:.5f} ECE={te_m_ev['ece']*100:.2f}% "
-                f"Top1={te_m_ev['top1_hit']*100:.2f}% trees={len(trees)}",
+                f"Top1={te_m_ev['top1_hit']*100:.2f}% trees={len(trees)} a={alpha:.2f} t={temp:.3f}",
                 flush=True,
             )
-            eff_ll = ca_m_ev["race_ll"] + (0.0005 if trees else 0.0)
-            if best_eng[3] is None or eff_ll < best_eng[3]:
-                best_eng = (eng_name, trees, alpha, eff_ll)
-        return best_eng[0], best_eng[1], best_eng[2], cands
+            # Slight parsimony preference for multi-seed ensemble over single noisy GBDT
+            penalty = 0.0004 if (trees and eng_name != "hybrid_ens3") else (0.0002 if trees else 0.0)
+            eff_ll = ca_m_ev["race_ll"] + penalty
+            if best_eng[5] is None or eff_ll < best_eng[5]:
+                best_eng = (eng_name, w_scaled, trees, alpha, temp, eff_ll)
+        return best_eng[0], best_eng[1], best_eng[2], best_eng[3], cands
 
-    pre_engine, pre_trees, pre_alpha, pre_cands = pick_best_engine("pre", w_pre, use_live=False)
-    live_engine, live_trees, live_alpha, live_cands = pick_best_engine("live", w_live, use_live=True)
+    pre_engine, w_pre, pre_trees, pre_alpha, pre_cands = pick_best_engine("pre", w_pre_base, use_live=False)
+    live_engine, w_live, live_trees, live_alpha, live_cands = pick_best_engine("live", w_live_base, use_live=True)
 
     # ---------- Auxiliary Top-2 / Top-3 Binary Heads for Sequential Rank Model ----------
     def fit_aux_heads(use_live: bool):
@@ -1774,7 +1916,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     (b2_pre, w2_pre), (b3_pre, w3_pre) = fit_aux_heads(False)
     (b2_live, w2_live), (b3_live, w3_live) = fit_aux_heads(True)
 
-    # ---------- Sequential Pace/Draw Rank Heads (Direct vs Power-Harville) ----------
+    # ---------- Sequential Pace/Draw Rank Heads (Direct vs Power-Harville on out-of-sample CAL) ----------
     def build_rank_items(race_list, w_win, trees, b2, w2, b3, w3, use_live: bool):
         X_list = [d["X_live"] if use_live else d["X_pre"] for d in race_list]
         X_all = np.vstack(X_list)
@@ -1822,7 +1964,8 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     cal_slice = slice(len(tr_races), len(trca_races))
     cal_dir_ev = evaluate_rank_heads(live_trca_items[cal_slice], live_dir_h)
     cal_pow_ev = evaluate_rank_heads(live_trca_items[cal_slice], live_pow_h)
-    rank_active = "direct" if cal_dir_ev["trifecta_ll"] <= cal_pow_ev["trifecta_ll"] else "power"
+    # Require direct rank head to genuinely beat Power-Harville on out-of-sample CAL (guards against in-sample tr residual skew)
+    rank_active = "direct" if cal_dir_ev["trifecta_ll"] < cal_pow_ev["trifecta_ll"] - 0.002 else "power"
     pre_heads = pre_dir_h if rank_active == "direct" else pre_pow_h
     live_heads = live_dir_h if rank_active == "direct" else live_pow_h
 
@@ -2019,6 +2162,8 @@ def run_verify_model(model_path: Path, work_dir: Path):
                 round(float(rng.normal(0, 0.15)), 4),
                 round(float(rng.normal(0, 0.12)), 4),
                 round(float(rng.normal(0, 0.12)), 4),
+                round(float(rng.uniform(6.3, 9.6)), 5),
+                float(rng.choice([0.0, 0.0, 1.0])),
             ]
             entries = []
             snaps = []
@@ -2042,7 +2187,7 @@ def run_verify_model(model_path: Path, work_dir: Path):
                         round(float(rng.uniform(0.1, 0.9)), 4),
                         round(float(rng.uniform(0.05, 0.7)), 4),
                         *[round(float(rng.normal(0, 0.35)), 4) for _ in range(4)],
-                        *[round(float(rng.normal(0, 0.45)), 4) for _ in range(10)],
+                        *[round(float(rng.normal(0, 0.45)), 4) for _ in range(11)],
                     ],
                     "tr": [
                         None if starts == 0 else int(rng.integers(7, 160)),
@@ -2055,9 +2200,12 @@ def run_verify_model(model_path: Path, work_dir: Path):
                         round(float(rng.normal(0, 0.6)), 4),
                         round(float(rng.normal(0, 0.6)), 4),
                         round(float(rng.normal(0, 0.3)), 4),
+                        None if starts == 0 else round(float(rng.uniform(6.3, 9.6)), 5),
+                        None if starts == 0 else (round(float(rng.uniform(6.3, 9.6)), 5) if u % 3 != 0 else None),
+                        round(float(rng.normal(0, 0.3)), 4),
                     ],
-                    "j": [round(float(rng.normal(0, 0.35)), 4) for _ in range(6)],
-                    "t": [round(float(rng.normal(0, 0.3)), 4) for _ in range(4)],
+                    "j": [round(float(rng.normal(0, 0.35)), 4) for _ in range(7)],
+                    "t": [round(float(rng.normal(0, 0.3)), 4) for _ in range(5)],
                     "s": [round(float(rng.normal(0, 0.3)), 4) for _ in range(7)],
                 })
             X = build_race_features(race_ctx, entries, snaps, live_weight=live_flag)

@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
   <link rel="stylesheet" href="./fonts/noto-sans-jp/index.css" />
   <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
-  <link rel="stylesheet" href="./style.css?v=20261204-2" />
+  <link rel="stylesheet" href="./style.css?v=20261206-6" />
 </head>
 <body>
   <header class="site-header">
@@ -21,7 +21,7 @@
         <span class="brand-mark" aria-hidden="true">BR</span>
         <span class="brand-text">
           <span class="brand-name">BOATRATE</span>
-          <span class="brand-sub">公式データ × 階層ベイズ勝率予測</span>
+          <span class="brand-sub">公式データ × ゼロリーク勝率予測 v6</span>
         </span>
       </a>
 
@@ -33,6 +33,10 @@
       </nav>
 
       <div class="header-actions">
+        <button id="header-refresh-btn" class="chip-btn refresh-btn" type="button" title="最新の出走表・直前情報・結果を再取得">
+          <span class="refresh-ico" aria-hidden="true">↻</span><span>更新</span>
+        </button>
+        <a href="../jra/" class="chip-btn nav-sister-link" title="TURFRATE（中央競馬版）を開く">競馬版 ↗</a>
         <button id="theme-toggle" class="icon-btn" type="button" aria-label="ライト・ダークテーマ切替" title="テーマ切替">
           <svg id="theme-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
@@ -504,6 +508,6 @@
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261204-2"></script>
+  <script type="module" src="./app.js?v=20261206-6"></script>
 </body>
 </html>

@@ -5,9 +5,10 @@ import {
   SEX_CODE,
   SURF_CODE,
   distBand,
+  logPrizeVal,
   predictRace,
   predictSingle,
-} from "./race-model.mjs";
+} from "./race-model.mjs?v=3";
 
 const JYO_NAMES = {
   "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
@@ -100,9 +101,11 @@ function buildSingleTarget() {
   const condCode = COND_CODE[appState.cond] ?? 0;
   const dist = Number(appState.dist) || 1600;
   const biases = getCourseBiases(appState.jyo, surfCode, dist);
-  const raceCtx = [surfCode, dist, condCode, 3, ...biases];
+  const gradeOrd = appState.form === "debut" ? 0 : 3;
+  const curLogPrize = logPrizeVal(null, gradeOrd);
+  const raceCtx = [surfCode, dist, condCode, gradeOrd, ...biases, curLogPrize, 0.0];
 
-  // Build horse & form snapshot reflecting user's style / form / sire selections (v2 lengths: h[26], tr[10], j[6])
+  // Build horse & form snapshot reflecting user's style / form / sire selections (v3 lengths: h[27], tr[13], j[7], t[5])
   const styleMap = {
     std: [0.50, 0.22, 0.0],
     nige: [0.08, 0.85, -0.05],
@@ -114,28 +117,27 @@ function buildSingleTarget() {
 
   let hVec = [
     6, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, runStyle, frontRate, 0, 0, 0, 0,
-    0, 0, 0, 0, 0, 0, 0, stretchG, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, stretchG, 0, 0, 0,
   ];
-  let trVec = [28, 3, dist, 0, 1, j.snap[0], 0, 0, 0, 0];
+  let trVec = [28, 3, dist, 0, 1, j.snap[0], 0, 0, 0, 0, curLogPrize, curLogPrize, 0];
   if (appState.form === "hot") {
     hVec = [
       8, 0.45, 0.55, 0.26, 0.38, 0.22, -0.10, -0.25, 0.45, 0.55, runStyle, frontRate, 0.25, 0.20, 0.15, 0,
-      0.45, 0.15, 0.12, 0.55, 0.90, 0.65, 0.35, stretchG, 0.05, 0,
+      0.45, 0.15, 0.12, 0.55, 0.90, 0.65, 0.35, stretchG, 0.05, 0, 0.15,
     ];
-    trVec = [28, 3, dist, 0, 1, j.snap[0], 1, 0.65, 0.80, -0.05];
+    trVec = [28, 3, dist, 0, 1, j.snap[0], 1, 0.65, 0.80, -0.05, curLogPrize, curLogPrize + 0.35, 0.15];
   } else if (appState.form === "cold") {
     hVec = [
       10, -0.20, -0.18, -0.15, -0.25, -0.12, -0.95, -0.82, -0.20, -0.25, runStyle, frontRate, -0.10, -0.10, 0, 0,
-      -0.25, 0.0, -0.10, -0.25, 0.10, -0.35, -0.15, stretchG, 0, 0,
+      -0.25, 0.0, -0.10, -0.25, 0.10, -0.35, -0.15, stretchG, 0, 0, -0.05,
     ];
-    trVec = [42, 3, dist, 0, 0, 0, 0, 0.10, 0.25, 0.45];
+    trVec = [42, 3, dist, 0, 0, 0, 0, 0.10, 0.25, 0.45, curLogPrize, null, 0];
   } else if (appState.form === "debut") {
     hVec = [
       0, 0, 0, 0, 0, 0, -0.55, -0.55, 0, 0, runStyle, frontRate, 0, 0, 0, 0,
-      0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    trVec = [null, 0, dist, 0, 0, 0, 0, 0, 0, 0];
-    raceCtx[3] = 0; // 新馬
+    trVec = [null, 0, dist, 0, 0, 0, 0, 0, 0, 0, null, null, 0];
   }
 
   const jVec = [
@@ -145,6 +147,7 @@ function buildSingleTarget() {
     j.snap_jyo?.[appState.jyo] ?? 0,
     j.snap_surf?.[surfCode] ?? 0,
     j.snap[3] ?? 0,
+    j.snap_dist?.[distBand(dist)] ?? 0,
   ];
 
   let sVec = [0, 0, 0, 0, 0, 0, 0];
@@ -155,7 +158,7 @@ function buildSingleTarget() {
   }
 
   const targetEntry = [1, appState.waku, 0, 4, 56.0, 0, 0, 0, null, null];
-  const targetSnap = { h: hVec, tr: trVec, j: jVec, t: [0, 0, 0, 0], s: sVec };
+  const targetSnap = { h: hVec, tr: trVec, j: jVec, t: [0, 0, 0, 0, 0], s: sVec };
   return { j, sire, raceCtx, targetEntry, targetSnap };
 }
 
@@ -534,6 +537,8 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset) {
       <span class="badge-soft">馬場：${esc(race.cond || "良")}${race.wth ? " / " + esc(race.wth) : ""}</span>
       <span class="badge-soft">${race.horses.length}頭立て${race.time ? " · " + esc(race.time) + "発走" : ""}</span>
       ${race.prize ? `<span class="badge-soft">1着賞金 ${race.prize.toLocaleString()}万円</span>` : ""}
+      ${race.wtc && /ハンデ/.test(race.wtc) ? `<span class="badge-soft baba-chip-hard">ハンデ戦</span>` : ""}
+      <span id="jra-upset-pill"></span>
       ${babaChips.join("")}
     </div>`;
 
@@ -603,7 +608,9 @@ function renderRaceSimulation() {
   const condCode = COND_CODE[appState.simCond] ?? 0;
   const gradeOrd = GRADE_ORD[race.grade] ?? 2;
   const biases = getCourseBiases(jyo, surfCode, race.dist);
-  const raceCtx = [surfCode, race.dist, condCode, gradeOrd, ...biases];
+  const curLogPrize = logPrizeVal(race.prize, gradeOrd);
+  const isHcap = /ハンデ/.test(race.wtc || "") ? 1.0 : 0.0;
+  const raceCtx = [surfCode, race.dist, condCode, gradeOrd, ...biases, curLogPrize, isHcap];
 
   const entries = race.horses.map(h => {
     const ov = appState.weightOverrides.get(h.u);
@@ -627,10 +634,27 @@ function renderRaceSimulation() {
   const pred = predictRace(MODEL, raceCtx, entries, snaps, true);
   const modeBadge = document.getElementById("race-model-mode");
   if (modeBadge) {
-    const ver = MODEL?.version ?? 2;
+    const ver = MODEL?.version ?? 3;
+    const gbLbl = pred.nTrees
+      ? (pred.engine === "hybrid_ens3" ? `3シード残差GBDT ${pred.nTrees}木` : `残差GBDT ${pred.nTrees}木`)
+      : "PL3 CondLogit";
     modeBadge.textContent = pred.mode === "live"
-      ? `v${ver} 直前モード（馬体重反映 · ${pred.nTrees ? "PL3残差GBDT " + pred.nTrees + "木" : "PL3 CondLogit"}）`
-      : `v${ver} 出走表モード（${pred.nTrees ? "PL3残差GBDT " + pred.nTrees + "木" : "PL3 CondLogit"}）`;
+      ? `v${ver} 直前モード（馬体重反映 · ${gbLbl}）`
+      : `v${ver} 出走表モード（${gbLbl}）`;
+  }
+
+  // Calibrated Upset Meter (波乱度メーター) from 1-max(P) & normalized entropy
+  const nH = Math.max(2, pred.win.length);
+  const maxWinP = Math.max(...pred.win);
+  const ent = -pred.win.reduce((s, p) => s + (p > 1e-12 ? p * Math.log(p) : 0), 0) / Math.log(nH);
+  const upsetPct = Math.round(Math.max(1, Math.min(99, (1 - maxWinP) * 100)));
+  const upsetTone = maxWinP >= 0.30 ? "is-up" : (maxWinP >= 0.22 ? "is-teal" : (maxWinP >= 0.16 ? "is-warn" : "is-danger"));
+  const upsetLbl = maxWinP >= 0.30 ? "堅め" : (maxWinP >= 0.22 ? "標準" : (maxWinP >= 0.16 ? "やや波乱" : "波乱注意"));
+  const upsetEl = document.getElementById("jra-upset-pill");
+  if (upsetEl) {
+    upsetEl.className = `upset-pill ${upsetTone}`;
+    upsetEl.title = `1位予測 ${(maxWinP * 100).toFixed(1)}% / 混戦度エントロピー ${(ent * 100).toFixed(0)}%（波乱度 = 100% − 1位勝率）`;
+    upsetEl.textContent = `波乱度 ${upsetPct}%・${upsetLbl}`;
   }
 
   const rankedIdx = race.horses.map((_, i) => i).sort((a, b) => pred.win[b] - pred.win[a]);
@@ -1250,17 +1274,22 @@ function renderStaticAnalytics() {
 function renderEvaluation() {
   if (!EVALUATION) return;
   const { test, train_races, test_races, models, ranking, market_fav_top1 } = EVALUATION;
+  const ver = EVALUATION.model_version ?? MODEL?.version ?? 3;
   const h = document.getElementById("eval-heading");
   if (h) h.textContent = `ゼロリーク未来検証（オッズ不使用 / ${test_races.toLocaleString()}R）`;
 
+  const engShort = e => (e === "hybrid_ens3" ? "＋3シード残差GBDT" : (e === "linear" ? "" : "＋残差GBDT"));
+  const preTag = engShort(EVALUATION?.promotion?.pre_engine);
+  const liveTag = engShort(EVALUATION?.promotion?.live_engine);
   const labels = [
     ["baseline_gate", "枠順・頭数・コースのみ"],
     ["jockey_trainer_sire", "＋騎手・調教師・血統"],
     ["horse_form_speed", "＋馬近走・着差・上がり・スピード"],
     ["v1_linear", "v1基準 CondLogit（73特徴量・1着学習）"],
-    ["pre_linear", "v2出走表 PL3 CondLogit（92特徴量・Elo/前走格/末脚）"],
-    ["pre_deployed", "v2出走表 採用モデル（＋PL3残差GBDT）"],
-    ["live_deployed", "v2直前馬体重 採用モデル（＋PL3残差GBDT）"],
+    ["v2_linear", "v2基準 PL3 CondLogit（92特徴量・Elo/前走格）"],
+    ["pre_linear", ver >= 3 ? "v3出走表 PL3 CondLogit（100特徴量・賞金格上限/回り/コンビ）" : "v2出走表 PL3 CondLogit（92特徴量）"],
+    ["pre_deployed", ver >= 3 ? `v3出走表 採用モデル（${preTag || "PL3線形"}）` : "v2出走表 採用モデル（＋PL3残差GBDT）"],
+    ["live_deployed", ver >= 3 ? `v3直前馬体重 採用モデル（${liveTag || "PL3線形"}）` : "v2直前馬体重 採用モデル（＋PL3残差GBDT）"],
   ];
 
   const pct = v => `${(100 * v).toFixed(2)}%`;
@@ -1306,9 +1335,10 @@ function renderAutoLoopDashboard() {
   const promo = hist.promotion || {};
   const roll = hist.rolling || {};
   const engName = e => ({
+    hybrid_ens3: "PL3+Softmax 3シード残差GBDT",
     hybrid_pl_d3: "PL3 CondLogit＋残差GBDT(d3)",
     hybrid_pl_d3_reg: "PL3 CondLogit＋強正則化GBDT",
-    hybrid_d3: "CondLogit＋残差GBDT(d3)",
+    hybrid_d3: "Softmax 残差GBDT(d3)",
     hybrid_d3_reg: "CondLogit＋強正則化GBDT",
   }[e] || "PL3 CondLogit線形");
   const preTrees = MODEL?.pre?.trees?.length ?? 0;

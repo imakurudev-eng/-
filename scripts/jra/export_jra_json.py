@@ -147,7 +147,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
             gb, sb = wf.get_course_biases(jyo, surf, db)
             preset_horses = []
             for e in ents:
-                sn = wf.snapshot_horse(e, rday, jyo, surf, dist, gord)
+                sn = wf.snapshot_horse(e, rday, jyo, surf, dist, gord, direction=race.get("direction") or "")
                 preset_horses.append({
                     "u": e["umaban"], "w": e["waku"], "hid": e["horse_id"], "name": e["horse_name"],
                     "sex": e["sex"], "age": e["age"], "wt": e["weight_carried"], "alw": e["allowance"],
@@ -162,7 +162,9 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
                 "race": {
                     "rid": race["race_id"], "date": rdate, "jyo": jyo, "rno": race["rno"],
                     "title": race["title"], "grade": race["grade"], "surf": race["surface"],
-                    "dist": dist, "cond": cond, "horses": preset_horses,
+                    "dir": race.get("direction") or "", "dist": dist, "cond": cond,
+                    "wtc": race.get("weight_cond") or "", "prize": race.get("prize1"),
+                    "horses": preset_horses,
                 },
             })
 
@@ -381,6 +383,10 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
         for sf in (0, 1, 2):
             js = wf.j_surf.get((jid, sf))
             snap_surf.append(r4(_eb_logit(js[1], js[2], js[0], 40.0, 0.075)) if js else 0.0)
+        snap_dist = []
+        for db_i in range(4):
+            jd = wf.j_dist.get((jid, db_i))
+            snap_dist.append(r4(_eb_logit(jd[1], jd[2], jd[0], 40.0, 0.075)) if jd else 0.0)
         jp = wf.j_pos.get(jid)
         j_pos_b = (jp[0] / (jp[1] + 30.0)) if jp else 0.0
         jockeys_out.append({
@@ -408,6 +414,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
             "snap": [r4(eb_w), r4(eb_t3), r4(r90_eb), r4(j_pos_b)],
             "snap_jyo": snap_jyo,
             "snap_surf": snap_surf,
+            "snap_dist": snap_dist,
         })
 
     # Format active Sires (top 120 by starts, min 15 starts)
@@ -467,6 +474,10 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
         if ta["n"] < 20:
             continue
         wft = wf.t_all.get(tid, [0, 0, 0, 0, 0])
+        t_snap_surf = []
+        for sf in (0, 1, 2):
+            ts = wf.t_surf.get((tid, sf))
+            t_snap_surf.append(r4(_eb_logit(ts[1], ts[2], ts[0], 35.0, 0.075)) if ts else 0.0)
         trainers_out.append({
             "id": tid,
             "name": ta["name"],
@@ -481,6 +492,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
                 r4(_eb_logit(wft[2], wft[4], wft[0], 40.0, 0.22)),
                 r4(_rec_rate_logit(wf.t_rec90[tid], max_day_ord, 90, 25.0, 0.075)) if tid in wf.t_rec90 else 0.0,
             ],
+            "snap_surf": t_snap_surf,
         })
 
     # Rankings for View 4
@@ -611,7 +623,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
                 ]
                 horses_fb = []
                 for e in ents:
-                    sn = wf_fb.snapshot_horse(e, rday, jyo, surf, dist, gord)
+                    sn = wf_fb.snapshot_horse(e, rday, jyo, surf, dist, gord, direction=race.get("direction") or "")
                     horses_fb.append({
                         "u": e["umaban"], "w": e["waku"], "hid": e["horse_id"], "name": e["horse_name"],
                         "sex": e["sex"], "age": e["age"], "wt": e["weight_carried"], "alw": e["allowance"],

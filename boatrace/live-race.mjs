@@ -323,6 +323,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
         title: r.title || "",
         subtitle: r.subtitle || "",
         dayLabel: r.day_number_source || "",
+        gradeNumber: finiteOrNull(r.grade_number),
         gradeLabel: GRADE_LABEL[r.grade_number] || "一般",
         modelGrade: modelGradeFromOpenApi(r.grade_number, r.title),
         boats,
@@ -657,7 +658,11 @@ function summarizeTideSeries(series, deadlineHHMM) {
     racingHint = "潮位低下中（乗りやすく捲りも決まりやすい）";
   }
 
-  return { phase, racingHint, rangeCm, highs, lows, rel };
+  const hIdx = Math.max(0, Math.min(23, Math.floor(hf)));
+  const levelAtHour = Number(vals[hIdx].toFixed(4));
+  const slopeAtHour = Number((vals[Math.min(23, hIdx + 1)] - vals[Math.max(0, hIdx - 1)]).toFixed(4));
+
+  return { phase, racingHint, rangeCm, highs, lows, rel, levelAtHour, slopeAtHour };
 }
 
 function summarizeForecast(hourly, deadlineHHMM) {

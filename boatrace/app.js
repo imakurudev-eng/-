@@ -1,5 +1,5 @@
-import { assembleModelContext, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=5";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261201-4";
+import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261206-6";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -111,7 +111,14 @@ function predictOne(racer, jcd, course, opts = {}) {
     const ctx = modelContext(racer, s, course, course, opts.season, "general", wind);
     const motor = typeof opts.motor2ren === "number" && opts.motor2ren >= 0 && opts.motor2ren <= 100
       ? opts.motor2ren : null;
-    const forecast = explainSingle(MODEL, [course, course, motor, null, null], ctx, s, opts.season || "");
+    const extSingle = [null, null, null, null, null, null, null, null, racer.age ?? null, CLASS_MAP[racer.grade] ?? -0.33];
+    const forecast = explainSingle(
+      MODEL,
+      [course, course, motor, null, null, null, null, null, null, "", extSingle, null],
+      ctx,
+      s,
+      opts.season || "",
+    );
     const locArr = LOCAL[racer.reg]?.[jcd];
     return {
       win: forecast.win, top2: forecast.top2, top3: forecast.top3,
@@ -755,14 +762,17 @@ function updateEv(input) {
 function renderRaceSimulation() {
   const stadium = stadiumById.get(appState.raceJcd);
   const racers = appState.raceSlots.map(getSlotRacer);
-  const pvRace = ACTIVE_RACE?.race?.preview;
-  const sub = ACTIVE_RACE?.race?.subtitle || "";
+  const activeR = ACTIVE_RACE?.race;
+  const pvRace = activeR?.preview;
+  const sub = activeR?.subtitle || "";
   const isHighClass = /優勝|準優|ドリーム|選抜|特選|特別/.test(sub) ? 1 : 0;
   const slots = appState.raceSlots.map((s, i) => {
+    const clsOrd = CLASS_MAP[racers[i].grade] ?? -0.33;
     const ext = [
       s.flying ?? null, s.late ?? null, s.avgSt ?? null,
       s.natTop3 ?? null, s.locTop3 ?? null, s.motorTop3 ?? null,
-      s.hullTop3 ?? null, s.weight ?? null, s.age ?? null,
+      s.hullTop3 ?? null, s.weight ?? null, s.age ?? racers[i].age ?? null,
+      clsOrd,
     ];
     const hasExt = ext.some(v => v !== null);
     const pvBoat = [
@@ -792,12 +802,28 @@ function renderRaceSimulation() {
   const wave = inputValue(document.getElementById("race-wave-height"));
   const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers);
   const legacyWind = appState.raceWind ? WIND_VALUES[Object.keys(DATA.wind).indexOf(appState.raceWind)] : null;
+  const hasMatchEnv = ACTIVE_ENV?.tide && ACTIVE_RACE?.jcd === stadium.jcd;
+  const tideLv = hasMatchEnv ? (ACTIVE_ENV.tide.levelAtHour ?? 0) : 0;
+  const tideSlope = hasMatchEnv ? (ACTIVE_ENV.tide.slopeAtHour ?? 0) : 0;
+  const dlStr = activeR?.deadline || "";
+  const clHr = /^\d{2}/.test(dlStr) ? Number(dlStr.slice(0, 2)) : 14;
+  const isNight = clHr >= 18 ? 1 : 0;
+  const isMorn = clHr <= 11 ? 1 : 0;
+  const rnoNorm = activeR?.rno != null ? (activeR.rno - 6.5) / 5.5 : 0;
+  const gNum = activeR?.gradeNumber;
+  const gradeP = [1, 2, 6].includes(gNum) ? 1.0 : ([3, 4].includes(gNum) ? 0.5 : (grade === "SG" || grade === "G1" ? 1.0 : 0.0));
   const raceMeta = [
     isHighClass,
     weather ?? pvRace?.windSpeed ?? null,
     pvRace?.windDirCode ?? null,
     wave ?? pvRace?.waveHeight ?? null,
     pvRace?.waterTemp ?? null,
+    tideLv,
+    tideSlope,
+    isNight,
+    isMorn,
+    rnoNorm,
+    gradeP,
   ];
   const contexts = slots.map(([frame, course], i) => modelContext(
     racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave, raceMeta));
@@ -825,9 +851,32 @@ function renderRaceSimulation() {
       race = summarizeRace(pre.map((p, i) => (1 - fraction) * p + fraction * live[i]));
     }
   }
+  const verTag = MODEL?.version ? `v${MODEL.version} ` : "従来モデル · ";
   const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
-  document.getElementById("race-model-mode").textContent = `${MODEL ? "" : "従来モデル · "}${mode}${count}`;
+  document.getElementById("race-model-mode").textContent = `${verTag}${mode}${count}`;
+
+  // Calibrated Upset Meter (波乱度メーター = 1 - P(1コース1着), aligned to exhibition course 1 when live!)
+  const effCourses = fraction > 0 ? effectiveLiveCourses(slots) : slots.map(s => s[1] - 1);
+  const c1BoatIdx = Math.max(0, effCourses.indexOf(0));
+  const c1WinP = race.probabilities[c1BoatIdx]?.[0] ?? race.probabilities[0][0];
+  const upsetPct = Math.round(Math.max(1, Math.min(99, (1 - c1WinP) * 100)));
+  const upsetTone = c1WinP >= 0.62 ? "is-up" : (c1WinP >= 0.48 ? "is-teal" : (c1WinP >= 0.36 ? "is-warn" : "is-danger"));
+  const upsetLbl = c1WinP >= 0.62 ? "イン堅め" : (c1WinP >= 0.48 ? "標準" : (c1WinP >= 0.36 ? "やや荒れ" : "波乱注意"));
+  const upsetInfo = {
+    pct: upsetPct,
+    tone: upsetTone,
+    label: upsetLbl,
+    c1Frame: c1BoatIdx + 1,
+    c1WinP,
+  };
+  const upsetEl = document.getElementById("boat-upset-pill");
+  if (upsetEl) {
+    upsetEl.className = `upset-pill ${upsetTone}`;
+    upsetEl.title = `1コース(${upsetInfo.c1Frame}枠) 1着予測 ${(c1WinP * 100).toFixed(1)}%（波乱度 = 100% − 1C勝率）`;
+    upsetEl.textContent = `波乱度 ${upsetPct}%・${upsetLbl}`;
+  }
+
   const rows = slots.map(([frame, course, , time], i) => {
     const [p, top2, top3] = race.probabilities[i];
     const delta = (p - before.probabilities[i][0]) * 100;
@@ -863,11 +912,11 @@ function renderRaceSimulation() {
   document.getElementById("race-trifecta-grid").innerHTML = filtered.slice(0, 15).map(x => combo(x, true)).join("");
   document.getElementById("race-exacta-grid").innerHTML = exacta.slice(0, 6).map(x => combo(x, false)).join("");
   document.querySelectorAll("[data-ev-key]").forEach(updateEv);
-  renderRaceTactics(stadium, racers, slots, weather ?? legacyWind, wave);
+  renderRaceTactics(stadium, racers, slots, weather ?? legacyWind, wave, upsetInfo);
   renderRaceResultReview(race, mode);
 }
 
-function renderRaceTactics(stadium, racers, slots, windVal, waveVal) {
+function renderRaceTactics(stadium, racers, slots, windVal, waveVal, upsetInfo = null) {
   const panel = document.getElementById("race-tactics-panel");
   if (!panel || !stadium) return;
 
@@ -966,10 +1015,16 @@ function renderRaceTactics(stadium, racers, slots, windVal, waveVal) {
     alerts.push(`<span class="alert-pill is-teal">潮位 ${escapeHTML(ACTIVE_ENV.tide.phase)}：${escapeHTML(ACTIVE_ENV.tide.racingHint)}</span>`);
   }
 
+  const upsetBadge = upsetInfo
+    ? `<span class="upset-pill ${upsetInfo.tone} num" title="1C(${upsetInfo.c1Frame}枠)勝率 ${(upsetInfo.c1WinP * 100).toFixed(1)}%">波乱度 ${upsetInfo.pct}%・${upsetInfo.label}</span>`
+    : "";
   panel.innerHTML = `
     <div class="section-heading" style="margin-bottom:2px;">
       <h2>展開・波乱警戒ポイント</h2>
-      <span class="section-sub">過去2年決まり手 × 当日F/整備/気象</span>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        ${upsetBadge}
+        <span class="section-sub">過去2年決まり手 × 当日F/整備/気象/潮位</span>
+      </div>
     </div>
     <div class="tactics-grid num">
       <div class="tactics-box">
@@ -1219,7 +1274,7 @@ function renderRaceSummary() {
       </div>
       <span class="section-sub num" style="margin:0;">${escapeHTML(TODAY?.sourceLabel || date)}</span>
     </div>
-    <div class="race-summary-meta">${chips.join("")}</div>
+    <div class="race-summary-meta"><span id="boat-upset-pill"></span>${chips.join("")}</div>
     ${trendHtml}
     <div class="official-links">
       <a class="ext-link-pill" href="${escapeHTML(urls.beforeinfo)}" target="_blank" rel="noopener noreferrer">公式 直前情報（展示）↗</a>
@@ -1393,12 +1448,15 @@ function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, auto
 
 async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect = true, keepCurrentSelection = false } = {}) {
   const message = document.getElementById("today-race-status");
-  const refreshBtn = document.getElementById("today-refresh-btn");
+  const refreshBtns = [
+    document.getElementById("today-refresh-btn"),
+    document.getElementById("header-refresh-btn"),
+  ].filter(Boolean);
   const prevJcd = keepCurrentSelection ? ACTIVE_RACE?.jcd : null;
   const prevRno = keepCurrentSelection ? ACTIVE_RACE?.race?.rno : null;
   const sameDate = keepCurrentSelection && ACTIVE_RACE?.date === dateIso;
 
-  if (refreshBtn) refreshBtn.disabled = true;
+  refreshBtns.forEach(b => { b.disabled = true; b.classList.add("is-loading"); });
   message.textContent = `${dateIso} JST の出走表・直前情報を取得中…`;
 
   try {
@@ -1415,15 +1473,18 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
     });
     if (forceRefresh && dayData) {
       showToast(`${dayData.date} の最新レース情報を更新しました`);
+    } else if (forceRefresh) {
+      showToast("最新データの再取得を完了しました");
     }
   } finally {
-    if (refreshBtn) refreshBtn.disabled = false;
+    refreshBtns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
   }
 }
 
 function initRaceDaySelector() {
   const dateInput = document.getElementById("today-date");
   const refreshBtn = document.getElementById("today-refresh-btn");
+  const headerRefreshBtn = document.getElementById("header-refresh-btn");
   const clearExhBtn = document.getElementById("clear-exh-btn");
   const applyApiExhBtn = document.getElementById("apply-api-exh-btn");
   const applyApiCourseBtn = document.getElementById("apply-api-course-btn");
@@ -1435,10 +1496,12 @@ function initRaceDaySelector() {
     userEditedRaceSlots = false;
     fetchAndRenderRaceDay(dateInput.value, { forceRefresh: false, autoSelect: true, keepCurrentSelection: false });
   };
-  refreshBtn.onclick = () => {
+  const triggerRefresh = () => {
     const target = dateInput.value || getJstDate();
     fetchAndRenderRaceDay(target, { forceRefresh: true, autoSelect: true, keepCurrentSelection: true });
   };
+  refreshBtn.onclick = triggerRefresh;
+  if (headerRefreshBtn) headerRefreshBtn.onclick = triggerRefresh;
   clearExhBtn.onclick = () => {
     appState.raceSlots.forEach(s => { s.exh = null; });
     renderRaceSlots();
@@ -1777,10 +1840,12 @@ function renderEvaluation() {
     evalHeading.textContent = `ゼロリーク未来検証（未来60日 / ${test_races.toLocaleString()}R）`;
   }
   const targets = [["win", "1着"], ["top2", "2連対"], ["top3", "3連対"]];
-  const preLabel = ver >= 5 ? "v5 出走表（66特徴・CondLogit＋残差GBDT）"
-    : (ver >= 4 ? "v4 出走表（51特徴・条件付きロジット）" : "＋ボート");
-  const liveLabel = ver >= 5 ? "v5 直前モード（93特徴・直前情報＋残差GBDT）"
-    : (ver >= 4 ? "v4 直前モード（＋展示58特徴）" : "＋展示タイム");
+  const preLabel = ver >= 6 ? "v6 出走表（75特徴・潮位/級別＋Depth-4残差GBDT）"
+    : (ver >= 5 ? "v5 出走表（66特徴・CondLogit＋残差GBDT）"
+      : (ver >= 4 ? "v4 出走表（51特徴・条件付きロジット）" : "＋ボート"));
+  const liveLabel = ver >= 6 ? "v6 直前モード（108特徴・展示進入連動＋Depth-4残差GBDT）"
+    : (ver >= 5 ? "v5 直前モード（93特徴・直前情報＋残差GBDT）"
+      : (ver >= 4 ? "v4 直前モード（＋展示58特徴）" : "＋展示タイム"));
   const labels = [
     ["baseline", "コースのみ"], ["racer_venue_course", "選手×場×コース"],
     ["motor", "＋モーター"],
@@ -1802,9 +1867,11 @@ function renderEvaluation() {
   const ranking = EVALUATION.ranking;
   const formatRank = (label, stats) =>
     `${label} LogLoss ${stats.log_loss.toFixed(4)}・TOP15 平均予測 ${percent(stats.top15_mass)} / 実測 ${percent(stats.top15_hit)}`;
-  const rankLabel = ver >= 4
-    ? (ranking?.active === "direct" ? `v${ver} 条件付き着順モデル` : `v${ver} 補正Harville`)
-    : (ranking?.active === "direct" ? "条件付きモデル" : "補正Harville");
+  const rankLabel = ver >= 6
+    ? (ranking?.active === "direct" ? `v${ver} 全6×6スジ着順モデル` : `v${ver} 補正Harville`)
+    : (ver >= 4
+      ? (ranking?.active === "direct" ? `v${ver} 条件付き着順モデル` : `v${ver} 補正Harville`)
+      : (ranking?.active === "direct" ? "条件付きモデル" : "補正Harville"));
   const detail = ranking ? `
 3連単（${rankLabel}） · ` +
     [formatRank("出走表", ranking.deployed.equipment), formatRank("展示反映", ranking.deployed.exhibition)].join(" · ") : "";
@@ -1825,8 +1892,12 @@ function renderAutoLoopDashboard() {
   const assets = hist.assets || {};
   const promo = hist.promotion || {};
   const r7 = hist.rolling7 || {};
-  const engName = name => (name === "hybrid_d3" ? "CondLogit＋残差GBDT(d3)"
-    : (name === "hybrid_d3_reg" ? "CondLogit＋強正則化GBDT(d3)" : "CondLogit線形"));
+  const engName = name => ({
+    hybrid_d4_ens2: "CondLogit＋2シード残差GBDT(d4)",
+    hybrid_d4: "CondLogit＋残差GBDT(d4)",
+    hybrid_d3: "CondLogit＋残差GBDT(d3)",
+    hybrid_d3_reg: "CondLogit＋強正則化GBDT(d3)",
+  }[name] || "CondLogit線形");
   const preTrees = MODEL?.pre_gbdt?.trees?.length ?? 0;
   const liveTrees = MODEL?.live_gbdt?.trees?.length ?? 0;
 
@@ -2268,7 +2339,7 @@ async function init() {
       .then(([model, report, features, history]) => {
         const latest = DATA.meta.model_as_of;
         if (history) EVAL_HISTORY = history;
-        if ([3, 4, 5].includes(model?.version) && model.as_of === latest && features?.as_of === latest &&
+        if ([3, 4, 5, 6].includes(model?.version) && model.as_of === latest && features?.as_of === latest &&
             report?.history?.[1] === latest) {
           for (const racer of racerById.values()) {
             racer.features = features.racers[racer.reg];

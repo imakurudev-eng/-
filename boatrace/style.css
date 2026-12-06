@@ -1949,3 +1949,65 @@ button, input, select {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* BOATRATE v6: Header Refresh, Sister Link & Calibrated Upset Meter */
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nav-sister-link {
+  text-decoration: none;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-weight: 700;
+  border-color: var(--teal);
+  color: var(--teal);
+  background: var(--teal-soft);
+  white-space: nowrap;
+}
+.refresh-btn:hover {
+  background: var(--teal);
+  color: #fff;
+  border-color: var(--teal);
+}
+.refresh-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.refresh-ico {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+}
+.refresh-btn.is-loading .refresh-ico {
+  animation: spin 0.7s linear infinite;
+}
+.upset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 800;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+.upset-pill.is-up { background: var(--up-soft); border-color: var(--up); color: var(--up); }
+.upset-pill.is-teal { background: var(--teal-soft); border-color: var(--teal); color: var(--teal); }
+.upset-pill.is-warn { background: hsla(34, 85%, 42%, 0.14); border-color: var(--warn); color: var(--warn); }
+.upset-pill.is-danger { background: var(--down-soft); border-color: var(--down); color: var(--down); }
+
+@media (max-width: 640px) {
+  .nav-sister-link { display: none; }
+  #header-refresh-btn { padding: 4px 8px; font-size: 12px; gap: 3px; }
+}

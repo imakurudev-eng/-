@@ -2346,10 +2346,27 @@ button, input, select {
 .baba-chip-soft { background: hsla(210, 75%, 45%, 0.13); color: hsl(210, 72%, 42%); border: 1px solid hsla(210, 75%, 45%, 0.35); }
 [data-theme="dark"] .baba-chip-soft { color: hsl(208, 85%, 68%); }
 
+.upset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 800;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+.upset-pill.is-up { background: var(--up-soft); border-color: var(--up); color: var(--up); }
+.upset-pill.is-teal { background: var(--teal-soft); border-color: var(--teal); color: var(--teal); }
+.upset-pill.is-warn { background: hsla(34, 85%, 42%, 0.14); border-color: var(--warn); color: var(--warn); }
+.upset-pill.is-danger { background: var(--down-soft); border-color: var(--down); color: var(--down); }
+
 @media (max-width: 640px) {
   .nav-sister-link { display: none; }
   .prob-bar-track { display: none; }
   .odds-inline-input { min-height: 38px; font-size: 15px; width: 66px; }
   .qw-inputs input { min-height: 38px; font-size: 15px; }
-  #header-refresh-btn span:not(.refresh-ico) { display: none; }
+  #header-refresh-btn { padding: 4px 8px; font-size: 12px; gap: 3px; }
 }

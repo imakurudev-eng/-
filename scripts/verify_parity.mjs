@@ -42,7 +42,7 @@ if (process.argv[2]) {
     readFile(process.argv[3] ?? new URL("../boatrace/data/model_params.json", import.meta.url), "utf8").then(JSON.parse),
     readFile(process.argv[2], "utf8").then(JSON.parse),
   ]);
-  assert.ok([3, 4, 5].includes(model.version), `Unexpected model version: ${model.version}`);
+  assert.ok([3, 4, 5, 6].includes(model.version), `Unexpected model version: ${model.version}`);
   assert.ok(tests.length >= 7);
   for (const [index, test] of tests.entries()) {
     const assembled = test.contexts.map((ctx, i) => {
