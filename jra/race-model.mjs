@@ -490,10 +490,11 @@ export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, head
  */
 export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) {
   const n = entries.length;
-  const hasAnyWeight = liveWeight && entries.some(e => e[8] != null && e[8] >= 340 && e[8] <= 640);
-  const modeKey = hasAnyWeight ? "live" : "pre";
+  const hwCount = entries.filter(e => e[8] != null && e[8] >= 340 && e[8] <= 640).length;
+  const allWeightsPresent = liveWeight && n > 0 && hwCount === n;
+  const modeKey = allWeightsPresent ? "live" : "pre";
   const blk = model[modeKey];
-  const X = buildRaceFeatures(raceCtx, entries, snaps, hasAnyWeight);
+  const X = buildRaceFeatures(raceCtx, entries, snaps, allWeightsPresent);
   const nFeat = blk.w.length;
 
   const rawLin = new Float64Array(n);
@@ -559,6 +560,8 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) 
 
   return {
     mode: modeKey,
+    hwCount,
+    hwTotal: n,
     engine: blk.engine,
     nTrees: blk.trees ? blk.trees.length : 0,
     winLogits: Array.from(winLogits),

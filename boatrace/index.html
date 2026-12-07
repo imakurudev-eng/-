@@ -364,15 +364,22 @@
           <div class="card card-pad">
             <div class="section-heading">
               <h2>3連単 理論確率 TOP15</h2>
-              <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
-                <option value="all">全艇頭</option>
-                <option value="1">1着 1枠</option>
-                <option value="2">1着 2枠</option>
-                <option value="3">1着 3枠</option>
-                <option value="4">1着 4枠</option>
-                <option value="5">1着 5枠</option>
-                <option value="6">1着 6枠</option>
-              </select>
+              <div class="combo-toolbar">
+                <div class="ev-filter-bar" role="group" aria-label="EV絞り込み">
+                  <button type="button" class="ev-filter-btn is-active" data-ev-filter="all">すべて</button>
+                  <button type="button" class="ev-filter-btn" data-ev-filter="entered">入力済</button>
+                  <button type="button" class="ev-filter-btn" data-ev-filter="plus">EV≥1.0</button>
+                </div>
+                <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
+                  <option value="all">全艇頭</option>
+                  <option value="1">1着 1枠</option>
+                  <option value="2">1着 2枠</option>
+                  <option value="3">1着 3枠</option>
+                  <option value="4">1着 4枠</option>
+                  <option value="5">1着 5枠</option>
+                  <option value="6">1着 6枠</option>
+                </select>
+              </div>
             </div>
             <div id="race-trifecta-grid" class="combo-grid num"></div>
             <div class="section-heading" style="margin-top:18px;">
@@ -508,6 +515,6 @@
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261206-6"></script>
+  <script type="module" src="./app.js?v=20261206-8"></script>
 </body>
 </html>

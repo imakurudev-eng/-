@@ -209,8 +209,21 @@ def race_rank_distribution(
     return out
 
 
-def evaluate_rank_heads(races: list[dict], heads: list[list[float]]) -> dict:
-    """Evaluate trifecta, exacta, and top-3 marginal calibration on held-out races."""
+def _ece(y: np.ndarray, p: np.ndarray, bins: int = 12) -> float:
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    ece = 0.0
+    n = len(y)
+    if n == 0:
+        return 0.0
+    for lo, hi in zip(edges, edges[1:]):
+        m = (p >= lo) & (p < hi if hi < 1.0 else p <= hi)
+        if m.any():
+            ece += (m.sum() / n) * abs(float(p[m].mean()) - float(y[m].mean()))
+    return float(ece)
+
+
+def evaluate_rank_heads(races: list[dict], heads: list[list[float]], *, return_losses: bool = False):
+    """Evaluate trifecta, exacta, and top-2/top-3 marginal calibration on held-out races."""
     tri_ll = []
     exa_ll = []
     t15_hit = []
@@ -262,7 +275,7 @@ def evaluate_rank_heads(races: list[dict], heads: list[list[float]]) -> dict:
     p2 = np.concatenate(top2_probs)
     y2 = np.concatenate(top2_obs)
 
-    return {
+    stats = {
         "n_races": len(tri_ll),
         "exacta_ll": round(float(np.mean(exa_ll)), 5),
         "trifecta_ll": round(float(np.mean(tri_ll)), 5),
@@ -271,4 +284,9 @@ def evaluate_rank_heads(races: list[dict], heads: list[list[float]]) -> dict:
         "top30_hit": round(float(np.mean(t30_hit)), 5),
         "top2_brier": round(float(np.mean((p2 - y2) ** 2)), 5),
         "top3_brier": round(float(np.mean((p3 - y3) ** 2)), 5),
+        "top2_ece": round(_ece(y2, p2), 5),
+        "top3_ece": round(_ece(y3, p3), 5),
     }
+    if return_losses:
+        return stats, np.asarray(tri_ll, dtype=np.float64)
+    return stats

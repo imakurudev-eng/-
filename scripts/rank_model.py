@@ -237,7 +237,7 @@ def marginal(tickets):
     return np.stack([tickets @ included for included in MEMBERS], axis=2)
 
 
-def rank_scores(tickets, place):
+def rank_scores(tickets, place, *, include_bins=True):
     order = np.argsort(place, axis=1)[:, :3]
     observed = (ORDERS[None, :, :] == order[:, None, :]).all(axis=2)
     if not np.all(observed.sum(axis=1) == 1):
@@ -256,10 +256,12 @@ def rank_scores(tickets, place):
                              round(float(actual[selected].mean()), 6)])
         return bins
 
-    return {"log_loss": round(float(logloss.mean()), 6), "top15_mass": round(float(mass.mean()), 6),
-            "top15_hit": round(float(hit.mean()), 6),
-            "bins": reliability(mass, hit, [0, .45, .55, .65, .75, 1.01]),
-            "ticket_bins": reliability(tickets, observed, [0, .005, .01, .02, .05, .10, 1.01])}, logloss
+    stats = {"log_loss": round(float(logloss.mean()), 6), "top15_mass": round(float(mass.mean()), 6),
+             "top15_hit": round(float(hit.mean()), 6)}
+    if include_bins:
+        stats["bins"] = reliability(mass, hit, [0, .45, .55, .65, .75, 1.01])
+        stats["ticket_bins"] = reliability(tickets, observed, [0, .005, .01, .02, .05, .10, 1.01])
+    return stats, logloss
 
 
 def calibrate_concentration(scores, win, place, heads):
@@ -388,7 +390,7 @@ def power_heads_v5(win, place):
     return heads
 
 
-def distribution_v5(scores, win_logits, win, heads, courses=None):
+def _rank_stages_v5(scores, win_logits, win, heads, courses):
     n = len(win)
     lanes = np.broadcast_to(np.arange(6), (n, 6)) if courses is None else np.asarray(courses, dtype=np.int64)
     logw = np.log(np.clip(win, 1e-7, 1.0))
@@ -444,27 +446,40 @@ def distribution_v5(scores, win_logits, win, heads, courses=None):
         score[:, previous] = -np.inf
         return softmax(score, axis=1)
 
-    tickets = np.empty((n, len(ORDERS)))
+    pairs = np.empty((n, 30, 1))
+    thirds = np.empty((n, 30, 4))
+    pair_index = 0
     for i in range(6):
         second = conditional(0, [i])
         for j in range(6):
             if i == j:
                 continue
-            idx = (ORDERS[:, 0] == i) & (ORDERS[:, 1] == j)
             third = conditional(1, [i, j])
-            tickets[:, idx] = win[:, i, None] * second[:, j, None] * third[:, ORDERS[idx, 2]]
-    return tickets
+            remaining = [k for k in range(6) if k != i and k != j]
+            pairs[:, pair_index, 0] = win[:, i] * second[:, j]
+            thirds[:, pair_index, :] = third[:, remaining]
+            pair_index += 1
+    return pairs, thirds
+
+
+def distribution_v5(scores, win_logits, win, heads, courses=None):
+    pairs, thirds = _rank_stages_v5(scores, win_logits, win, heads, courses)
+    return (pairs * thirds).reshape(len(win), 120)
 
 
 def calibrate_concentration_v5(scores, win_logits, win, place, heads, courses=None):
     best = None
     grid = (0.90, 0.95, 1.00, 1.05, 1.10)
     h0, h1 = np.asarray(heads[0]), np.asarray(heads[1])
+    stages = {}
+    for scale in grid:
+        candidate = [(h0 * scale).round(8).tolist(), (h1 * scale).round(8).tolist()]
+        stages[scale] = _rank_stages_v5(scores, win_logits, win, candidate, courses)
     for s2 in grid:
-        c0 = (h0 * s2).round(8).tolist()
         for s3 in grid:
-            candidate = [c0, (h1 * s3).round(8).tolist()]
-            stats, _ = rank_scores(distribution_v5(scores, win_logits, win, candidate, courses=courses), place)
+            candidate = [(h0 * s2).round(8).tolist(), (h1 * s3).round(8).tolist()]
+            tickets = (stages[s2][0] * stages[s3][1]).reshape(len(win), 120)
+            stats, _ = rank_scores(tickets, place, include_bins=False)
             objective = stats["log_loss"] + 8 * (stats["top15_mass"] - stats["top15_hit"]) ** 2
             if best is None or objective < best[0]:
                 best = objective, candidate

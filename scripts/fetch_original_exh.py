@@ -12,7 +12,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 
-from fetch_results_and_programs import connect
+from fetch_results_and_programs import connect, jst_deadline_utc, record_snapshots, utc_now_iso
 
 # Official stadium base domains + candidate pre-race original exhibition URL templates.
 # Only queried for venues that actually held races on the target date.
@@ -74,10 +74,11 @@ def _get_html(url, timeout=7):
 def _collect_venue_day(iso, jcd, rnos):
     spec = STADIUM_TEMPLATES.get(jcd)
     if not spec:
-        return []
+        return [], []
     base, templates = spec
     ymd = iso.replace("-", "")
     rows = []
+    snaps = []
     # Probe first race to find working template for this venue; skip venue politely if unavailable
     working_tpl = None
     first_r = rnos[0]
@@ -87,23 +88,27 @@ def _collect_venue_day(iso, jcd, rnos):
             parsed = parse_original_exh(_get_html(url))
             if parsed:
                 working_tpl = tpl
+                fetched_at = utc_now_iso()
                 rows.append(("O", iso, jcd, first_r, json.dumps(parsed, separators=(",", ":"))))
+                snaps.append((jcd, first_r, fetched_at, working_tpl, parsed))
                 break
         except Exception:
             continue
         time.sleep(0.15)
     if not working_tpl:
-        return []
+        return [], []
     for rno in rnos[1:]:
         time.sleep(0.2)
         url = base + working_tpl.format(ymd=ymd, r=rno, r2=f"{rno:02d}")
         try:
             parsed = parse_original_exh(_get_html(url))
             if parsed:
+                fetched_at = utc_now_iso()
                 rows.append(("O", iso, jcd, rno, json.dumps(parsed, separators=(",", ":"))))
+                snaps.append((jcd, rno, fetched_at, working_tpl, parsed))
         except Exception:
             continue
-    return rows
+    return rows, snaps
 
 
 def ingest_original_exh(db, lookback_days=2):
@@ -120,15 +125,25 @@ def ingest_original_exh(db, lookback_days=2):
     for iso in todo:
         t0 = time.time()
         by_venue = {}
+        deadlines = {}
+        for jcd, rno, raw_b in db.execute("SELECT jcd, rno, payload FROM archive WHERE kind='B' AND race_date=?", (iso,)):
+            try:
+                deadlines[(jcd, rno)] = jst_deadline_utc(iso, json.loads(raw_b).get("deadline"))
+            except Exception:
+                pass
         for jcd, rno in db.execute("SELECT jcd, rno FROM archive WHERE kind='K' AND race_date=? ORDER BY jcd, rno", (iso,)):
             if jcd in STADIUM_TEMPLATES:
                 by_venue.setdefault(jcd, []).append(rno)
         day_rows = []
+        day_snaps = []
         with ThreadPoolExecutor(max_workers=4) as pool:
             futs = [pool.submit(_collect_venue_day, iso, jcd, rnos) for jcd, rnos in by_venue.items()]
             for fut in as_completed(futs):
                 try:
-                    day_rows.extend(fut.result())
+                    v_rows, v_snaps = fut.result()
+                    day_rows.extend(v_rows)
+                    for jcd, rno, fetched_at, tpl, parsed in v_snaps:
+                        day_snaps.append(("boat_O", iso, jcd, rno, fetched_at, deadlines.get((jcd, rno)), tpl, parsed))
                 except Exception:
                     pass
         with db:
@@ -136,6 +151,7 @@ def ingest_original_exh(db, lookback_days=2):
             if day_rows:
                 db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", day_rows)
             db.execute("INSERT OR REPLACE INTO ingested VALUES ('O',?,?)", (iso, len(day_rows)))
+        record_snapshots(db, day_snaps)
         total += len(day_rows)
         venues_hit = len({r[2] for r in day_rows})
         print(f"Original exhibition (O) {iso}: {len(day_rows)} races across {venues_hit} venues in {time.time()-t0:.1f}s", flush=True)

@@ -230,6 +230,15 @@ def ranking(racers, local, stadiums, history):
 def export(db, work, output, as_of):
     data = json.loads((output / "boatrace_data.json").read_text())
     report = json.loads((work / "model_eval.json").read_text())
+    promoted = report.get("promotion", {}).get("promoted", True)
+    if promoted:
+        model_date = report["history"][1]
+    else:
+        champion = json.loads((output / "model_params.json").read_text())
+        previous_report = json.loads((output / "model_eval.json").read_text())
+        model_date = champion["as_of"]
+        if model_date != previous_report["history"][1]:
+            raise ValueError("Champion coefficients and evaluation dates disagree")
     start, end = report["history"]
     y = as_of or date.fromisoformat(end) + timedelta(days=1)
     fan = FanHistory(db)
@@ -250,7 +259,7 @@ def export(db, work, output, as_of):
     data["rankings"] = ranking(racers, local, data["stadiums"], history)
     data["meta"] = {"races": statistics.valid, "entries": sum(row[0] for row in statistics.national.values()),
                     "from": start, "to": end, "active_racers": len(racers), "fan_period": period,
-                    "model_as_of": end, "stadiums_as_of": db.execute(
+                    "model_as_of": model_date, "features_as_of": end, "stadiums_as_of": db.execute(
                         "SELECT value FROM state WHERE key='stadiums_as_of'").fetchone()[0]}
     write_json(output / "boatrace_data.json", data)
     write_json(output / "local_affinity.json", {"_as_of": end, **local})
@@ -261,19 +270,9 @@ def export(db, work, output, as_of):
         "recent": recent_features,
         "tactical": tactical_features,
     })
-    promoted = (report.get("promotion") or {}).get("promoted", True)
-    champ_path = output / "model_params.json"
-    if not promoted and champ_path.exists():
-        champ = json.loads(champ_path.read_text())
-        if champ.get("version") == report.get("model_version"):
-            champ["as_of"] = end
-            write_json(champ_path, champ)
-            print(f"::warning::Regression guard kept previous Champion model ({report.get('promotion', {}).get('reason')})")
-        else:
-            write_json(champ_path, json.loads((work / "model_params.json").read_text()))
-    else:
-        write_json(champ_path, json.loads((work / "model_params.json").read_text()))
-    write_json(output / "model_eval.json", report)
+    if promoted:
+        write_json(output / "model_params.json", json.loads((work / "model_params.json").read_text()))
+        write_json(output / "model_eval.json", report)
     for name in ("boatrace_data", "local_affinity", "local_course_counts", "racer_features", "model_params", "model_eval"):
         size = len(gzip.compress((output / f"{name}.json").read_bytes(), mtime=0))
         print(f"{name}.json gzip: {size:,} bytes")

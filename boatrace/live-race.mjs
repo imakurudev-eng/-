@@ -251,6 +251,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
     for (const rKey of sortedRnos) {
       const r = racesObj[rKey];
       if (!r || !r.racers) continue;
+      if (r.date && r.date !== requestedDate) continue;
       if (!detectedDate && r.date) detectedDate = r.date;
       const raceDate = r.date || requestedDate;
       const rno = Number(r.race_number ?? rKey);
@@ -262,7 +263,9 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
       for (let frame = 1; frame <= 6; frame++) {
         const b = r.racers[String(frame)];
         if (!b || b.number == null) continue;
-        const pvb = pvRacers[String(frame)] || null;
+        const candidate = pvRacers[String(frame)];
+        const pvb = candidate && (candidate.number == null || Number(candidate.number) === Number(b.number))
+          ? candidate : null;
         const previewCourse = Number.isInteger(pvb?.course_number) && pvb.course_number >= 1 && pvb.course_number <= 6
           ? pvb.course_number
           : null;
@@ -302,13 +305,19 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
           parts: formatParts(pvb?.parts),
         });
       }
-      if (boats.length !== 6) continue;
+      if (!boats.length || new Set(boats.map(b => b.reg)).size !== boats.length) continue;
+      const presentFrames = new Set(boats.map(b => b.frame));
+      const missingFrames = [1, 2, 3, 4, 5, 6].filter(f => !presentFrames.has(f));
+      const scratchedRace = boats.length !== 6;
 
       const exhCount = boats.filter(b => b.previewExh !== null).length;
       const hasCourseChange = boats.some(b => b.previewCourse !== null && b.previewCourse !== b.frame);
-      const previewCourses = boats.every(b => b.previewCourse !== null)
+      const previewCourses = !scratchedRace && boats.every(b => b.previewCourse !== null) && new Set(boats.map(b => b.previewCourse)).size === 6
         ? boats.map(b => b.previewCourse)
         : null;
+      const previewMissingFrames = !scratchedRace && exhCount >= 4 && exhCount < 6
+        ? boats.filter(b => b.previewExh === null && b.previewCourse === null).map(b => b.frame)
+        : [];
       const windSpeed = finiteOrNull(pv?.wind_speed);
       const waveHeight = finiteOrNull(pv?.wave_height);
       const windDirCode = finiteOrNull(pv?.wind_direction_number);
@@ -316,6 +325,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
       const weather = pv?.weather_number_source || null;
       const hasPreview = windSpeed !== null || waveHeight !== null || weather !== null || exhCount > 0;
       const result = parseResult(r.result);
+      const refundFrames = result?.refunds?.length ? result.refunds.slice() : [];
 
       raceList.push({
         rno,
@@ -327,6 +337,10 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
         gradeLabel: GRADE_LABEL[r.grade_number] || "一般",
         modelGrade: modelGradeFromOpenApi(r.grade_number, r.title),
         boats,
+        scratchedRace,
+        missingFrames,
+        previewMissingFrames,
+        refundFrames,
         preview: hasPreview ? {
           windSpeed,
           waveHeight,
@@ -616,30 +630,34 @@ function parseHourFloat(hhmm) {
 function summarizeTideSeries(series, deadlineHHMM) {
   if (!Array.isArray(series) || series.length < 24) return null;
   const vals = series.slice(0, 24).map(v => finiteOrNull(v));
-  if (vals.some(v => v === null)) return null;
+  const hf = parseHourFloat(deadlineHHMM);
+  const hIdx = Math.max(0, Math.min(23, Math.floor(hf)));
+  if (vals[hIdx] === null) return null;
+  const validVals = vals.filter(v => v !== null);
+  if (validVals.length < 2) return null;
 
-  const minVal = Math.min(...vals);
-  const maxVal = Math.max(...vals);
+  const minVal = Math.min(...validVals);
+  const maxVal = Math.max(...validVals);
   const rangeM = maxVal - minVal;
   const rangeCm = Math.round(rangeM * 100);
 
   const highs = [];
   const lows = [];
   for (let h = 1; h < 23; h++) {
+    if (vals[h] === null || vals[h - 1] === null || vals[h + 1] === null) continue;
     if (vals[h] >= vals[h - 1] && vals[h] > vals[h + 1]) highs.push(`${String(h).padStart(2, "0")}:00`);
     if (vals[h] <= vals[h - 1] && vals[h] < vals[h + 1]) lows.push(`${String(h).padStart(2, "0")}:00`);
   }
   if (!highs.length) highs.push(`${String(vals.indexOf(maxVal)).padStart(2, "0")}:00`);
   if (!lows.length) lows.push(`${String(vals.indexOf(minVal)).padStart(2, "0")}:00`);
 
-  const hf = parseHourFloat(deadlineHHMM);
-  const h0 = Math.floor(hf);
+  const h0 = hIdx;
   const h1 = Math.min(23, h0 + 1);
   const frac = hf - h0;
-  const current = vals[h0] * (1 - frac) + vals[h1] * frac;
+  const current = vals[h1] !== null ? vals[h0] * (1 - frac) + vals[h1] * frac : vals[h0];
   const prev = vals[Math.max(0, h0 - 1)];
   const next = vals[Math.min(23, h0 + 1)];
-  const slope = next - prev;
+  const slope = prev !== null && next !== null ? next - prev : 0;
   const rel = rangeM > 0.05 ? (current - minVal) / rangeM : 0.5;
 
   let phase = "中潮位";
@@ -658,9 +676,8 @@ function summarizeTideSeries(series, deadlineHHMM) {
     racingHint = "潮位低下中（乗りやすく捲りも決まりやすい）";
   }
 
-  const hIdx = Math.max(0, Math.min(23, Math.floor(hf)));
   const levelAtHour = Number(vals[hIdx].toFixed(4));
-  const slopeAtHour = Number((vals[Math.min(23, hIdx + 1)] - vals[Math.max(0, hIdx - 1)]).toFixed(4));
+  const slopeAtHour = prev !== null && next !== null ? Number((next - prev).toFixed(4)) : 0;
 
   return { phase, racingHint, rangeCm, highs, lows, rel, levelAtHour, slopeAtHour };
 }
@@ -676,29 +693,45 @@ function summarizeForecast(hourly, deadlineHHMM) {
   return { windSpeed: Number(windSpeed.toFixed(1)), windDir, temp };
 }
 
-export async function fetchVenueEnvironment(jcd, dateIso, deadlineHHMM) {
+export function clearEnvironmentCache(jcd = null, dateIso = null) {
+  if (jcd && dateIso) {
+    ENV_CACHE.delete(`${padJcd(jcd)}:${dateIso}`);
+  } else {
+    ENV_CACHE.clear();
+  }
+}
+
+export async function fetchVenueEnvironment(jcd, dateIso, deadlineHHMM, { forceRefresh = false } = {}) {
   const code = padJcd(jcd);
   const meta = STADIUM_META[code];
   if (!meta || !dateIso) return null;
   const [lat, lon, hasTide] = meta;
   const key = `${code}:${dateIso}`;
 
-  let raw = ENV_CACHE.get(key);
-  if (!raw) {
-    const marineUrl = hasTide
+  let raw = forceRefresh ? null : ENV_CACHE.get(key);
+  const needTide = hasTide && !raw?.tideSeries;
+  const needForecast = !raw?.forecastHourly;
+  if (!raw || needTide || needForecast) {
+    const marineUrl = needTide
       ? `${OPEN_METEO_MARINE}?latitude=${lat}&longitude=${lon}&hourly=sea_level_height_msl&timezone=Asia%2FTokyo&start_date=${dateIso}&end_date=${dateIso}`
       : null;
-    const forecastUrl = `${OPEN_METEO_FORECAST}?latitude=${lat}&longitude=${lon}&hourly=wind_speed_10m,wind_direction_10m,temperature_2m&wind_speed_unit=ms&timezone=Asia%2FTokyo&start_date=${dateIso}&end_date=${dateIso}`;
+    const forecastUrl = needForecast
+      ? `${OPEN_METEO_FORECAST}?latitude=${lat}&longitude=${lon}&hourly=wind_speed_10m,wind_direction_10m,temperature_2m&wind_speed_unit=ms&timezone=Asia%2FTokyo&start_date=${dateIso}&end_date=${dateIso}`
+      : null;
 
     const [marineRes, forecastRes] = await Promise.all([
-      marineUrl ? fetchJsonWithTimeout(marineUrl, { timeoutMs: 8000 }) : Promise.resolve(null),
-      fetchJsonWithTimeout(forecastUrl, { timeoutMs: 8000 }),
+      marineUrl ? fetchJsonWithTimeout(marineUrl, { forceRefresh, timeoutMs: 8000 }) : Promise.resolve(null),
+      forecastUrl ? fetchJsonWithTimeout(forecastUrl, { forceRefresh, timeoutMs: 8000 }) : Promise.resolve(null),
     ]);
     raw = {
-      tideSeries: marineRes?.data?.hourly?.sea_level_height_msl || null,
-      forecastHourly: forecastRes?.data?.hourly || null,
+      tideSeries: raw?.tideSeries || marineRes?.data?.hourly?.sea_level_height_msl || null,
+      forecastHourly: raw?.forecastHourly || forecastRes?.data?.hourly || null,
     };
-    ENV_CACHE.set(key, raw);
+    if ((!hasTide || raw.tideSeries) && raw.forecastHourly) {
+      ENV_CACHE.set(key, raw);
+    } else if (raw.tideSeries || raw.forecastHourly) {
+      ENV_CACHE.set(key, raw);
+    }
   }
 
   return {

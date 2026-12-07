@@ -16,6 +16,7 @@ import sqlite3
 import sys
 from collections import defaultdict, deque
 from datetime import date, timedelta
+from itertools import groupby
 from pathlib import Path
 
 import lightgbm as lgb
@@ -1183,7 +1184,18 @@ def build_race_features(
     return X
 
 
-def load_races_from_db(db_path: Path) -> list[tuple[dict, list[dict]]]:
+def causal_races(races, state, freeze_from=None):
+    """All fields on a date see the state available before that date."""
+    for day, group in groupby(races, key=lambda row: row[0]["race_date"]):
+        rows = list(group)
+        yield from rows
+        if freeze_from is None or day < freeze_from:
+            ordinal = date.fromisoformat(day).toordinal()
+            for race, entries in rows:
+                state.update_race(race, entries, ordinal)
+
+
+def load_races_from_db(db_path: Path, include_nonfinish=False) -> list[tuple[dict, list[dict]]]:
     con = sqlite3.connect(db_path)
     con.row_factory = sqlite3.Row
     horses_map = {
@@ -1209,13 +1221,14 @@ def load_races_from_db(db_path: Path) -> list[tuple[dict, list[dict]]]:
 
     out = []
     for race in races_rows:
-        ents = [e for e in ents_by_race.get(race["race_id"], []) if e["finish"] is not None]
+        ents = [e for e in ents_by_race.get(race["race_id"], []) if e["finish"] is not None or
+                (include_nonfinish and e["finish_status"] in ("中止", "失格"))]
         if len(ents) >= 5:
             out.append((race, ents))
     return out
 
 
-def build_latest_snapshots(db_path: Path, before_date: str | None = None):
+def build_latest_snapshots(db_path: Path, before_date: str | None = None, *, with_course_biases=False):
     """Run causal walk-forward replay strictly before before_date and return snapshot callable."""
     races = load_races_from_db(db_path)
     wf = WalkForwardState()
@@ -1237,6 +1250,12 @@ def build_latest_snapshots(db_path: Path, before_date: str | None = None):
             direction=hdr.get("direction") or "",
         )
 
+    if with_course_biases:
+        def course_biases(hdr):
+            surf = SURF_MAP.get(hdr["surface"], 0)
+            gate, style = wf.get_course_biases(hdr["jyo"], surf, dist_band(hdr["distance"] or 1600))
+            return [*gate, *style]
+        return _snap_entry, course_biases
     return _snap_entry
 
 
@@ -1677,9 +1696,168 @@ def predict_race_win(X: np.ndarray, w: np.ndarray, trees: list[list]) -> tuple[n
     return logits, e / float(np.sum(e))
 
 
-def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, champion_eval: Path | None):
+def day_clustered_ci95(diffs: np.ndarray, race_dates: list[str], draws: int = 1000) -> list[float]:
+    """Day-clustered bootstrap 95% confidence interval for paired per-race loss differences."""
+    by_day: dict[str, list[float]] = defaultdict(list)
+    for dt, val in zip(race_dates, diffs):
+        by_day[dt].append(float(val))
+    groups = [np.asarray(v, dtype=np.float64) for v in by_day.values()]
+    if not groups:
+        return [0.0, 0.0]
+    rng = np.random.default_rng(0)
+    boots = np.empty(draws, dtype=np.float64)
+    n_g = len(groups)
+    for b in range(draws):
+        pick = rng.integers(0, n_g, n_g)
+        boots[b] = sum(groups[i].sum() for i in pick) / sum(len(groups[i]) for i in pick)
+    lo, hi = np.quantile(boots, [0.025, 0.975])
+    return [round(float(lo), 6), round(float(hi), 6)]
+
+
+def score_jra_model(model_params: dict, races: list[dict], mode: str) -> dict:
+    """Evaluate a v3 JRA model on a fixed race slice for 'pre' or 'live' mode."""
+    blk = model_params[mode]
+    x_key = "X_live" if mode == "live" else "X_pre"
+    w = np.asarray(blk["w"], dtype=np.float64)
+    trees = blk.get("trees") or []
+    b2, w2 = float(blk["b2"]), np.asarray(blk["w2"], dtype=np.float64)
+    b3, w3 = float(blk["b3"]), np.asarray(blk["w3"], dtype=np.float64)
+    heads = blk["rank_heads"]
+
+    X_list = [d[x_key] for d in races]
+    X_all = np.vstack(X_list)
+    lin_all = X_all @ w
+    if trees:
+        lin_all = lin_all + eval_trees_batch(trees, X_all)
+    s2_all = b2 + X_all @ w2
+    s3_all = b3 + X_all @ w3
+
+    probs_list = []
+    win_losses = []
+    rank_items = []
+    off = 0
+    for d, X in zip(races, X_list):
+        k = len(X)
+        wl = lin_all[off : off + k]
+        wl = wl - float(np.mean(wl))
+        m = float(np.max(wl))
+        e = np.exp(wl - m)
+        wp = e / float(np.sum(e))
+        probs_list.append(wp)
+        win_losses.append(-math.log(max(1e-12, float(wp[d["winner_idx"]]))))
+
+        s2 = s2_all[off : off + k]
+        s2 = s2 - float(np.mean(s2))
+        s3 = s3_all[off : off + k]
+        s3 = s3 - float(np.mean(s3))
+        off += k
+        rank_items.append({
+            "win_logits": wl,
+            "s2": s2,
+            "s3": s3,
+            "win": wp,
+            "gate_pct": X[:, 0],
+            "run_style": np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
+            "order": d["order"],
+        })
+
+    win_ev = evaluate_win_predictions(races, probs_list)
+    rank_ev, tri_losses = evaluate_rank_heads(rank_items, heads, return_losses=True)
+    return {
+        "win": win_ev,
+        "rank": rank_ev,
+        "win_losses": np.asarray(win_losses, dtype=np.float64),
+        "tri_losses": tri_losses,
+    }
+
+
+def evaluate_jra_promotion(
+    champion_model: dict,
+    champion_eval: dict,
+    candidate_model: dict,
+    dataset: list[dict],
+    test_cutoff: str,
+    *,
+    min_races: int = 150,
+) -> tuple[bool, str, dict]:
+    """Compare incumbent Champion vs Challenger on strictly mutually-untouched same-race window."""
+    if not champion_model or champion_model.get("as_of", "") > candidate_model["as_of"]:
+        raise ValueError("Champion is newer than this history")
+    if champion_model.get("features") != candidate_model.get("features"):
+        raise ValueError("Champion feature schema differs from candidate")
+
+    champ_used = champion_model.get("data_used_until")
+    if not champ_used:
+        old_cal = champion_eval.get("cal") if isinstance(champion_eval, dict) else None
+        if isinstance(old_cal, list) and len(old_cal) >= 2 and old_cal[1]:
+            champ_used = str(old_cal[1])
+        else:
+            champ_used = (date.fromisoformat(champion_model["as_of"]) - timedelta(days=75)).isoformat()
+    cand_used = candidate_model["data_used_until"]
+    barrier = max(champ_used, cand_used)
+
+    promo_pool = [d for d in dataset if barrier < d["race_date"] < test_cutoff]
+    details = {
+        "champion_used_until": champ_used,
+        "candidate_used_until": cand_used,
+        "barrier": barrier,
+        "test_cutoff": test_cutoff,
+        "n_races": len(promo_pool),
+        "modes": {},
+    }
+    if len(promo_pool) < min_races:
+        return (
+            False,
+            f"hold_insufficient_independent_window ({len(promo_pool)}R < {min_races}R; barrier={barrier})",
+            details,
+        )
+
+    dates_p = [d["race_date"] for d in promo_pool]
+    details["window"] = [dates_p[0], dates_p[-1]]
+    failures = []
+    for mode in ("pre", "live"):
+        ch = score_jra_model(champion_model, promo_pool, mode)
+        ca = score_jra_model(candidate_model, promo_pool, mode)
+        win_ci = day_clustered_ci95(ca["win_losses"] - ch["win_losses"], dates_p)
+        tri_ci = day_clustered_ci95(ca["tri_losses"] - ch["tri_losses"], dates_p)
+
+        ch_w, ca_w = ch["win"], ca["win"]
+        ch_r, ca_r = ch["rank"], ca["rank"]
+        details["modes"][mode] = {
+            "champ_race_ll": ch_w["race_ll"], "cand_race_ll": ca_w["race_ll"], "win_diff_ci95": win_ci,
+            "champ_win_ece": ch_w["ece"], "cand_win_ece": ca_w["ece"],
+            "champ_top2_ece": ch_r["top2_ece"], "cand_top2_ece": ca_r["top2_ece"],
+            "champ_top3_ece": ch_r["top3_ece"], "cand_top3_ece": ca_r["top3_ece"],
+            "champ_top2_brier": ch_r["top2_brier"], "cand_top2_brier": ca_r["top2_brier"],
+            "champ_top3_brier": ch_r["top3_brier"], "cand_top3_brier": ca_r["top3_brier"],
+            "champ_3t_ll": ch_r["trifecta_ll"], "cand_3t_ll": ca_r["trifecta_ll"], "tri_diff_ci95": tri_ci,
+        }
+
+        if ca_w["race_ll"] - ch_w["race_ll"] > 0.0050 or win_ci[0] > 0:
+            failures.append(f"{mode}.race_ll({ca_w['race_ll']:.5f}>{ch_w['race_ll']:.5f},ci={win_ci})")
+        if ca_w["ece"] > 0.012 or ca_w["ece"] - ch_w["ece"] > 0.004:
+            failures.append(f"{mode}.win_ece({ca_w['ece']:.4f} vs {ch_w['ece']:.4f})")
+        if (
+            ca_r["top2_ece"] > 0.018 or ca_r["top3_ece"] > 0.018
+            or ca_r["top2_brier"] - ch_r["top2_brier"] > 0.003
+            or ca_r["top3_brier"] - ch_r["top3_brier"] > 0.003
+        ):
+            failures.append(
+                f"{mode}.place_cal(t2_ece={ca_r['top2_ece']:.4f},t3_ece={ca_r['top3_ece']:.4f},"
+                f"t2_br={ca_r['top2_brier']:.4f}vs{ch_r['top2_brier']:.4f},t3_br={ca_r['top3_brier']:.4f}vs{ch_r['top3_brier']:.4f})"
+            )
+        if ca_r["trifecta_ll"] - ch_r["trifecta_ll"] > 0.015 or tri_ci[0] > 0:
+            failures.append(f"{mode}.3t_ll({ca_r['trifecta_ll']:.5f}>{ch_r['trifecta_ll']:.5f},ci={tri_ci})")
+
+    if failures:
+        return False, "kept_champion_guard: " + "; ".join(failures), details
+    lv = details["modes"]["live"]
+    return True, f"promoted_v{MODEL_VERSION}_independent ({len(promo_pool)}R live_ll={lv['cand_race_ll']:.5f} vs {lv['champ_race_ll']:.5f})", details
+
+
+def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, champion_eval: Path | None, promo_days: int = 35):
     work_dir.mkdir(parents=True, exist_ok=True)
-    races = load_races_from_db(db_path)
+    races = load_races_from_db(db_path, include_nonfinish=True)
     if len(races) < 300:
         raise RuntimeError(f"Need at least 300 races to train, found {len(races)}")
 
@@ -1687,12 +1865,13 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     max_date = date.fromisoformat(all_dates[-1])
     min_date = date.fromisoformat(all_dates[0])
     test_cutoff = (max_date - timedelta(days=test_days)).isoformat()
-    cal_cutoff = (max_date - timedelta(days=test_days + cal_days)).isoformat()
+    promo_cutoff = (max_date - timedelta(days=test_days + promo_days)).isoformat()
+    cal_cutoff = (max_date - timedelta(days=test_days + promo_days + cal_days)).isoformat()
     warmup_cutoff = (min_date + timedelta(days=min(75, max(20, (max_date - min_date).days // 6)))).isoformat()
 
     print(
         f"Walk-forward replay v{MODEL_VERSION} ({N_FEATURES} features): {len(races):,} races ({all_dates[0]}..{all_dates[-1]}) | "
-        f"warmup<{warmup_cutoff} | cal>={cal_cutoff} | test>={test_cutoff}",
+        f"warmup<{warmup_cutoff} | cal>={cal_cutoff} | promo>={promo_cutoff} | test>={test_cutoff}",
         flush=True,
     )
 
@@ -1700,7 +1879,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     dataset = []
     rng = np.random.default_rng(20261205)
 
-    for race, ents in races:
+    for race, ents in causal_races(races, wf, test_cutoff):
         rdate = race["race_date"]
         rday = date.fromisoformat(rdate).toordinal()
         surf = SURF_MAP.get(race["surface"], 0)
@@ -1734,13 +1913,13 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                     e["horse_weight"],
                     e["weight_diff"],
                 ])
-                fin_list.append((e["finish"], idx))
+                fin_list.append((e["finish"] if e["finish"] is not None else 99, idx))
                 if e["finish"] == 1 and winner_idx is None:
                     winner_idx = idx
 
             fin_list.sort(key=lambda x: (x[0], x[1]))
             order = [idx for _, idx in fin_list[:3]]
-            if winner_idx is not None and len(order) >= 3:
+            if [fin for fin, _ in fin_list if fin <= 3] == [1, 2, 3]:
                 X_pre = build_race_features(race_ctx, raw_entries, snaps, live_weight=False)
                 mask_hw = (rdate < cal_cutoff) and (rng.random() < 0.15)
                 X_live = build_race_features(race_ctx, raw_entries, snaps, live_weight=(not mask_hw))
@@ -1774,12 +1953,11 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                     "fav_hit": 1 if fav_idx == winner_idx else 0,
                 })
 
-        wf.update_race(race, ents, rday)
-
     tr_races = [d for d in dataset if d["race_date"] < cal_cutoff]
-    cal_races = [d for d in dataset if cal_cutoff <= d["race_date"] < test_cutoff]
+    cal_races = [d for d in dataset if cal_cutoff <= d["race_date"] < promo_cutoff]
+    promo_races = [d for d in dataset if promo_cutoff <= d["race_date"] < test_cutoff]
     te_races = [d for d in dataset if d["race_date"] >= test_cutoff]
-    print(f"Split: train={len(tr_races):,}R | cal={len(cal_races):,}R | frozen_test={len(te_races):,}R", flush=True)
+    print(f"Split: train={len(tr_races):,}R | cal={len(cal_races):,}R | promo={len(promo_races):,}R | frozen_test={len(te_races):,}R", flush=True)
 
     tr_Xp, tr_m, tr_y = _pack_variable_races([d["X_pre"] for d in tr_races], [d["winner_idx"] for d in tr_races])
     ca_Xp, ca_m, ca_y = _pack_variable_races([d["X_pre"] for d in cal_races], [d["winner_idx"] for d in cal_races])
@@ -2009,65 +2187,11 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             "live_3t_ll": rk_l["trifecta_ll"],
         })
 
-    # Champion/Challenger promotion gate
-    promoted = True
-    promo_reason = f"initial_champion_v{MODEL_VERSION}"
-    if champion_eval and champion_eval.exists():
-        try:
-            old = json.loads(champion_eval.read_text(encoding="utf-8"))
-            old_ll = (old.get("models") or {}).get("live_deployed", {}).get("race_ll")
-            old_ver = old.get("model_version", 1)
-            new_ll = ablation_eval["live_deployed"]["race_ll"]
-            if old_ver == MODEL_VERSION and old_ll is not None and new_ll > old_ll + 0.03:
-                promoted = False
-                promo_reason = f"kept_champion_guard ({new_ll:.5f} vs {old_ll:.5f})"
-            else:
-                promo_reason = f"promoted_v{MODEL_VERSION} ({new_ll:.5f} vs v{old_ver}:{old_ll:.5f})" if old_ll else f"promoted_v{MODEL_VERSION}"
-        except Exception:
-            promo_reason = f"promoted_v{MODEL_VERSION}"
-
-    # Build Parity Test Fixtures
-    parity_fixtures = []
-    pick_idxs = np.linspace(0, len(te_races) - 1, min(10, len(te_races)), dtype=int).tolist()
-    for pi in pick_idxs:
-        d = te_races[pi]
-        for live_flag in (False, True):
-            X = build_race_features(d["race_ctx"], d["entries"], d["snaps"], live_weight=live_flag)
-            w_u = w_live if live_flag else w_pre
-            t_u = live_trees if live_flag else pre_trees
-            b2_u, w2_u = (b2_live, w2_live) if live_flag else (b2_pre, w2_pre)
-            b3_u, w3_u = (b3_live, w3_live) if live_flag else (b3_pre, w3_pre)
-            h_u = live_heads if live_flag else pre_heads
-
-            wl, wp = predict_race_win(X, w_u, t_u)
-            s2 = b2_u + X @ w2_u
-            s2 = s2 - float(np.mean(s2))
-            s3 = b3_u + X @ w3_u
-            s3 = s3 - float(np.mean(s3))
-            rdist = race_rank_distribution(
-                wl, s2, s3, wp, X[:, 0],
-                np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
-                h_u,
-            )
-            tris_top = sorted(rdist["trifecta"], key=lambda x: -x[3])[:5]
-            parity_fixtures.append({
-                "race_id": d["race_id"],
-                "live": live_flag,
-                "race_ctx": d["race_ctx"],
-                "entries": d["entries"],
-                "snaps": d["snaps"],
-                "expected": {
-                    "win": [round(float(x), 12) for x in rdist["win"]],
-                    "top2": [round(float(x), 12) for x in rdist["top2"]],
-                    "top3": [round(float(x), 12) for x in rdist["top3"]],
-                    "top5_tri": [[a, b, c, round(float(p), 12)] for a, b, c, p in tris_top],
-                },
-            })
-
     as_of = all_dates[-1]
     model_params = {
         "version": MODEL_VERSION,
         "as_of": as_of,
+        "data_used_until": cal_races[-1]["race_date"],
         "features": FEATURE_NAMES,
         "pre": {
             "engine": pre_engine,
@@ -2092,6 +2216,65 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         "rank_active": rank_active,
     }
 
+    # Independent Champion/Challenger multi-metric promotion gate (mutually untouched window)
+    promoted = True
+    promo_reason = f"initial_champion_v{MODEL_VERSION}"
+    promo_details = None
+    if champion_eval and champion_eval.exists():
+        try:
+            old = json.loads(champion_eval.read_text(encoding="utf-8"))
+            old_ver = old.get("model_version", 1)
+            if old_ver == MODEL_VERSION:
+                champion = json.loads(champion_eval.with_name("model_params.json").read_text(encoding="utf-8"))
+                promoted, promo_reason, promo_details = evaluate_jra_promotion(
+                    champion, old, model_params, dataset, test_cutoff
+                )
+            else:
+                promo_reason = f"promoted_v{MODEL_VERSION} (upgrade from v{old_ver})"
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError("Cannot verify the JRA promotion baseline") from exc
+
+    # Build Parity Test Fixtures
+    parity_fixtures = []
+    pick_idxs = np.linspace(0, len(te_races) - 1, min(10, len(te_races)), dtype=int).tolist()
+    for pi in pick_idxs:
+        d = te_races[pi]
+        for live_flag in (False, True):
+            eff_live = live_flag and len(d["entries"]) > 0 and all(
+                e[8] is not None and 340 <= e[8] <= 640 for e in d["entries"]
+            )
+            X = build_race_features(d["race_ctx"], d["entries"], d["snaps"], live_weight=eff_live)
+            w_u = w_live if eff_live else w_pre
+            t_u = live_trees if eff_live else pre_trees
+            b2_u, w2_u = (b2_live, w2_live) if eff_live else (b2_pre, w2_pre)
+            b3_u, w3_u = (b3_live, w3_live) if eff_live else (b3_pre, w3_pre)
+            h_u = live_heads if eff_live else pre_heads
+
+            wl, wp = predict_race_win(X, w_u, t_u)
+            s2 = b2_u + X @ w2_u
+            s2 = s2 - float(np.mean(s2))
+            s3 = b3_u + X @ w3_u
+            s3 = s3 - float(np.mean(s3))
+            rdist = race_rank_distribution(
+                wl, s2, s3, wp, X[:, 0],
+                np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
+                h_u,
+            )
+            parity_fixtures.append({
+                "race_id": d["race_id"],
+                "live": live_flag,
+                "expected_mode": "live" if eff_live else "pre",
+                "race_ctx": d["race_ctx"],
+                "entries": d["entries"],
+                "snaps": d["snaps"],
+                "expected": {
+                    "win": [round(float(x), 12) for x in rdist["win"]],
+                    "top2": [round(float(x), 12) for x in rdist["top2"]],
+                    "top3": [round(float(x), 12) for x in rdist["top3"]],
+                    "trifecta": rdist["trifecta"],
+                },
+            })
+
     con = sqlite3.connect(db_path)
     n_tot_races = con.execute("SELECT COUNT(*) FROM races").fetchone()[0]
     n_tot_entries = con.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
@@ -2101,11 +2284,14 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
 
     model_eval = {
         "model_version": MODEL_VERSION,
+        "history_frozen": True,
         "history": [all_dates[0], all_dates[-1]],
         "train": [tr_races[0]["race_date"], tr_races[-1]["race_date"]],
         "cal": [cal_races[0]["race_date"], cal_races[-1]["race_date"]],
+        "promo": [promo_races[0]["race_date"], promo_races[-1]["race_date"]] if promo_races else None,
         "test": [te_races[0]["race_date"], te_races[-1]["race_date"]],
         "train_races": len(tr_races) + len(cal_races),
+        "promo_races": len(promo_races),
         "test_races": len(te_races),
         "market_fav_top1": fav_acc,
         "models": ablation_eval,
@@ -2123,6 +2309,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             "reason": promo_reason,
             "pre_engine": pre_engine,
             "live_engine": live_engine,
+            "independent": promo_details,
         },
         "assets": {
             "races": n_tot_races,
@@ -2151,7 +2338,8 @@ def run_verify_model(model_path: Path, work_dir: Path):
     rng = np.random.default_rng(777)
     fixtures = []
     for n_h in (8, 12, 16, 18):
-        for live_flag in (False, True):
+        for mode_case in ("pre", "live_full", "live_partial"):
+            live_flag = mode_case != "pre"
             race_ctx = [
                 int(rng.integers(0, 2)),
                 int(rng.choice([1200, 1600, 1800, 2000, 2400])),
@@ -2169,7 +2357,7 @@ def run_verify_model(model_path: Path, work_dir: Path):
             snaps = []
             for u in range(1, n_h + 1):
                 waku = min(8, 1 + (u - 1) * 8 // n_h)
-                has_w = live_flag and (u % 5 != 0)
+                has_w = (mode_case == "live_full") or (mode_case == "live_partial" and (u % 5 != 0))
                 entries.append([
                     u, waku, int(rng.integers(0, 3)), int(rng.integers(2, 8)),
                     float(rng.choice([53.0, 55.0, 56.0, 57.0, 58.0])),
@@ -2208,8 +2396,11 @@ def run_verify_model(model_path: Path, work_dir: Path):
                     "t": [round(float(rng.normal(0, 0.3)), 4) for _ in range(5)],
                     "s": [round(float(rng.normal(0, 0.3)), 4) for _ in range(7)],
                 })
-            X = build_race_features(race_ctx, entries, snaps, live_weight=live_flag)
-            blk = mp["live"] if live_flag else mp["pre"]
+            eff_live = live_flag and len(entries) > 0 and all(
+                e[8] is not None and 340 <= e[8] <= 640 for e in entries
+            )
+            X = build_race_features(race_ctx, entries, snaps, live_weight=eff_live)
+            blk = mp["live"] if eff_live else mp["pre"]
             w_u = np.asarray(blk["w"], dtype=np.float64)
             wl, wp = predict_race_win(X, w_u, blk["trees"])
             s2 = float(blk["b2"]) + X @ np.asarray(blk["w2"], dtype=np.float64)
@@ -2221,10 +2412,10 @@ def run_verify_model(model_path: Path, work_dir: Path):
                 np.array([sn["h"][10] for sn in snaps], dtype=np.float64),
                 blk["rank_heads"],
             )
-            tris_top = sorted(rdist["trifecta"], key=lambda x: -x[3])[:5]
             fixtures.append({
-                "race_id": f"synth_{n_h}_{int(live_flag)}",
+                "race_id": f"synth_{n_h}_{mode_case}",
                 "live": live_flag,
+                "expected_mode": "live" if eff_live else "pre",
                 "race_ctx": race_ctx,
                 "entries": entries,
                 "snaps": snaps,
@@ -2232,7 +2423,7 @@ def run_verify_model(model_path: Path, work_dir: Path):
                     "win": [round(float(x), 12) for x in rdist["win"]],
                     "top2": [round(float(x), 12) for x in rdist["top2"]],
                     "top3": [round(float(x), 12) for x in rdist["top3"]],
-                    "top5_tri": [[a, b, c, round(float(p), 12)] for a, b, c, p in tris_top],
+                    "trifecta": rdist["trifecta"],
                 },
             })
     pf = work_dir / "parity.json"
@@ -2241,10 +2432,11 @@ def run_verify_model(model_path: Path, work_dir: Path):
 
 
 def main():
-    cli = argparse.ArgumentParser(description="Train JRA zero-leakage PL3 CondLogit + Residual GBDT + Rank models (v2)")
+    cli = argparse.ArgumentParser(description="Train JRA zero-leakage PL3 CondLogit + Residual GBDT + Rank models (v3)")
     cli.add_argument("--db", default=".work/jra_history.sqlite", type=Path)
     cli.add_argument("--work", default=".work/jra", type=Path)
-    cli.add_argument("--test-days", default=75, type=int)
+    cli.add_argument("--test-days", default=60, type=int)
+    cli.add_argument("--promo-days", default=35, type=int)
     cli.add_argument("--cal-days", default=45, type=int)
     cli.add_argument("--champion-eval", default=None, type=Path)
     cli.add_argument("--verify-model", default=None, type=Path)
@@ -2252,7 +2444,7 @@ def main():
     if args.verify_model:
         run_verify_model(args.verify_model, args.work)
     else:
-        run_training(args.db, args.work, args.test_days, args.cal_days, args.champion_eval)
+        run_training(args.db, args.work, args.test_days, args.cal_days, args.champion_eval, promo_days=args.promo_days)
 
 
 if __name__ == "__main__":

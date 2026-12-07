@@ -24,6 +24,7 @@ from train_jra import (
     _rec_rate_logit,
     dist_band,
     load_races_from_db,
+    causal_races,
 )
 
 COURSE_NOTES = {
@@ -131,7 +132,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
     all_dates = [r["race_date"] for r, _ in races]
     max_day_ord = date.fromisoformat(all_dates[-1]).toordinal()
 
-    for race, ents in races:
+    for race, ents in causal_races(races, wf):
         rdate = race["race_date"]
         rday = date.fromisoformat(rdate).toordinal()
         jyo = race["jyo"]
@@ -164,7 +165,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
                     "title": race["title"], "grade": race["grade"], "surf": race["surface"],
                     "dir": race.get("direction") or "", "dist": dist, "cond": cond,
                     "wtc": race.get("weight_cond") or "", "prize": race.get("prize1"),
-                    "horses": preset_horses,
+                    "horses": preset_horses, "biases": [*gb, *sb],
                 },
             })
 
@@ -316,7 +317,6 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
                     sa["debut"][1] += w_flag
                     sa["debut"][2] += t3_flag
 
-        wf.update_race(race, ents, rday)
 
     pct = lambda num, den: round(100.0 * num / den, 1) if den > 0 else 0.0
     r4 = lambda x: round(float(x), 4)
@@ -580,6 +580,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
             "active_sires": len(sires_out),
             "active_trainers": len(trainers_out),
             "model_as_of": model_as_of,
+            "features_as_of": all_dates[-1],
             "source": "JRA公式 (www.jra.go.jp)",
         },
         "courses": courses_out,
@@ -604,7 +605,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
         recent_dates = sorted(set(all_dates))[-2:]
         days_fb: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
         wf_fb = WalkForwardState()
-        for race, ents in races:
+        for race, ents in causal_races(races, wf_fb):
             rdate = race["race_date"]
             rday = date.fromisoformat(rdate).toordinal()
             jyo = race["jyo"]
@@ -638,13 +639,13 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
                     "dir": race["direction"], "dist": dist, "wth": race["weather"],
                     "cond": race["track_cond"] or "良", "age": race["age_cond"],
                     "wtc": race["weight_cond"], "prize": race["prize1"], "horses": horses_fb,
+                    "biases": [v for group in wf_fb.get_course_biases(jyo, surf, dist_band(dist)) for v in group],
                     "result": {
                         "podium": podium, "payouts": pj.get("payouts", {}),
                         "first_3f": race.get("first_3f"), "last_3f": race.get("last_3f"),
                         "result_cname": pj.get("result_cname", ""),
                     },
                 })
-            wf_fb.update_race(race, ents, rday)
         fb_payload = {
             "updated_at": f"{recent_dates[-1]} (JRA公式実績ベース)",
             "source": "JRA公式 (www.jra.go.jp)",

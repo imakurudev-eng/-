@@ -64,11 +64,17 @@ jobs:
             gh release download jra-history-snapshot -p jra_history.sqlite.gz -D .work || echo "::warning::No JRA release snapshot yet"
           fi
       - name: Unpack SQLite history
-        run: bash scripts/jra/jra_history_cache.sh unpack
+        run: |
+          bash scripts/jra/jra_history_cache.sh unpack
+          if [ "$PHASE" != backfill ] && [ ! -s .work/jra_history.sqlite ]; then
+            echo "::error::No JRA history restored from cache or Release"
+            exit 1
+          fi
       - name: Publish live JRA racecards (出馬表)
         if: env.PHASE == 'racecard'
         run: |
           python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --output jra/data/today_races.json
+          bash scripts/jra/jra_history_cache.sh pack
       - name: Backfill official JRA history & pedigrees (polite chunked newest-first)
         if: env.PHASE == 'backfill'
         run: |
@@ -86,7 +92,7 @@ jobs:
           python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --output jra/data/today_races.json || echo "::warning::Live racecard refresh skipped"
           bash scripts/jra/jra_history_cache.sh pack
       - name: Store rolling JRA SQLite cache
-        if: env.PHASE == 'evening' || env.PHASE == 'backfill'
+        if: env.PHASE == 'racecard' || env.PHASE == 'evening' || env.PHASE == 'backfill'
         uses: actions/cache/save@v4
         with:
           path: .work/jra_history.sqlite.gz
@@ -112,6 +118,7 @@ jobs:
             python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
             node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
           fi
+      - run: python scripts/check_web_size.py
       - name: Commit verified JRA data
         id: commit
         run: |
@@ -124,7 +131,7 @@ jobs:
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Update JRA ${PHASE} data [skip ci]"
-            git push origin HEAD:main
+            bash scripts/push_data.sh boatrace/data
           fi
           echo 'publish=true' >> "$GITHUB_OUTPUT"
 
@@ -160,11 +167,14 @@ jobs:
         run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
       - name: Verify both BOATRATE & TURFRATE and stage Pages root
         run: |
+          python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/br_parity"
+          node scripts/verify_parity.mjs "$RUNNER_TEMP/br_parity/parity.json"
           node --check boatrace/app.js
           node --check jra/app.js
           node --check jra/race-model.mjs
           python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
           node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
+          python scripts/check_web_size.py
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"

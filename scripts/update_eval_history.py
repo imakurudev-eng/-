@@ -23,8 +23,9 @@ def update_history(work: Path, output: Path):
 
     # Merge per-day zero-leakage test breakdown (keep up to 180 most recent days)
     by_date = {row["date"]: row for row in (history.get("daily") or []) if isinstance(row, dict) and row.get("date")}
-    for row in report.get("daily_test") or []:
-        by_date[row["date"]] = row
+    if report.get("promotion", {}).get("promoted", True):
+        for row in report.get("daily_test") or []:
+            by_date[row["date"]] = row
     daily = [by_date[d] for d in sorted(by_date)[-180:]]
 
     # Compute 7-day rolling summary for dashboard header

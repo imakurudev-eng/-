@@ -8,7 +8,16 @@ archive=.work/jra_history.sqlite.gz
 case "${1:-}" in
   unpack)
     if [ -f "$archive" ] && [ ! -f "$db" ]; then
-      gzip -dc "$archive" > "$db"
+      gzip -dc "$archive" > "$db.tmp"
+      python3 - "$db.tmp" <<'PYTHON'
+import sqlite3
+import sys
+with sqlite3.connect(sys.argv[1]) as db:
+    if db.execute("PRAGMA quick_check").fetchone() != ("ok",):
+        raise SystemExit("JRA SQLite quick_check failed")
+    db.execute("SELECT race_id FROM races LIMIT 1").fetchone()
+PYTHON
+      mv "$db.tmp" "$db"
       ls -lh "$db"
     fi
     ;;

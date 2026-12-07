@@ -745,6 +745,9 @@ class History:
             rec[7] = rec[7] * d_f + is_f
 
 
+REFUND_FINISH_PREFIXES = ("F", "L", "K")
+
+
 def joined_race(program, result, counters):
     if not program:
         counters["without_program"] += 1
@@ -753,6 +756,9 @@ def joined_race(program, result, counters):
     k = {r[1]: r for r in result["boats"]}
     if b.keys() != k.keys() or len(b) != 6:
         counters["not_exact_join"] += 1
+        return None
+    if any(isinstance(r[2], str) and r[2].startswith(REFUND_FINISH_PREFIXES) for r in k.values()):
+        counters["refund_race"] += 1
         return None
     places = Counter(r[2] for r in k.values())
     if any(places[rank] != 1 for rank in (1, 2, 3)):
@@ -1203,12 +1209,134 @@ def db_asset_counts(db):
     }
 
 
-def train(db, fan, champion_eval=None):
+def score_boat_model(model, x_sub, place_sub, pv_courses_sub, prior_logits, prior_log_win, mode):
+    """Evaluate a v6 BOATRATE model on a fixed race slice for 'pre' or 'live' mode."""
+    is_live = mode == "live"
+    cols = model["live_cols"] if is_live else model["pre_cols"]
+    w_key = "live_weights" if is_live else "pre_race_weights"
+    ww_key = "live_win_weights" if is_live else "pre_win_weights"
+    t_key = "live_win_temp" if is_live else "pre_win_temp"
+    gb_key = "live_gbdt" if is_live else "pre_gbdt"
+    xr = np.ascontiguousarray(x_sub[..., cols], dtype=np.float64)
+    z = np.einsum("rctf,ctf->rct", xr, np.asarray(model[w_key], dtype=np.float64)) + prior_logits
+    wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + prior_log_win
+    gb = model[gb_key]
+    if gb.get("trees") and gb.get("alpha", 0.0) > 0.0:
+        wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(x_sub, cols)).reshape(-1, 6)
+    wl = model[t_key] * wl
+    win = softmax(wl, axis=1)
+    crs = pv_courses_sub if is_live else None
+    tickets = rank.distribution_v5(z, wl, win, model["rank_heads"][mode], courses=crs)
+    rstats, tri_loss = rank.rank_scores(tickets, place_sub, include_bins=False)
+    marginals = rank.marginal(tickets)
+    marg = {t: metrics(marginals[:, :, i], place_sub, i) for i, t in enumerate(TARGETS)}
+    y_win = (place_sub == 1).astype(np.float64)
+    p_win = np.clip(marginals[:, :, 0], 1e-7, 1.0 - 1e-7)
+    win_loss_per_race = -np.mean(y_win * np.log(p_win) + (1.0 - y_win) * np.log(1.0 - p_win), axis=1)
+    return {
+        "tickets": tickets,
+        "rank": rstats,
+        "marginal": marg,
+        "win_loss": win_loss_per_race,
+        "tri_loss": tri_loss,
+    }
+
+
+def evaluate_boat_promotion(
+    champion_model,
+    candidate_model,
+    x,
+    place,
+    dates,
+    pv_courses,
+    prior_logits,
+    prior_log_win,
+    cutoff,
+    *,
+    min_races=1500,
+):
+    """Compare incumbent Champion vs Challenger on strictly mutually-untouched same-race window."""
+    if not champion_model or champion_model.get("as_of", "") > candidate_model["as_of"]:
+        raise ValueError("A matching champion (as_of <= candidate as_of) is required to evaluate promotion")
+    if champion_model.get("features") != candidate_model.get("features"):
+        raise ValueError("Champion feature schema differs from candidate")
+
+    champ_used = champion_model.get("data_used_until")
+    if not champ_used:
+        # Legacy v6 champions selected architectures on [as_of-119d .. as_of-60d]
+        champ_used = (date.fromisoformat(champion_model["as_of"]) - timedelta(days=60)).isoformat()
+    cand_used = candidate_model["data_used_until"]
+    barrier = max(champ_used, cand_used)
+
+    promo_mask = (dates > barrier) & (dates < cutoff)
+    n_promo = int(promo_mask.sum())
+    details = {
+        "champion_used_until": champ_used,
+        "candidate_used_until": cand_used,
+        "barrier": barrier,
+        "cutoff": cutoff,
+        "n_races": n_promo,
+        "modes": {},
+    }
+    if n_promo < min_races:
+        return (
+            False,
+            f"hold_insufficient_independent_window ({n_promo}R < {min_races}R; barrier={barrier})",
+            details,
+        )
+
+    x_p = x[promo_mask]
+    y_p = place[promo_mask]
+    d_p = dates[promo_mask]
+    c_p = pv_courses[promo_mask]
+    details["window"] = [str(d_p[0]), str(d_p[-1])]
+
+    failures = []
+    for mode in ("pre", "live"):
+        ch = score_boat_model(champion_model, x_p, y_p, c_p, prior_logits, prior_log_win, mode)
+        ca = score_boat_model(candidate_model, x_p, y_p, c_p, prior_logits, prior_log_win, mode)
+        win_ci = rank.loss_interval(ca["win_loss"] - ch["win_loss"], d_p)
+        tri_ci = rank.loss_interval(ca["tri_loss"] - ch["tri_loss"], d_p)
+
+        ch_w, ca_w = ch["marginal"]["win"], ca["marginal"]["win"]
+        ch_t2, ca_t2 = ch["marginal"]["top2"], ca["marginal"]["top2"]
+        ch_t3, ca_t3 = ch["marginal"]["top3"], ca["marginal"]["top3"]
+        ch_3t, ca_3t = ch["rank"], ca["rank"]
+        ca_t15_gap = abs(ca_3t["top15_mass"] - ca_3t["top15_hit"])
+
+        details["modes"][mode] = {
+            "champ_win_ll": ch_w["log_loss"], "cand_win_ll": ca_w["log_loss"], "win_diff_ci95": win_ci,
+            "champ_win_ece": ch_w["ece"], "cand_win_ece": ca_w["ece"],
+            "champ_top2_ece": ch_t2["ece"], "cand_top2_ece": ca_t2["ece"],
+            "champ_top3_ece": ch_t3["ece"], "cand_top3_ece": ca_t3["ece"],
+            "champ_3t_ll": ch_3t["log_loss"], "cand_3t_ll": ca_3t["log_loss"], "tri_diff_ci95": tri_ci,
+            "cand_top15_gap": round(ca_t15_gap, 6),
+        }
+
+        if ca_w["log_loss"] - ch_w["log_loss"] > 0.0015 or win_ci[0] > 0:
+            failures.append(f"{mode}.win_ll({ca_w['log_loss']:.5f}>{ch_w['log_loss']:.5f},ci={win_ci})")
+        if ca_w["ece"] > 0.012 or ca_w["ece"] - ch_w["ece"] > 0.004:
+            failures.append(f"{mode}.win_ece({ca_w['ece']:.4f} vs {ch_w['ece']:.4f})")
+        if ca_t2["ece"] > 0.015 or ca_t2["ece"] - ch_t2["ece"] > 0.003:
+            failures.append(f"{mode}.top2_ece({ca_t2['ece']:.4f} vs {ch_t2['ece']:.4f})")
+        if ca_t3["ece"] > 0.018 or ca_t3["ece"] - ch_t3["ece"] > 0.003:
+            failures.append(f"{mode}.top3_ece({ca_t3['ece']:.4f} vs {ch_t3['ece']:.4f})")
+        if ca_3t["log_loss"] - ch_3t["log_loss"] > 0.005 or tri_ci[0] > 0 or ca_t15_gap > 0.020:
+            failures.append(f"{mode}.3t_ll({ca_3t['log_loss']:.5f} vs {ch_3t['log_loss']:.5f},ci={tri_ci},gap={ca_t15_gap:.4f})")
+
+    if failures:
+        return False, "regression_guard: " + "; ".join(failures), details
+    lv = details["modes"]["live"]
+    return True, f"promoted_independent ({n_promo}R live_3t={lv['cand_3t_ll']:.5f} vs {lv['champ_3t_ll']:.5f})", details
+
+
+def train(db, fan, champion_eval=None, champion_model=None):
     first, last = db.execute("SELECT MIN(race_date),MAX(race_date) FROM ingested WHERE kind='K'").fetchone()
     if first is None:
         raise RuntimeError("History is empty")
     cutoff = (date.fromisoformat(last) - timedelta(days=59)).isoformat()
     start = date.fromisoformat(cutoff)
+    promo_start = (start - timedelta(days=30)).isoformat()
     validation = (start - timedelta(days=60)).isoformat()
     calibration = (start - timedelta(days=90)).isoformat()
     base_end = (start - timedelta(days=120)).isoformat()
@@ -1243,7 +1371,7 @@ def train(db, fan, champion_eval=None):
         report[label] = {name: metrics(scored[:, :, i], test_y, i) for i, name in enumerate(TARGETS)}
 
     head_rows = (dates >= base_end) & (dates < validation)
-    check_rows = (dates >= validation) & (dates < cutoff)
+    check_rows = (dates >= validation) & (dates < promo_start)
     cal = dates[head_rows] >= calibration
     es_mask = (dates >= base_end) & (dates < calibration)
 
@@ -1411,6 +1539,8 @@ def train(db, fan, champion_eval=None):
         direct = rank.fit_heads_v5(z, wl, win, head_y, cal, courses=hd_crs)
         direct = rank.calibrate_concentration_v5(z[cal], wl[cal], win[cal], head_y[cal], direct, courses=cal_crs)
         candidates_rank[mode] = {"power": power, "direct": direct}
+        if mode == "live":
+            candidates_rank[mode]["direct_softened"] = [(np.asarray(h) * .97).tolist() for h in direct]
 
         results = {}
         validity = {}
@@ -1444,6 +1574,13 @@ def train(db, fan, champion_eval=None):
                     },
                     "marginal_ece": {t: d["marginal"][t]["ece"] for t in ("top2", "top3")},
                 }
+                if mode == "live":
+                    softer = stages["direct_softened"]
+                    ci = rank.loss_interval(loss["direct_softened"] - loss["direct"], dates[rows])
+                    validity["softening_ci95"] = ci
+                    validity["soften"] = (ci[1] < 0 and
+                        abs(softer["top15_mass"] - softer["top15_hit"]) < abs(validity["top15_gap"]) and
+                        all(softer["marginal"][t]["ece"] <= d["marginal"][t]["ece"] for t in ("top2", "top3")))
             results[phase] = stages
         selection[mode] = validity
         assessments[mode] = results
@@ -1462,9 +1599,12 @@ def train(db, fan, champion_eval=None):
     )
     active = "direct" if approved else "power"
 
+    live_head = "direct_softened" if active == "direct" and selection["live"].get("soften") else active
+    data_used_until = (date.fromisoformat(promo_start) - timedelta(days=1)).isoformat()
     model = {
         "version": 6,
         "as_of": last,
+        "data_used_until": data_used_until,
         "features": FEATURES,
         "pre_cols": PRE_COLS,
         "live_cols": LIVE_COLS,
@@ -1478,7 +1618,7 @@ def train(db, fan, champion_eval=None):
         "pre_gbdt": gbdt_payloads["pre"],
         "live_gbdt": gbdt_payloads["live"],
         "rank_method": active,
-        "rank_heads": {mode: by_name[active] for mode, by_name in candidates_rank.items()},
+        "rank_heads": {"pre": candidates_rank["pre"][active], "live": candidates_rank["live"][live_head]},
     }
 
     test_tickets = {}
@@ -1504,16 +1644,14 @@ def train(db, fan, champion_eval=None):
         marginals = rank.marginal(tickets)
         report[label] = {t: metrics(marginals[:, :, i], test_y, i) for i, t in enumerate(TARGETS)}
 
-    # Champion/Challenger regression safety guard
+    # Independent Champion/Challenger multi-metric promotion gate (mutually untouched window)
     promoted = True
     guard_reason = "promoted"
+    promo_details = None
     if champion_eval and champion_eval.get("model_version") == 6:
-        prev_ll = champion_eval.get("models", {}).get("exhibition", {}).get("win", {}).get("log_loss")
-        cur_ll = report["exhibition"]["win"]["log_loss"]
-        cur_ece = report["exhibition"]["win"]["ece"]
-        if (prev_ll is not None and cur_ll > prev_ll + 0.012) or cur_ece > 0.025:
-            promoted = False
-            guard_reason = f"regression_guard (cur_ll={cur_ll:.5f} vs prev={prev_ll}, ece={cur_ece:.4f})"
+        promoted, guard_reason, promo_details = evaluate_boat_promotion(
+            champion_model, model, x, place, dates, pv_courses, prior_logits, prior_log_win, cutoff
+        )
 
     evaluation = {
         "model_version": 6,
@@ -1530,12 +1668,15 @@ def train(db, fan, champion_eval=None):
             "reason": guard_reason,
             "pre_engine": gbdt_payloads["pre"]["engine"],
             "live_engine": gbdt_payloads["live"]["engine"],
+            "independent": promo_details,
         },
         "ranking": {
             "active": active,
             "head_start": base_end,
             "calibration_start": calibration,
             "validation_start": validation,
+            "promotion_start": promo_start,
+            "live_head": live_head,
             "selection": selection,
             "comparison": assessments,
             "deployed": policies,
@@ -1693,13 +1834,12 @@ def main():
         write_json(args.work / "parity.json", parity_fixtures(model, verification_examples(model.get("version", 3))))
         return
     champ_eval = None
+    champion_model = None
     if args.champion_eval and args.champion_eval.exists():
-        try:
-            champ_eval = json.loads(args.champion_eval.read_text())
-        except Exception:
-            champ_eval = None
+        champ_eval = json.loads(args.champion_eval.read_text())
+        champion_model = json.loads(args.champion_eval.with_name("model_params.json").read_text())
     db = connect(args.db)
-    model, report, fixtures = train(db, FanHistory(db), champion_eval=champ_eval)
+    model, report, fixtures = train(db, FanHistory(db), champion_eval=champ_eval, champion_model=champion_model)
     for name, value in (("model_params", model), ("model_eval", report), ("parity", fixtures)):
         write_json(args.work / f"{name}.json", value)
 

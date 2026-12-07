@@ -15,7 +15,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 
-from fetch_results_and_programs import connect
+from fetch_results_and_programs import connect, jst_deadline_utc, record_snapshots, utc_now_iso
+from official import today as jst_today
 
 OPENAPI_V1 = "https://boatraceopenapi.github.io/api/v1"
 OPEN_METEO_MARINE = "https://marine-api.open-meteo.com/v1/marine"
@@ -47,23 +48,29 @@ def _int(v):
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def _fetch_json(url, timeout=15, retries=3):
+def _fetch_json_with_meta(url, timeout=15, retries=3):
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "BOATRATE-Archive/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read())
+                ver = resp.headers.get("Last-Modified") or resp.headers.get("ETag") or ""
+                return json.loads(resp.read()), ver
         except urllib.error.HTTPError as exc:
             if exc.code in (404, 410):
-                return None
+                return None, ""
             if attempt == retries - 1:
-                return None
+                return None, ""
             time.sleep(0.5 * (2 ** attempt))
         except Exception:
             if attempt == retries - 1:
-                return None
+                return None, ""
             time.sleep(0.5 * (2 ** attempt))
-    return None
+    return None, ""
+
+
+def _fetch_json(url, timeout=15, retries=3):
+    data, _ = _fetch_json_with_meta(url, timeout=timeout, retries=retries)
+    return data
 
 
 def _parse_hhmm(val):
@@ -158,10 +165,20 @@ def _extract_day_previews(iso, payload):
 def _fetch_one_day_preview(iso):
     ymd = iso.replace("-", "")
     url = f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"
-    data = _fetch_json(url, timeout=15)
+    data, ver = _fetch_json_with_meta(url, timeout=15)
+    fetched_at = utc_now_iso()
     if not data:
-        return iso, None
-    return iso, _extract_day_previews(iso, data)
+        return iso, None, ver, fetched_at
+    return iso, _extract_day_previews(iso, data), ver, fetched_at
+
+
+def _snapshot_rows_from_p(rows, fetched_at, ver):
+    snaps = []
+    for _, iso, jcd, rno, raw_json in rows:
+        rec = json.loads(raw_json)
+        dl = jst_deadline_utc(iso, rec.get("cl"))
+        snaps.append(("boat_P", iso, jcd, rno, fetched_at, dl, ver, rec))
+    return snaps
 
 
 def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
@@ -185,28 +202,36 @@ def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
         futures = {pool.submit(_fetch_one_day_preview, iso): iso for iso in todo}
         batch = []
         for fut in as_completed(futures):
-            iso, rows = fut.result()
+            iso, rows, ver, fetched_at = fut.result()
             done_days += 1
             if rows is not None:
-                batch.append((iso, rows))
+                batch.append((iso, rows, ver, fetched_at))
                 total_races += len(rows)
             if len(batch) >= 25:
+                snap_rows = []
                 with db:
-                    for d_iso, d_rows in batch:
+                    for d_iso, d_rows, d_ver, d_at in batch:
                         db.execute("DELETE FROM archive WHERE kind='P' AND race_date=?", (d_iso,))
                         if d_rows:
                             db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", d_rows)
+                            if d_iso >= cutoff_refresh:
+                                snap_rows.extend(_snapshot_rows_from_p(d_rows, d_at, d_ver))
                         db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,?)", (d_iso, len(d_rows)))
+                record_snapshots(db, snap_rows)
                 batch.clear()
             if done_days % 100 == 0 or done_days == len(todo):
                 print(f"Enrichment P: {done_days}/{len(todo)} days ({total_races:,} races) in {time.time()-t0:.1f}s", flush=True)
         if batch:
+            snap_rows = []
             with db:
-                for d_iso, d_rows in batch:
+                for d_iso, d_rows, d_ver, d_at in batch:
                     db.execute("DELETE FROM archive WHERE kind='P' AND race_date=?", (d_iso,))
                     if d_rows:
                         db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", d_rows)
+                        if d_iso >= cutoff_refresh:
+                            snap_rows.extend(_snapshot_rows_from_p(d_rows, d_at, d_ver))
                     db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,?)", (d_iso, len(d_rows)))
+            record_snapshots(db, snap_rows)
     return total_races
 
 
@@ -216,7 +241,8 @@ def _fetch_venue_tides(jcd, lat, lon, start_iso, end_iso):
         f"&hourly=sea_level_height_msl&start_date={start_iso}&end_date={end_iso}"
         f"&timezone=Asia%2FTokyo"
     )
-    data = _fetch_json(url, timeout=25)
+    data, ver = _fetch_json_with_meta(url, timeout=25)
+    fetched_at = utc_now_iso()
     hourly = (data or {}).get("hourly") or {}
     times = hourly.get("time") or []
     levels = hourly.get("sea_level_height_msl") or []
@@ -229,50 +255,87 @@ def _fetch_venue_tides(jcd, lat, lon, start_iso, end_iso):
         arr = by_day.setdefault(day_iso, [None] * 24)
         if 0 <= hr < 24 and isinstance(lv, (int, float)):
             arr[hr] = round(float(lv), 3)
-    return jcd, by_day
+    return jcd, by_day, ver, fetched_at
 
 
 def ingest_tides(db):
     """Ingest hourly Open-Meteo Marine sea-level tide data for all 12 tidal venues."""
-    bounds = db.execute("SELECT MIN(race_date), MAX(race_date) FROM ingested WHERE kind='K'").fetchone()
-    if not bounds or not bounds[0]:
-        return 0
-    first_iso, last_iso = bounds
-    have_t = {r[0] for r in db.execute("SELECT race_date FROM ingested WHERE kind='T'")}
-    k_dates = [r[0] for r in db.execute("SELECT race_date FROM ingested WHERE kind='K' ORDER BY race_date")]
-    missing = [d for d in k_dates if d not in have_t]
-    if not missing:
+    dates = [r[0] for r in db.execute("SELECT race_date FROM ingested WHERE kind='K' ORDER BY race_date")]
+    recorded = {(day, venue) for day, venue in db.execute("SELECT race_date,jcd FROM archive WHERE kind='T'")}
+    missing = {venue: [day for day in dates if (day, venue) not in recorded] for venue in TIDAL_VENUES}
+    if not any(missing.values()):
         print("Enrichment T (tide): up to date.", flush=True)
         return 0
-    start_iso, end_iso = missing[0], missing[-1]
     t0 = time.time()
     all_by_day = {}
+    snap_rows = []
     with ThreadPoolExecutor(max_workers=6) as pool:
         futures = [
-            pool.submit(_fetch_venue_tides, jcd, lat, lon, start_iso, end_iso)
-            for jcd, (lat, lon) in TIDAL_VENUES.items()
+            pool.submit(_fetch_venue_tides, jcd, lat, lon, missing[jcd][0], missing[jcd][-1])
+            for jcd, (lat, lon) in TIDAL_VENUES.items() if missing[jcd]
         ]
         for fut in as_completed(futures):
-            jcd, by_day = fut.result()
+            jcd, by_day, ver, fetched_at = fut.result()
             for day_iso, arr in by_day.items():
-                if any(v is not None for v in arr):
+                if day_iso in missing[jcd] and any(v is not None for v in arr):
                     all_by_day.setdefault(day_iso, {})[jcd] = arr
+                    snap_rows.append(("boat_T", day_iso, jcd, 0, fetched_at, jst_deadline_utc(day_iso, "08:00"), ver, arr))
     if not all_by_day:
         print("Enrichment T (tide): Open-Meteo unavailable; continuing without update.", flush=True)
         return 0
     inserted = 0
     with db:
         for day_iso, venue_map in sorted(all_by_day.items()):
-            db.execute("DELETE FROM archive WHERE kind='T' AND race_date=?", (day_iso,))
             rows = [
                 ("T", day_iso, jcd, 0, json.dumps(arr, separators=(",", ":")))
                 for jcd, arr in venue_map.items()
             ]
             db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", rows)
-            db.execute("INSERT OR REPLACE INTO ingested VALUES ('T',?,?)", (day_iso, len(rows)))
+            count = db.execute("SELECT COUNT(*) FROM archive WHERE kind='T' AND race_date=?", (day_iso,)).fetchone()[0]
+            db.execute("INSERT OR REPLACE INTO ingested VALUES ('T',?,?)", (day_iso, count))
             inserted += len(rows)
+    record_snapshots(db, snap_rows)
     print(f"Enrichment T (tide): {len(all_by_day)} days ({inserted:,} venue-days) in {time.time()-t0:.1f}s", flush=True)
     return inserted
+
+
+def snapshot_live(db, target_iso=None, include_tide=True):
+    """Capture strictly timestamped pre-deadline snapshots of today's OpenAPI P and Open-Meteo T."""
+    iso = target_iso or jst_today().isoformat()
+    ymd = iso.replace("-", "")
+    snap_rows = []
+    # 1. OpenAPI live P snapshot (prefer today.json when capturing JST today, fallback dated JSON)
+    urls = [f"{OPENAPI_V1}/today.json", f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"] if iso == jst_today().isoformat() else [f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"]
+    p_captured = 0
+    for url in urls:
+        data, ver = _fetch_json_with_meta(url, timeout=15)
+        fetched_at = utc_now_iso()
+        if not data:
+            continue
+        rows = _extract_day_previews(iso, data)
+        if rows:
+            p_snaps = _snapshot_rows_from_p(rows, fetched_at, ver)
+            snap_rows.extend(p_snaps)
+            p_captured = len(p_snaps)
+            break
+    # 2. Open-Meteo Marine T forecast snapshot for the 12 tidal venues
+    t_captured = 0
+    if include_tide:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [
+                pool.submit(_fetch_venue_tides, jcd, lat, lon, iso, iso)
+                for jcd, (lat, lon) in TIDAL_VENUES.items()
+            ]
+            for fut in as_completed(futs):
+                jcd, by_day, ver, fetched_at = fut.result()
+                arr = by_day.get(iso)
+                if arr and any(v is not None for v in arr):
+                    snap_rows.append(("boat_T", iso, jcd, 0, fetched_at, jst_deadline_utc(iso, "08:00"), ver, arr))
+                    t_captured += 1
+    added = record_snapshots(db, snap_rows)
+    pre_dl = sum(1 for row in snap_rows if row[5] and row[4] < row[5])
+    print(f"Live snapshot ({iso}): P={p_captured} races, T={t_captured} venues, inserted={added} new versions ({pre_dl} pre-deadline)", flush=True)
+    return added
 
 
 def main():
@@ -280,9 +343,14 @@ def main():
     cli.add_argument("--db", default=".work/boatrace_history.sqlite")
     cli.add_argument("--max-days", type=int, default=None)
     cli.add_argument("--skip-tide", action="store_true")
+    cli.add_argument("--snapshot-live", action="store_true")
+    cli.add_argument("--date", default=None)
     cli.add_argument("--workers", type=int, default=8)
     args = cli.parse_args()
     db = connect(args.db)
+    if args.snapshot_live:
+        snapshot_live(db, target_iso=args.date, include_tide=not args.skip_tide)
+        return
     ingest_previews(db, max_days=args.max_days, workers=args.workers)
     if not args.skip_tide:
         ingest_tides(db)

@@ -335,9 +335,16 @@
           <div class="card card-pad">
             <div class="section-heading">
               <h2>3連単 理論確率 TOP15</h2>
-              <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
-                <option value="all">全馬頭（TOP15）</option>
-              </select>
+              <div class="combo-toolbar">
+                <div class="ev-filter-bar" role="group" aria-label="買い目EV絞り込み">
+                  <button type="button" class="ev-filter-btn is-active" data-jra-ev-filter="all">すべて</button>
+                  <button type="button" class="ev-filter-btn" data-jra-ev-filter="entered">入力済</button>
+                  <button type="button" class="ev-filter-btn" data-jra-ev-filter="plus">EV≥100%</button>
+                </div>
+                <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
+                  <option value="all">全馬頭（TOP15）</option>
+                </select>
+              </div>
             </div>
             <div id="race-trifecta-grid" class="combo-grid num"></div>
           </div>
@@ -472,6 +479,6 @@
   </footer>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261206-3"></script>
+  <script type="module" src="./app.js?v=20261206-5"></script>
 </body>
 </html>

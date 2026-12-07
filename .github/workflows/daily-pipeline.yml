@@ -3,6 +3,8 @@ name: BOAT RACE daily pipeline and Pages
 on:
   schedule:
     - cron: '45 22 * * *'
+    - cron: '30 3 * * *'
+    - cron: '30 6 * * *'
     - cron: '45 14 * * *'
   workflow_dispatch:
     inputs:
@@ -10,7 +12,7 @@ on:
         description: JST pipeline phase
         required: true
         type: choice
-        options: [morning, evening]
+        options: [morning, snapshot, evening]
   workflow_run:
     workflows: [Backfill BOAT RACE history]
     types: [completed]
@@ -22,6 +24,8 @@ on:
       - 'jra/**'
       - 'eva/**'
       - 'index.html'
+      - 'scripts/check_web_size.py'
+      - 'scripts/push_data.sh'
       - 'scripts/ocr/**'
       - 'scripts/train_models.py'
       - 'scripts/rank_model.py'
@@ -50,7 +54,7 @@ jobs:
       publish: ${{ steps.commit.outputs.publish }}
     env:
       GH_TOKEN: ${{ github.token }}
-      PHASE: ${{ inputs.phase || (github.event.schedule == '45 22 * * *' && 'morning' || 'evening') }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '45 22 * * *' && 'morning' || ((github.event.schedule == '30 3 * * *' || github.event.schedule == '30 6 * * *') && 'snapshot' || 'evening')) }}
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
@@ -61,9 +65,11 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
+        if: env.PHASE != 'snapshot'
         with:
           node-version: '22'
       - name: Install LZH decoder
+        if: env.PHASE != 'snapshot'
         run: |
           sudo apt-get update
           sudo apt-get install -y lhasa
@@ -77,18 +83,29 @@ jobs:
           exit 1
       - name: Restore rolling history cache
         id: cache-restore
-        if: env.PHASE == 'evening'
         uses: actions/cache/restore@v4
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: boatrace-history-v1-final-
       - name: Fallback restore from GitHub Releases snapshot
-        if: env.PHASE == 'evening' && steps.cache-restore.outputs.cache-hit != 'true'
+        if: steps.cache-restore.outputs.cache-hit != 'true'
         run: |
           if [ ! -f .work/boatrace_history.sqlite.gz ]; then
             mkdir -p .work
             gh release download history-snapshot -p boatrace_history.sqlite.gz -D .work || echo "::warning::No release snapshot available yet"
+          fi
+      - name: Capture pre-deadline P/T snapshots
+        if: env.PHASE == 'morning' || env.PHASE == 'snapshot'
+        run: |
+          bash scripts/history_cache.sh unpack
+          if [ -s .work/boatrace_history.sqlite ]; then
+            if [ "$PHASE" = morning ]; then
+              python scripts/fetch_enrichment.py --snapshot-live || echo "::warning::Morning live snapshot skipped"
+            else
+              python scripts/fetch_enrichment.py --snapshot-live --skip-tide || echo "::warning::Midday live snapshot skipped"
+            fi
+            bash scripts/history_cache.sh pack
           fi
       - name: Update result history, pre-race enrichment and original exhibition
         if: env.PHASE == 'evening'
@@ -101,7 +118,6 @@ jobs:
           python scripts/fetch_original_exh.py --lookback-days 2 || echo "::warning::Original exhibition fetch skipped"
           bash scripts/history_cache.sh pack
       - name: Store rolling history cache
-        if: env.PHASE == 'evening'
         uses: actions/cache/save@v4
         with:
           path: .work/boatrace_history.sqlite.gz
@@ -126,6 +142,7 @@ jobs:
           python scripts/export_web_json.py
           python scripts/update_eval_history.py
       - name: Verify Python and browser predictions
+        if: env.PHASE != 'snapshot'
         run: |
           node --check boatrace/app.js
           node --check boatrace/race-model.mjs
@@ -138,8 +155,11 @@ jobs:
           else
             node scripts/verify_parity.mjs
           fi
+      - if: env.PHASE != 'snapshot'
+        run: python scripts/check_web_size.py
       - name: Commit verified data
         id: commit
+        if: env.PHASE != 'snapshot'
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -150,7 +170,7 @@ jobs:
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Update BOAT RACE ${PHASE} data [skip ci]"
-            git push origin HEAD:main
+            bash scripts/push_data.sh jra/data
           fi
           echo 'publish=true' >> "$GITHUB_OUTPUT"
 
@@ -198,6 +218,7 @@ jobs:
             python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
             node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
           fi
+          python scripts/check_web_size.py
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"

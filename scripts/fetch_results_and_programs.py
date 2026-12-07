@@ -1,12 +1,14 @@
 """Parse and store the B/K schedules and results from the official archive."""
 import argparse
+import hashlib
 import json
 import re
 import sqlite3
 import unicodedata
-from datetime import date, timedelta
+import zlib
+from datetime import date, datetime, timedelta, timezone
 
-from official import MBRACE, days, download, months_ago, parallel, today, unpack, write_json
+from official import JST, MBRACE, days, download, months_ago, parallel, today, unpack, write_json
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS archive (
@@ -18,8 +20,22 @@ CREATE TABLE IF NOT EXISTS ingested (
   PRIMARY KEY(kind,race_date)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pre_race_snapshots (
+  source TEXT NOT NULL,
+  race_date TEXT NOT NULL,
+  venue TEXT NOT NULL,
+  rno INTEGER NOT NULL DEFAULT 0,
+  fetched_at TEXT NOT NULL,
+  deadline_at TEXT,
+  source_ver TEXT,
+  pre_deadline INTEGER NOT NULL,
+  payload_sha TEXT NOT NULL,
+  payload_gz BLOB NOT NULL,
+  PRIMARY KEY (source, race_date, venue, rno, payload_sha)
+) WITHOUT ROWID;
 """
-FINISH = re.compile(rb"^\s*([0-9A-Z]{2})\s+([1-6])\s+(\d{4})\s")
+K_PARSER_VERSION = "2"
+FINISH = re.compile(rb"^\s*([0-9A-Z]{1,2})\s+([1-6])\s+(\d{4})\s")
 PROGRAM = re.compile(rb"^([1-6])\s+(\d{4}).{16}([AB][12])")
 CONDITIONS = re.compile(r"H\s*\d+\s*m\s*(.*?)\s+風\s*(.*?)\s*(\d+)\s*m\s+波\s*(\d+)\s*cm", re.I)
 PAYOUT = re.compile(r"^\s*(単勝|複勝|2連単|2連複|拡連複|3連単|3連複)\s+(.+)$")
@@ -29,6 +45,40 @@ def connect(path):
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
     return db
+
+
+def utc_now_iso():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def jst_deadline_utc(race_date, hhmm):
+    if not race_date or not hhmm or ":" not in str(hhmm):
+        return None
+    try:
+        h, m = map(int, str(hhmm).strip().split(":")[:2])
+        dt = datetime.fromisoformat(f"{race_date}T{h:02d}:{m:02d}:00").replace(tzinfo=JST)
+        return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return None
+
+
+def record_snapshots(db, rows):
+    """Append-only deduplicated pre-race snapshot writer (never overwrites prior versions)."""
+    if not rows:
+        return 0
+    prepared = []
+    for source, race_date, venue, rno, fetched_at, deadline_at, source_ver, payload_obj in rows:
+        raw = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        sha = hashlib.sha256(raw).hexdigest()[:16]
+        gz = zlib.compress(raw, level=6)
+        pre_dl = 1 if (deadline_at and fetched_at < deadline_at) else 0
+        prepared.append((source, race_date, str(venue), int(rno), fetched_at, deadline_at, source_ver or "", pre_dl, sha, gz))
+    with db:
+        cur = db.executemany(
+            "INSERT OR IGNORE INTO pre_race_snapshots VALUES (?,?,?,?,?,?,?,?,?,?)",
+            prepared,
+        )
+        return cur.rowcount
 
 
 def program_boat(line, match):
@@ -204,8 +254,21 @@ def main():
             ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
         if db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0] < end.isoformat():
             print("Today's result has yet to appear; the next run retries it.", flush=True)
+        row_ver = db.execute("SELECT value FROM state WHERE key='k_parser_version'").fetchone()
+        if not row_ver or row_ver[0] != K_PARSER_VERSION:
+            mig_start = max(months_ago(end, 24), end - timedelta(days=180))
+            mig_end = date.fromisoformat(db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0])
+            print(f"K parser v{K_PARSER_VERSION} migration: refreshing K {mig_start}..{mig_end} for F-code recovery", flush=True)
+            for offset in range(0, (mig_end - mig_start).days + 1, args.chunk_days):
+                chunk = list(days(mig_start + timedelta(days=offset),
+                                  min(mig_end, mig_start + timedelta(days=offset + args.chunk_days - 1))))
+                ingest(db, [("K", day) for day in chunk], refresh=True)
+            with db:
+                db.execute("INSERT OR REPLACE INTO state VALUES ('k_parser_version', ?)", (K_PARSER_VERSION,))
     with db:
-        for table in ("archive", "ingested"):
+        if args.mode == "backfill":
+            db.execute("INSERT OR REPLACE INTO state VALUES ('k_parser_version', ?)", (K_PARSER_VERSION,))
+        for table in ("archive", "ingested", "pre_race_snapshots"):
             db.execute(f"DELETE FROM {table} WHERE race_date < ?", (months_ago(end, 24).isoformat(),))
         paired = db.execute("""SELECT COUNT(*) FROM ingested b JOIN ingested k USING(race_date)
                               WHERE b.kind='B' AND k.kind='K'""").fetchone()[0]
