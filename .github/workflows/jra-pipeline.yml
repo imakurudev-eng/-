@@ -2,11 +2,11 @@ name: JRA autonomous pipeline and Pages
 
 on:
   schedule:
-    # Fri 19:30 JST, Sat/Sun 09:00, 11:30, 14:00 JST -> live racecards (出馬表・クッション値/含水率・馬体重・確定結果)
+    # Fri 19:30 JST, Sat–Tue 09:00, 11:30, 14:00 JST -> live racecards (出馬表・クッション値/含水率・馬体重・確定結果)
     - cron: '30 10 * * 5'
-    - cron: '0 0 * * 6,0'
-    - cron: '30 2 * * 6,0'
-    - cron: '0 5 * * 6,0'
+    - cron: '0 0 * * 6,0-2'
+    - cron: '30 2 * * 6,0-2'
+    - cron: '0 5 * * 6,0-2'
     # Sun 20:30 JST & Mon 20:30 JST -> ingest results, retrain, auto-promote, backup & deploy
     - cron: '30 11 * * 0,1'
   workflow_dispatch:
@@ -56,19 +56,12 @@ jobs:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: jra-history-v1-
-      - name: Fallback restore from GitHub Releases snapshot
-        if: steps.cache-restore.outputs.cache-hit != 'true'
+      - name: Verify restored history or recover from Release
         run: |
-          if [ ! -f .work/jra_history.sqlite.gz ]; then
-            mkdir -p .work
-            gh release download jra-history-snapshot -p jra_history.sqlite.gz -D .work || echo "::warning::No JRA release snapshot yet"
-          fi
-      - name: Unpack SQLite history
-        run: |
-          bash scripts/jra/jra_history_cache.sh unpack
-          if [ "$PHASE" != backfill ] && [ ! -s .work/jra_history.sqlite ]; then
-            echo "::error::No JRA history restored from cache or Release"
-            exit 1
+          if [ "$PHASE" = backfill ]; then
+            bash scripts/restore_history.sh jra --allow-empty
+          else
+            bash scripts/restore_history.sh jra
           fi
       - name: Publish live JRA racecards (出馬表)
         if: env.PHASE == 'racecard'
@@ -108,6 +101,7 @@ jobs:
           fi
       - name: Verify JS syntax and strict <1e-9 Python-JS parity
         run: |
+          python -m unittest discover -s scripts -p test_race_snapshots.py
           node --check jra/app.js
           node --check jra/race-model.mjs
           if [ "$PHASE" = evening ] || [ "$PHASE" = backfill ]; then
@@ -170,6 +164,9 @@ jobs:
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/br_parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/br_parity/parity.json"
           node --check boatrace/app.js
+          node --check boatrace/race-model.mjs
+          node --check boatrace/live-race.mjs
+          node --check boatrace/screenshot-ocr.mjs
           node --check jra/app.js
           node --check jra/race-model.mjs
           python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"

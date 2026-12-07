@@ -580,6 +580,7 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
             "active_sires": len(sires_out),
             "active_trainers": len(trainers_out),
             "model_as_of": model_as_of,
+            **({"model_id": deployed_mp["model_id"]} if deployed_mp.get("model_id") else {}),
             "features_as_of": all_dates[-1],
             "source": "JRA公式 (www.jra.go.jp)",
         },

@@ -2093,5 +2093,5 @@ tr.is-refund-row td {
 @media (max-width: 640px) {
   .nav-sister-link { display: none; }
   #header-refresh-btn { padding: 4px 8px; font-size: 12px; gap: 3px; }
-  .ev-filter-btn { padding: 3px 6px; font-size: 11px; }
+  .ev-filter-btn { padding: 3px 6px; font-size: 11px; min-height: 44px; }
 }

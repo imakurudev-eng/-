@@ -483,12 +483,14 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
   appState.activeRace = { race, date: raceDate, jyo, isPreset };
   if (sameRace) {
     if (!appState.manualCond) appState.simCond = race.cond || "良";
-    const activeUmas = new Set(race.horses.map(h => h.u));
-    for (const u of [...appState.weightOverrides.keys()]) {
-      if (!activeUmas.has(u)) appState.weightOverrides.delete(u);
+    const previousHorses = new Map(prev.race.horses.map(h => [h.u, h.hid || h.name]));
+    const unchanged = new Set(race.horses.filter(h => previousHorses.get(h.u) === (h.hid || h.name)).map(h => h.u));
+    for (const overrides of [appState.weightOverrides, appState.oddsOverrides]) {
+      for (const u of overrides.keys()) if (!unchanged.has(u)) overrides.delete(u);
     }
-    for (const u of [...appState.oddsOverrides.keys()]) {
-      if (!activeUmas.has(u)) appState.oddsOverrides.delete(u);
+    for (const key of appState.ticketOdds.keys()) {
+      const horses = key.split(":")[1].split("-").map(Number);
+      if (horses.some(u => !unchanged.has(u))) appState.ticketOdds.delete(key);
     }
   } else {
     appState.simCond = race.cond || "良";
@@ -1454,6 +1456,17 @@ function renderAutoLoopDashboard() {
   const daily = hist.daily;
   const assets = hist.assets || {};
   const promo = hist.promotion || {};
+  const comparison = promo.independent;
+  const reason = promo.reason || "";
+  const held = reason.startsWith("hold_");
+  const status = promo.promoted !== false ? "自動昇格済" : held ? "保留" : "昇格見送り";
+  const count = comparison?.min_races == null ? "" :
+    ` · 締切前の比較対象 ${comparison.n_races}/${comparison.min_races}R` +
+    (comparison.n_live == null ? "" : ` · 直前入力あり ${comparison.n_live}R`);
+  const decision = reason.startsWith("hold_insufficient_independent_window") ? "独立評価に使える締切前データが不足" :
+    reason.startsWith("hold_insufficient_live_inputs") ? "直前モードの検証件数が不足" :
+    reason === "hold_incompatible_champion" ? "現行モデルと特徴量の仕様が異なるため比較保留" :
+    reason === "hold_history_older_than_champion" ? "復元した成績履歴が現行モデルより古いため比較保留" : reason;
   const roll = hist.rolling || {};
   const engName = e => ({
     hybrid_ens3: "PL3+Softmax 3シード残差GBDT",
@@ -1508,8 +1521,9 @@ function renderAutoLoopDashboard() {
         <h2>自動データ収集・開催日別精度推移 ＆ 自己改善モニター</h2>
         <div class="section-sub">毎週末GitHub ActionsでJRA公式データを自動蓄積・Champion/Challenger検証ゲートで劣化防止しながら自動再学習</div>
       </div>
-      <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 1} · ${promo.promoted !== false ? "自動昇格済" : "Champion維持"}</span>
+      <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 1} · ${status}</span>
     </div>
+    ${promo.promoted === false ? `<p class="section-sub" role="status">${esc(decision + count)}</p>` : ""}
     <div class="autoloop-kpi-grid num">
       <div class="autoloop-kpi">
         <span class="autoloop-kpi-label">蓄積JRA公式レース資産</span>
@@ -1672,11 +1686,15 @@ async function fetchAllPayloads(bustCache = false) {
   const qs = bustCache ? `?t=${Date.now()}` : "";
   const opts = bustCache ? { cache: "no-store" } : undefined;
   const optional = async name => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
     try {
-      const r = await fetch(`./data/${name}.json${qs}`, opts);
+      const r = await fetch(`./data/${name}.json${qs}`, { ...opts, signal: controller.signal });
       return r.ok ? await r.json() : null;
     } catch {
       return null;
+    } finally {
+      clearTimeout(timeout);
     }
   };
   const [data, model, report, hist, today] = await Promise.all([
@@ -1686,7 +1704,13 @@ async function fetchAllPayloads(bustCache = false) {
     optional("eval_history"),
     optional("today_races"),
   ]);
-  if (!data) throw new Error("jra_data.json が見つかりません");
+  if (!data || !model || !report) throw new Error("予測データ一式を取得できませんでした");
+  if (model.version !== report.model_version || model.as_of !== report.history?.[1] ||
+      model.as_of !== data.meta?.model_as_of || model.model_id !== report.model_id ||
+      model.model_id !== data.meta?.model_id) {
+    throw new Error("予測データの更新世代が一致しません");
+  }
+  if (bustCache && TODAY && !today?.dates?.length) throw new Error("出馬表を取得できませんでした");
   return { data, model, report, hist, today };
 }
 
@@ -1711,13 +1735,12 @@ async function refreshAllData() {
   btns.forEach(b => { b.disabled = true; b.classList.add("is-loading"); });
 
   const prevUpdated = TODAY?.updated_at || "";
-  const prevDate = appState.raceDate;
-  const prevJyo = appState.raceJyo;
-  const prevRno = appState.activeRace?.race?.rno;
-  const prevPresetKey = appState.activePresetKey;
-
   try {
     const { data, model, report, hist, today } = await fetchAllPayloads(true);
+    const prevDate = appState.raceDate;
+    const prevJyo = appState.raceJyo;
+    const prevRno = appState.activeRace?.race?.rno;
+    const prevPresetKey = appState.activePresetKey;
     DATA = data;
     MODEL = model;
     EVALUATION = report;

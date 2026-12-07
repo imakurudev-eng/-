@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import math
 import sqlite3
@@ -25,6 +26,8 @@ from scipy.optimize import minimize, minimize_scalar
 from scipy.special import expit, logsumexp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from race_snapshots import job_summary, observations, observed_before
 from rank_jra import evaluate_rank_heads, fit_rank_heads, race_rank_distribution
 
 MODEL_VERSION = 3
@@ -1781,8 +1784,8 @@ def evaluate_jra_promotion(
     min_races: int = 150,
 ) -> tuple[bool, str, dict]:
     """Compare incumbent Champion vs Challenger on strictly mutually-untouched same-race window."""
-    if not champion_model or champion_model.get("as_of", "") > candidate_model["as_of"]:
-        raise ValueError("Champion is newer than this history")
+    if champion_model["as_of"] > candidate_model["as_of"]:
+        return False, "hold_history_older_than_champion", {}
     if champion_model.get("features") != candidate_model.get("features"):
         raise ValueError("Champion feature schema differs from candidate")
 
@@ -1794,7 +1797,7 @@ def evaluate_jra_promotion(
         else:
             champ_used = (date.fromisoformat(champion_model["as_of"]) - timedelta(days=75)).isoformat()
     cand_used = candidate_model["data_used_until"]
-    barrier = max(champ_used, cand_used)
+    barrier = max(champ_used, cand_used, champion_model.get("promotion_used_until") or champ_used)
 
     promo_pool = [d for d in dataset if barrier < d["race_date"] < test_cutoff]
     details = {
@@ -1803,6 +1806,8 @@ def evaluate_jra_promotion(
         "barrier": barrier,
         "test_cutoff": test_cutoff,
         "n_races": len(promo_pool),
+        "min_races": min_races,
+        "input_source": "observed_before_deadline",
         "modes": {},
     }
     if len(promo_pool) < min_races:
@@ -1812,12 +1817,16 @@ def evaluate_jra_promotion(
             details,
         )
 
-    dates_p = [d["race_date"] for d in promo_pool]
-    details["window"] = [dates_p[0], dates_p[-1]]
+    live_pool = [d for d in promo_pool if all(e[8] is not None and 340 <= e[8] <= 640 for e in d["entries"])]
+    details["n_live"] = len(live_pool)
+    if len(live_pool) < min_races:
+        return False, f"hold_insufficient_live_inputs ({len(live_pool)}R < {min_races}R)", details
+    details["window"] = [promo_pool[0]["race_date"], promo_pool[-1]["race_date"]]
     failures = []
-    for mode in ("pre", "live"):
-        ch = score_jra_model(champion_model, promo_pool, mode)
-        ca = score_jra_model(candidate_model, promo_pool, mode)
+    for mode, pool in (("pre", promo_pool), ("live", live_pool)):
+        dates_p = [d["race_date"] for d in pool]
+        ch = score_jra_model(champion_model, pool, mode)
+        ca = score_jra_model(candidate_model, pool, mode)
         win_ci = day_clustered_ci95(ca["win_losses"] - ch["win_losses"], dates_p)
         tri_ci = day_clustered_ci95(ca["tri_losses"] - ch["tri_losses"], dates_p)
 
@@ -1855,6 +1864,33 @@ def evaluate_jra_promotion(
     return True, f"promoted_v{MODEL_VERSION}_independent ({len(promo_pool)}R live_ll={lv['cand_race_ll']:.5f} vs {lv['champ_race_ll']:.5f})", details
 
 
+def observed_race_features(day, race, entries, history, data):
+    """Rebuild this race from the observed racecard's published fields only."""
+    if not data or data.get("rid") != race["race_id"]:
+        return None
+    observed = data.get("entries") or []
+    identities = [(e["umaban"], e["horse_id"]) for e in entries]
+    if [(r[0], r[2]) for r in observed] != identities or any(not horse for _, horse in identities):
+        return None
+    surface, dist, grade_name, direction, prize, weight_rule = data["context"]
+    if not dist or data.get("cond") not in COND_MAP:
+        return None
+    surf = SURF_MAP.get(surface, 0)
+    grade = GRADE_MAP.get(grade_name, 2)
+    gate, style = history.get_course_biases(race["jyo"], surf, dist_band(dist))
+    context = [surf, dist, COND_MAP[data["cond"]], grade, *gate, *style,
+               round(log_prize_val(prize, grade), 5), float("ハンデ" in (weight_rule or ""))]
+    rows, features = [], []
+    for seen in observed:
+        u, g, horse, jockey, trainer, sex, age, weight, allowance, blinker, stable, hw, diff, sire, damsire = seen
+        row = {"horse_id": horse, "jockey_id": jockey, "trainer_id": trainer, "stable": stable,
+               "sire_name": sire, "damsire_name": damsire}
+        features.append(history.snapshot_horse(row, day, race["jyo"], surf, dist, grade, direction=direction))
+        rows.append([u, g or 0, SEX_MAP.get(sex, 0), age or 4, weight if weight is not None else 56.,
+                     allowance or 0, blinker or 0, int(stable == "栗東"), hw, diff])
+    return rows, features, context
+
+
 def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, champion_eval: Path | None, promo_days: int = 35):
     work_dir.mkdir(parents=True, exist_ok=True)
     races = load_races_from_db(db_path, include_nonfinish=True)
@@ -1875,8 +1911,11 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         flush=True,
     )
 
+    with sqlite3.connect(db_path) as connection:
+        captured = observations(connection, "jra_denma", promo_cutoff, test_cutoff)
     wf = WalkForwardState()
     dataset = []
+    verified = []
     rng = np.random.default_rng(20261205)
 
     for race, ents in causal_races(races, wf, test_cutoff):
@@ -1952,6 +1991,17 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                     "win_pay": win_pay,
                     "fav_hit": 1 if fav_idx == winner_idx else 0,
                 })
+
+        if dataset and dataset[-1]["race_id"] == race["race_id"] and promo_cutoff <= rdate < test_cutoff:
+            observations_for_race = captured.get((rdate, race["jyo"], race["rno"]), ())
+            deadline = min((t for _, t, _ in observations_for_race if t), default=None)
+            card = observed_before(observations_for_race, deadline)
+            inputs = observed_race_features(rday, race, ents, wf, card)
+            if inputs:
+                raw_rows, raw_snapshots, raw_context = inputs
+                verified.append({**dataset[-1], "race_ctx": raw_context, "entries": raw_rows, "snaps": raw_snapshots,
+                                 "X_pre": build_race_features(raw_context, raw_rows, raw_snapshots, live_weight=False),
+                                 "X_live": build_race_features(raw_context, raw_rows, raw_snapshots, live_weight=True)})
 
     tr_races = [d for d in dataset if d["race_date"] < cal_cutoff]
     cal_races = [d for d in dataset if cal_cutoff <= d["race_date"] < promo_cutoff]
@@ -2220,19 +2270,26 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     promoted = True
     promo_reason = f"initial_champion_v{MODEL_VERSION}"
     promo_details = None
-    if champion_eval and champion_eval.exists():
+    if champion_eval:
         try:
             old = json.loads(champion_eval.read_text(encoding="utf-8"))
             old_ver = old.get("model_version", 1)
-            if old_ver == MODEL_VERSION:
-                champion = json.loads(champion_eval.with_name("model_params.json").read_text(encoding="utf-8"))
+            champion = json.loads(champion_eval.with_name("model_params.json").read_text(encoding="utf-8"))
+            if old_ver == MODEL_VERSION and champion.get("version") == MODEL_VERSION and (
+                champion.get("features") == FEATURE_NAMES
+            ):
                 promoted, promo_reason, promo_details = evaluate_jra_promotion(
-                    champion, old, model_params, dataset, test_cutoff
+                    champion, old, model_params, verified, test_cutoff
                 )
             else:
-                promo_reason = f"promoted_v{MODEL_VERSION} (upgrade from v{old_ver})"
+                promoted, promo_reason = False, "hold_incompatible_champion"
         except (ValueError, KeyError, TypeError) as exc:
             raise RuntimeError("Cannot verify the JRA promotion baseline") from exc
+
+    if promoted and promo_details:
+        model_params["promotion_used_until"] = promo_details["window"][1]
+    model_params["model_id"] = hashlib.sha256(json.dumps(model_params, sort_keys=True).encode()).hexdigest()
+    job_summary("JRA promotion", promo_reason)
 
     # Build Parity Test Fixtures
     parity_fixtures = []
@@ -2284,6 +2341,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
 
     model_eval = {
         "model_version": MODEL_VERSION,
+        "model_id": model_params["model_id"],
         "history_frozen": True,
         "history": [all_dates[0], all_dates[-1]],
         "train": [tr_races[0]["race_date"], tr_races[-1]["race_date"]],

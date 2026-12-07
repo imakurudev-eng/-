@@ -9,10 +9,12 @@ import json
 import re
 import time
 import urllib.request
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 
-from fetch_results_and_programs import connect, jst_deadline_utc, record_snapshots, utc_now_iso
+from fetch_results_and_programs import connect, jst_deadline_utc, utc_now_iso
+from race_snapshots import record_snapshots
 
 # Official stadium base domains + candidate pre-race original exhibition URL templates.
 # Only queried for venues that actually held races on the target date.
@@ -47,7 +49,7 @@ FRAME_RE = re.compile(r"^(?:[^\d]*?)([1-6])\b")
 
 def parse_original_exh(html):
     """Extract 6-boat `[lap, turn, straight]` original exhibition times from stadium HTML."""
-    body = STRIP_BLOCK_RE.sub(" ", html)
+    body = unicodedata.normalize("NFKC", STRIP_BLOCK_RE.sub(" ", html))
     found = {}
     for tr in TR_RE.findall(body):
         txt = re.sub(r"\s+", " ", TAG_RE.sub(" ", tr)).strip()
@@ -116,11 +118,7 @@ def ingest_original_exh(db, lookback_days=2):
     k_dates = [r[0] for r in db.execute("SELECT race_date FROM ingested WHERE kind='K' ORDER BY race_date DESC LIMIT ?", (lookback_days,))]
     if not k_dates:
         return 0
-    have_o = {r[0] for r in db.execute("SELECT race_date FROM ingested WHERE kind='O'")}
-    todo = [d for d in reversed(k_dates) if d not in have_o]
-    if not todo:
-        print("Original exhibition (O): up to date.", flush=True)
-        return 0
+    todo = list(reversed(k_dates))
     total = 0
     for iso in todo:
         t0 = time.time()
@@ -131,9 +129,15 @@ def ingest_original_exh(db, lookback_days=2):
                 deadlines[(jcd, rno)] = jst_deadline_utc(iso, json.loads(raw_b).get("deadline"))
             except Exception:
                 pass
+        needed = set()
         for jcd, rno in db.execute("SELECT jcd, rno FROM archive WHERE kind='K' AND race_date=? ORDER BY jcd, rno", (iso,)):
             if jcd in STADIUM_TEMPLATES:
-                by_venue.setdefault(jcd, []).append(rno)
+                needed.add((jcd, rno))
+        recorded = set(db.execute("SELECT jcd, rno FROM archive WHERE kind='O' AND race_date=?", (iso,)))
+        for jcd, rno in sorted(needed - recorded):
+            by_venue.setdefault(jcd, []).append(rno)
+        if not by_venue:
+            continue
         day_rows = []
         day_snaps = []
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -147,10 +151,11 @@ def ingest_original_exh(db, lookback_days=2):
                 except Exception:
                     pass
         with db:
-            db.execute("DELETE FROM archive WHERE kind='O' AND race_date=?", (iso,))
             if day_rows:
-                db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", day_rows)
-            db.execute("INSERT OR REPLACE INTO ingested VALUES ('O',?,?)", (iso, len(day_rows)))
+                db.executemany("INSERT OR REPLACE INTO archive VALUES (?,?,?,?,?)", day_rows)
+            count = db.execute("SELECT COUNT(*) FROM archive WHERE kind='O' AND race_date=?", (iso,)).fetchone()[0]
+            if count >= len(needed):
+                db.execute("INSERT OR REPLACE INTO ingested VALUES ('O',?,?)", (iso, count))
         record_snapshots(db, day_snaps)
         total += len(day_rows)
         venues_hit = len({r[2] for r in day_rows})

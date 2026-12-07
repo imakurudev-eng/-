@@ -2438,5 +2438,5 @@ button, input, select {
   .odds-inline-input { min-height: 38px; font-size: 15px; width: 66px; }
   .qw-inputs input { min-height: 38px; font-size: 15px; }
   #header-refresh-btn { padding: 4px 8px; font-size: 12px; gap: 3px; }
-  .ev-filter-btn { padding: 3px 6px; font-size: 11px; }
+  .ev-filter-btn { padding: 3px 6px; font-size: 11px; min-height: 44px; }
 }

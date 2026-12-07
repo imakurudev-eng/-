@@ -1,5 +1,5 @@
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6";
-import { clearEnvironmentCache, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261206-8";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261206-8";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -53,6 +53,7 @@ let ACTIVE_ENV = null;
 let envRequestSeq = 0;
 let userEditedRaceSlots = false;
 const RACE_DAY_CACHE = new Map();
+let raceDayRequest = 0;
 let LOCAL_COURSES = {};
 let LOCAL = {}; // loaded asynchronously after initial render
 let racerById = new Map();
@@ -950,7 +951,7 @@ function renderRaceSimulation() {
         <td><span class="boat-pill b${frame}">${frame}</span><span class="field-hint"> ${effCourses[i] + 1}C</span> ${courseSrc}</td>
         <td><strong>${escapeHTML(racers[i].name)}</strong> <span class="grade-tag g-${grade}">${grade}</span>${clock}${refundTag}</td>
         <td class="r num"><strong>${(p * 100).toFixed(2)}%</strong>${move}</td>
-        <td class="r num">${(1 / p).toFixed(2)}倍 ${evCell("W" + frame, p)}</td>
+        <td class="r num">${isRefundFrame(frame) ? "返還" : `${(1 / p).toFixed(2)}倍 ${evCell("W" + frame, p)}`}</td>
         <td class="r num">${(top2 * 100).toFixed(2)}%</td>
         <td class="r num">${(top3 * 100).toFixed(2)}%</td>
       </tr>`;
@@ -964,11 +965,8 @@ function renderRaceSimulation() {
     </table>`;
   const { exacta, trifecta } = race;
   const head = appState.trifectaHead;
-  let filtered = head === "all" ? trifecta : trifecta.filter(row => String(row[2]) === head);
-  // Separate valid tickets before refunded tickets when refunds exist
-  if (refundSet.size > 0) {
-    filtered = [...filtered.filter(([c]) => !isRefundCode(c)), ...filtered.filter(([c]) => isRefundCode(c))];
-  }
+  let filtered = trifecta.filter(([code, , winner]) =>
+    !isRefundCode(code) && (head === "all" || String(winner) === head));
   const evMode = appState.evFilter;
   if (evMode === "entered") {
     filtered = filtered.filter(([code]) => EV_ODDS.has(code));
@@ -976,11 +974,9 @@ function renderRaceSimulation() {
     filtered = filtered.filter(([code, p]) => EV_ODDS.has(code) && p * EV_ODDS.get(code) >= 1.0);
   }
   const combo = ([code, p], withEv) => {
-    const refunded = isRefundCode(code);
-    const refTag = refunded ? ` ${srcPill("refund", "返還", "返還対象買い目")}` : "";
     return `
-    <div class="combo-item ${withEv ? "has-ev" : ""} ${refunded ? "is-refund" : ""}">
-      <strong class="combo-code mono">${code}${refTag}</strong>
+    <div class="combo-item ${withEv ? "has-ev" : ""}">
+      <strong class="combo-code mono">${code}</strong>
       <span><span class="combo-prob">${(p * 100).toFixed(2)}%</span><span class="combo-odds">${(1 / p).toFixed(2)}倍</span></span>
       ${withEv ? evCell(code, p) : ""}
     </div>`;
@@ -988,12 +984,11 @@ function renderRaceSimulation() {
   const triDisplay = filtered.slice(0, 15);
   triGrid.innerHTML = triDisplay.length
     ? triDisplay.map(x => combo(x, true)).join("")
-    : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${evMode === "plus" ? "EV≥1.00 の入力済み3連単がありません" : "オッズ入力済みの3連単がありません（発売オッズ欄に数値入力で抽出）"}</div>`;
+    : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${refundSet.has(Number(head))
+      ? "選択した1着艇は返還対象です" : evMode === "plus"
+        ? "EV≥1.00 の入力済み3連単がありません" : "表示できる3連単がありません"}</div>`;
 
-  let exDisplay = exacta;
-  if (refundSet.size > 0) {
-    exDisplay = [...exacta.filter(([c]) => !isRefundCode(c)), ...exacta.filter(([c]) => isRefundCode(c))];
-  }
+  const exDisplay = exacta.filter(([code]) => !isRefundCode(code));
   exGrid.innerHTML = exDisplay.slice(0, 6).map(x => combo(x, false)).join("");
   document.querySelectorAll("[data-ev-key]").forEach(updateEv);
   renderRaceTactics(stadium, racers, slots, effCourses, weather ?? legacyWind, wave, upsetInfo);
@@ -1425,6 +1420,11 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
   }
   const priorRunMap = getSameDayPriorRuns(TODAY?.venues?.[jcd], race.rno);
   const boatByFrame = new Map((race.boats || []).map(b => [b.frame, b]));
+  const keepCourses = keepInputs && boatByFrame.size === 6 &&
+    race.boats.every(boat => prevSlotsByFrame.get(boat.frame)?.reg === boat.reg) &&
+    new Set(appState.raceSlots.map(slot => slot.course)).size === 6 &&
+    appState.raceSlots.every(slot => Number.isInteger(slot.course) && slot.course >= 1 && slot.course <= 6);
+  if (!keepCourses) EV_ODDS.clear();
   appState.raceSlots = [1, 2, 3, 4, 5, 6].map((frame, i) => {
     const b = boatByFrame.get(frame);
     if (!b) {
@@ -1436,8 +1436,8 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     const keptExh = sameReg && prev.exh != null ? prev.exh : null;
     const keptExhSrc = sameReg && prev.exh != null ? (prev.exhSource || "manual") : null;
     return {
-      course: sameReg && prev.manualCourse ? prev.course : (b.frame ?? frame),
-      manualCourse: Boolean(sameReg && prev.manualCourse),
+      course: keepCourses && prev.manualCourse ? prev.course : frame,
+      manualCourse: Boolean(keepCourses && prev.manualCourse),
       reg: b.reg,
       name: b.name,
       grade: b.grade,
@@ -1453,12 +1453,12 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       locTop2: b.locTop2,
       locTop3: b.locTop3,
       motorNo: b.motorNo,
-      motor: sameReg && prev.motorManual ? prev.motor : b.motor,
-      motorManual: Boolean(sameReg && prev.motorManual),
+      motor: sameReg && prev.motorNo === b.motorNo && prev.motorManual ? prev.motor : b.motor,
+      motorManual: Boolean(sameReg && prev.motorNo === b.motorNo && prev.motorManual),
       motorTop3: b.motorTop3 ?? matchingTop3(ocr?.motor, b.motorNo, b.motor),
       hullNo: b.hullNo,
-      hullRate: sameReg && prev.hullManual ? prev.hullRate : b.hullRate,
-      hullManual: Boolean(sameReg && prev.hullManual),
+      hullRate: sameReg && prev.hullNo === b.hullNo && prev.hullManual ? prev.hullRate : b.hullRate,
+      hullManual: Boolean(sameReg && prev.hullNo === b.hullNo && prev.hullManual),
       hullTop3: b.hullTop3 ?? matchingTop3(ocr?.hull, b.hullNo, b.hullRate),
       series: b.series,
       previewCourse: b.previewCourse,
@@ -1575,50 +1575,59 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
     document.getElementById("today-refresh-btn"),
     document.getElementById("header-refresh-btn"),
   ].filter(Boolean);
-  const prevJcd = keepCurrentSelection ? ACTIVE_RACE?.jcd : null;
-  const prevRno = keepCurrentSelection ? ACTIVE_RACE?.race?.rno : null;
-  const sameDate = keepCurrentSelection && ACTIVE_RACE?.date === dateIso;
-
+  const request = ++raceDayRequest;
   refreshBtns.forEach(b => { b.disabled = true; b.classList.add("is-loading"); });
   message.textContent = `${dateIso} JST の出走表・直前情報を取得中…`;
 
   try {
-    if (forceRefresh) {
-      clearEnvironmentCache(prevJcd, dateIso);
-    }
-    let dayData = !forceRefresh ? RACE_DAY_CACHE.get(dateIso) : null;
+    const cached = RACE_DAY_CACHE.get(dateIso);
+    let dayData = forceRefresh ? null : cached;
     if (!dayData) {
       dayData = await loadRaceDay(dateIso, { officialToday: OFFICIAL_TODAY_RAW, forceRefresh });
-      if (dayData) RACE_DAY_CACHE.set(dayData.date, dayData);
     }
-    if (!dayData && forceRefresh && TODAY?.date === dateIso) {
-      message.textContent = `${dateIso} JST · 再取得に失敗したため取得済みデータを維持しています`;
+    if (request !== raceDayRequest) return;
+
+    const sameDate = keepCurrentSelection && ACTIVE_RACE?.date === dateIso;
+    if (forceRefresh && cached?.source === "openapi" && (!dayData || dayData.source !== "openapi")) {
+      if (TODAY?.date !== dateIso) renderRaceDay(cached, { autoSelect });
+      message.textContent = `${dateIso} JST · 速報の更新に失敗したため、取得済みの出走表・結果を維持しています`;
       showToast("最新データの再取得に失敗しました（取得済みデータを維持）");
-      if (ACTIVE_RACE) {
-        const seq = ++envRequestSeq;
-        fetchVenueEnvironment(ACTIVE_RACE.jcd, ACTIVE_RACE.date, ACTIVE_RACE.race.deadline, { forceRefresh: true }).then(env => {
-          if (seq !== envRequestSeq || !ACTIVE_RACE) return;
-          ACTIVE_ENV = env;
-          renderRaceSummary();
-          renderRaceSimulation();
-        });
-      }
       return;
     }
+    if (dayData) {
+      // An incomplete API response cannot erase previously confirmed refunds or results.
+      if (cached?.source === "openapi" && dayData.source === "openapi") {
+        for (const [venue, races] of Object.entries(dayData.venues)) {
+          for (const race of races) {
+            const previous = cached.venues[venue]?.find(row => row.rno === race.rno);
+            if (previous?.result && !race.result) {
+              race.result = previous.result;
+              race.refundFrames = previous.refundFrames;
+              race.finished = previous.finished;
+            }
+          }
+        }
+      }
+      RACE_DAY_CACHE.set(dayData.date, dayData);
+    }
     renderRaceDay(dayData, {
-      preferredJcd: prevJcd,
-      preferredRno: prevRno,
+      preferredJcd: sameDate ? ACTIVE_RACE.jcd : null,
+      preferredRno: sameDate ? ACTIVE_RACE.race.rno : null,
       autoSelect: autoSelect && (!userEditedRaceSlots || keepCurrentSelection),
       preserveExh: sameDate,
       forceEnvRefresh: forceRefresh,
     });
-    if (forceRefresh && dayData) {
-      showToast(`${dayData.date} の最新レース情報を更新しました（手入力保持）`);
-    } else if (forceRefresh) {
-      showToast("最新データの再取得を完了しました");
+    if (forceRefresh) {
+      if (dayData?.source === "official") {
+        showToast("速報を取得できなかったため、保存済みの公式番組表を表示しています");
+      } else {
+        showToast(dayData ? `${dayData.date} の最新レース情報を更新しました` : "最新データを取得できませんでした");
+      }
     }
   } finally {
-    refreshBtns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
+    if (request === raceDayRequest) {
+      refreshBtns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
+    }
   }
 }
 
@@ -2039,6 +2048,17 @@ function renderAutoLoopDashboard() {
 
   const assets = hist.assets || {};
   const promo = hist.promotion || {};
+  const comparison = promo.independent;
+  const reason = promo.reason || "";
+  const held = reason.startsWith("hold_");
+  const status = promo.promoted !== false ? "自動昇格済" : held ? "保留" : "昇格見送り";
+  const count = comparison?.min_races == null ? "" :
+    ` · 締切前の比較対象 ${comparison.n_races}/${comparison.min_races}R` +
+    (comparison.n_live == null ? "" : ` · 直前入力あり ${comparison.n_live}R`);
+  const decision = reason.startsWith("hold_insufficient_independent_window") ? "独立評価に使える締切前データが不足" :
+    reason.startsWith("hold_insufficient_live_inputs") ? "直前モードの検証件数が不足" :
+    reason === "hold_incompatible_champion" ? "現行モデルと特徴量の仕様が異なるため比較保留" :
+    reason === "hold_history_older_than_champion" ? "復元した成績履歴が現行モデルより古いため比較保留" : reason;
   const r7 = hist.rolling7 || {};
   const engName = name => ({
     hybrid_d4_ens2: "CondLogit＋2シード残差GBDT(d4)",
@@ -2096,8 +2116,9 @@ function renderAutoLoopDashboard() {
         <h2>自動データ収集・日次精度推移 ＆ 自己改善モニター</h2>
         <div class="section-sub">毎日GitHub Actionsで無料公開データを自動蓄積・Champion/Challenger検証ゲートで劣化防止しながら自動更新</div>
       </div>
-      <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 5} · ${promo.promoted !== false ? "自動昇格済" : "Champion維持"}</span>
+      <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 5} · ${status}</span>
     </div>
+    ${promo.promoted === false ? `<p class="section-sub" role="status">${escapeHTML(decision + count)}</p>` : ""}
     <div class="autoloop-kpi-grid num">
       <div class="autoloop-kpi">
         <span class="autoloop-kpi-label">蓄積レース資産（自動収集）</span>

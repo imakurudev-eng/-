@@ -1,14 +1,14 @@
 """Parse and store the B/K schedules and results from the official archive."""
 import argparse
-import hashlib
 import json
+import math
 import re
 import sqlite3
 import unicodedata
-import zlib
 from datetime import date, datetime, timedelta, timezone
 
 from official import JST, MBRACE, days, download, months_ago, parallel, today, unpack, write_json
+from race_snapshots import OBSERVATIONS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS archive (
@@ -43,7 +43,7 @@ PAYOUT = re.compile(r"^\s*(単勝|複勝|2連単|2連複|拡連複|3連単|3連�
 
 def connect(path):
     db = sqlite3.connect(path)
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA + OBSERVATIONS + ";")
     return db
 
 
@@ -62,37 +62,21 @@ def jst_deadline_utc(race_date, hhmm):
         return None
 
 
-def record_snapshots(db, rows):
-    """Append-only deduplicated pre-race snapshot writer (never overwrites prior versions)."""
-    if not rows:
-        return 0
-    prepared = []
-    for source, race_date, venue, rno, fetched_at, deadline_at, source_ver, payload_obj in rows:
-        raw = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        sha = hashlib.sha256(raw).hexdigest()[:16]
-        gz = zlib.compress(raw, level=6)
-        pre_dl = 1 if (deadline_at and fetched_at < deadline_at) else 0
-        prepared.append((source, race_date, str(venue), int(rno), fetched_at, deadline_at, source_ver or "", pre_dl, sha, gz))
-    with db:
-        cur = db.executemany(
-            "INSERT OR IGNORE INTO pre_race_snapshots VALUES (?,?,?,?,?,?,?,?,?,?)",
-            prepared,
-        )
-        return cur.rowcount
-
-
 def program_boat(line, match):
     frame, reg, grade = match.groups()
     name = line[6:14].decode("cp932").strip()
-    return [int(frame), int(reg), name, grade.decode(), int(line[46:49]), float(line[49:55]),
-            int(line[55:58]), float(line[58:64]), line[65:77].decode("cp932").strip(),
-            float(line[24:29]), float(line[29:35]), float(line[35:40]), float(line[40:46])]
+    motor, hull = number(line[46:49]), number(line[55:58])
+    return [int(frame), int(reg), name, grade.decode(), int(motor) if motor is not None else None, number(line[49:55]),
+            int(hull) if hull is not None else None, number(line[58:64]), line[65:77].decode("cp932").strip(),
+            number(line[24:29]), number(line[29:35]), number(line[35:40]), number(line[40:46])]
 
 
 def number(value):
     try:
-        return float(value)
-    except ValueError:
+        normalized = unicodedata.normalize("NFKC", value.decode("cp932")).strip()
+        result = float(normalized)
+        return result if math.isfinite(result) else None
+    except (ValueError, UnicodeDecodeError):
         return None
 
 
@@ -134,9 +118,17 @@ def parse(raw, kind):
         if venue is None:
             continue
         if race is not None:
-            match = (PROGRAM if kind == "B" else FINISH).match(line)
+            candidate = line
+            if kind == "K" and not FINISH.match(candidate):
+                # Normalize only the status prefix, preserving fixed-width result fields.
+                prefix = re.match(rb"^(\s*)(\S+)(\s+[1-6]\s+\d{4}\s)", line)
+                if prefix:
+                    status = unicodedata.normalize("NFKC", prefix[2].decode("cp932"))
+                    if re.fullmatch(r"[0-9A-Z]{1,2}", status):
+                        candidate = prefix[1] + status.encode("ascii") + line[prefix.end(2):]
+            match = (PROGRAM if kind == "B" else FINISH).match(candidate)
             if match:
-                race["boats"].append(program_boat(line, match) if kind == "B" else result_boat(line, match))
+                race["boats"].append(program_boat(candidate, match) if kind == "B" else result_boat(candidate, match))
                 continue
         native = line.decode("cp932")
         text = unicodedata.normalize("NFKC", native).strip()
@@ -167,8 +159,11 @@ def parse(raw, kind):
                 race["method"] = decision[1]
             payment = PAYOUT.match(text)
             if payment:
-                race["payouts"][payment[1]] = payment[2].split()
-    if not venues or not races or not any(r["boats"] for r in races.values()):
+                race["payouts"].setdefault(payment[1], []).extend(payment[2].split())
+    empty_or_cancelled = kind == "K" and all(
+        any(status in race["header"] for status in ("中止", "不成立")) for race in races.values()
+    )
+    if not venues or not races or (not any(r["boats"] for r in races.values()) and not empty_or_cancelled):
         raise ValueError(f"{kind}: no parseable racing records")
     for key, item in races.items():
         frames = [boat[0] for boat in item["boats"]]
@@ -215,7 +210,7 @@ def export_today(day, path):
         venues.setdefault(jcd, []).append([rno, race["deadline"], race["title"], boats])
     if not venues:
         raise RuntimeError(f"No six-boat programs for {iso}")
-    write_json(path, {"date": iso, "venues": venues})
+    write_json(path, {"date": iso, "fetched_at": utc_now_iso(), "venues": venues})
 
 
 def main():
@@ -268,7 +263,7 @@ def main():
     with db:
         if args.mode == "backfill":
             db.execute("INSERT OR REPLACE INTO state VALUES ('k_parser_version', ?)", (K_PARSER_VERSION,))
-        for table in ("archive", "ingested", "pre_race_snapshots"):
+        for table in ("archive", "ingested", "pre_race_snapshots", "pre_race_snapshot_observations"):
             db.execute(f"DELETE FROM {table} WHERE race_date < ?", (months_ago(end, 24).isoformat(),))
         paired = db.execute("""SELECT COUNT(*) FROM ingested b JOIN ingested k USING(race_date)
                               WHERE b.kind='B' AND k.kind='K'""").fetchone()[0]

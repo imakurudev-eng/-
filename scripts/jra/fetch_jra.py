@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import html as html_lib
 import http.client
 import json
@@ -19,11 +18,14 @@ import sys
 import threading
 import time
 import urllib.parse
-import zlib
+import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from race_snapshots import OBSERVATIONS, job_summary, record_snapshots
 
 JST = timezone(timedelta(hours=9))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -113,7 +115,7 @@ def jra_request(path: str, cname: str | None = None, retries: int = 3, pause: fl
 
 
 def strip_tags(s: str) -> str:
-    return " ".join(html_lib.unescape(re.sub(r"<[^>]+>", " ", s)).split())
+    return " ".join(unicodedata.normalize("NFKC", html_lib.unescape(re.sub(r"<[^>]+>", " ", s))).split())
 
 
 def parse_time_sec(s: str) -> float | None:
@@ -173,8 +175,11 @@ def parse_jra_header(cname: str, page_html: str) -> dict | None:
     hm = re.search(r'<div class="race_header">(.*?)(?:</caption>|<thead|<tbody|<table)', page_html, re.S)
     block = hm.group(1) if hm else page_html
 
-    tm = re.search(r"発走時刻：\s*(?:<[^>]+>)?(\d{1,2})時(\d{2})分", block)
+    header_text = strip_tags(block)
+    tm = re.search(r"発走時刻\s*:\s*(\d{1,2})\s*時\s*(\d{2})\s*分", header_text)
     start_time = f"{int(tm.group(1)):02d}:{tm.group(2)}" if tm else ""
+    cutoff = re.search(r"(?:発売|投票)締切(?:時刻)?\s*:?\s*(\d{1,2})\s*(?:時|:)\s*(\d{2})", header_text)
+    deadline = f"{int(cutoff[1]):02d}:{cutoff[2]}" if cutoff else None
 
     wm = re.search(r'<li class="weather">.*?<span class="txt">([^<]+)</span>', block, re.S)
     weather = wm.group(1).strip() if wm else ""
@@ -233,6 +238,7 @@ def parse_jra_header(cname: str, page_html: str) -> dict | None:
         "day": day,
         "rno": rno,
         "start_time": start_time,
+        "deadline": deadline,
         "title": title,
         "grade": grade,
         "surface": surface,
@@ -608,8 +614,11 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
                 hm_c = re.search(r'accessU\.html\?CNAME=[^>]*>(.*?)</a>', htd_m.group(1), re.S | re.I)
                 nm_c = re.search(r'<div class="name">(.*?)</div>', htd_m.group(1), re.S)
                 sc_name = strip_tags(hm_c.group(1)) if hm_c else (strip_tags(nm_c.group(1)) if nm_c else "")
-                if cancel_reason or sc_name:
-                    scratched.append({"u": umaban, "w": waku, "name": sc_name, "reason": cancel_reason or "取消/除外"})
+                if cancel_reason:
+                    scratched.append({"u": umaban, "w": waku, "name": sc_name, "reason": cancel_reason})
+            if not cancel_reason:
+                print(f"::warning::Racecard {cname}: missing horse/jockey cell for horse {umaban}", flush=True)
+                return None
             continue
 
         htd = htd_m.group(1)
@@ -638,7 +647,7 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
         # Live horse weight (published ~1h before race; also supports debut weights without diff parens)
         hw = None
         hw_diff = None
-        hwm = re.search(r'(\d{3,4})\s*(?:<span>)?kg(?:</span>)?\s*\(([+-]?\d+|前計不)\)', htd)
+        hwm = re.search(r'(\d{3,4})\s*kg\s*\(([+-]?\d+|前計不)\)', strip_tags(htd))
         if not hwm:
             hwm = re.search(r'class="[^"]*weight[^"]*"[^>]*>(\d{3,4})\s*\(([+-]?\d+|前計不)\)', htd)
         if hwm:
@@ -646,7 +655,7 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
             if re.match(r"^[+-]?\d+$", hwm.group(2)):
                 hw_diff = int(hwm.group(2))
         else:
-            hwm_solo = re.search(r'(\d{3,4})\s*(?:<span>)?kg(?:</span>)?', htd)
+            hwm_solo = re.search(r'(\d{3,4})\s*kg', strip_tags(htd))
             if hwm_solo and 340 <= int(hwm_solo.group(1)) <= 640:
                 hw = int(hwm_solo.group(1))
 
@@ -845,6 +854,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         ) WITHOUT ROWID;
         """
     )
+    con.execute(OBSERVATIONS)
     return con
 
 
@@ -862,24 +872,6 @@ def _jst_deadline_utc(race_date: str | None, hhmm: str | None) -> str | None:
     except ValueError:
         return None
 
-
-def record_jra_snapshots(con: sqlite3.Connection, rows: list[tuple]) -> int:
-    """Append-only deduplicated pre-race snapshot writer (never overwrites prior versions)."""
-    if not rows:
-        return 0
-    prepared = []
-    for source, race_date, venue, rno, fetched_at, deadline_at, source_ver, payload_obj in rows:
-        raw = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        sha = hashlib.sha256(raw).hexdigest()[:16]
-        gz = zlib.compress(raw, level=6)
-        pre_dl = 1 if (deadline_at and fetched_at < deadline_at) else 0
-        prepared.append((source, race_date, str(venue), int(rno), fetched_at, deadline_at, source_ver or "", pre_dl, sha, gz))
-    with con:
-        cur = con.executemany(
-            "INSERT OR IGNORE INTO pre_race_snapshots VALUES (?,?,?,?,?,?,?,?,?,?)",
-            prepared,
-        )
-        return cur.rowcount
 
 
 def upsert_race_and_entries(con: sqlite3.Connection, hdr: dict, entries: list[dict], horse_cnames, trainer_cnames):
@@ -1509,17 +1501,18 @@ def cmd_racecard(args):
 
             snap_payload = {
                 "rid": hdr["race_id"],
+                "context": [hdr["surface"], hdr["distance"], hdr["grade"], hdr["direction"],
+                            hdr["prize1"], hdr["weight_cond"]],
+                "entries": [[e[k] for k in ("umaban", "waku", "horse_id", "jockey_id", "trainer_id", "sex",
+                                           "age", "weight_carried", "allowance", "blinker", "stable",
+                                           "horse_weight", "weight_diff", "sire_name", "damsire_name")] for e in ents],
                 "cond": hdr["track_cond"] or "",
                 "wth": hdr["weather"] or "",
                 "scratched": hdr.get("scratched") or [],
-                "horses": [
-                    [e["umaban"], e["waku"], e["horse_id"], e["jockey_id"], e["weight_carried"], e["blinker"], e["horse_weight"], e["weight_diff"]]
-                    for e in ents
-                ],
             }
             snap_rows.append((
                 "jra_denma", rdate, jyo, hdr["rno"], fetched_at,
-                _jst_deadline_utc(rdate, hdr.get("start_time")),
+                _jst_deadline_utc(rdate, hdr.get("deadline")),
                 hdr.get("denma_cname") or "", snap_payload,
             ))
 
@@ -1545,9 +1538,15 @@ def cmd_racecard(args):
                     """,
                     all_peds,
                 )
-        added_snaps = record_jra_snapshots(con, snap_rows)
-        pre_snaps = sum(1 for row in snap_rows if row[5] and row[4] < row[5])
-        print(f"JRA pre-race snapshots: +{added_snaps} new versions ({pre_snaps}/{len(snap_rows)} pre-deadline)", flush=True)
+        added_snaps = record_snapshots(con, snap_rows)
+        cards = [row for row in snap_rows if row[0] == "jra_denma"]
+        pre_snaps = sum(bool(row[5] and row[4] < row[5]) for row in cards)
+        complete = sum(bool(row[5] and row[4] < row[5] and all(
+            isinstance(e[11], int) and 340 <= e[11] <= 640 for e in row[-1]["entries"]
+        )) for row in cards)
+        job_summary("JRA racecard snapshots",
+                    f"requested={len(ddes)}, parsed={len(cards)}, before known deadline={pre_snaps}, "
+                    f"complete weights before deadline={complete}, new observations={added_snaps}")
         con.close()
 
     # Sort races by rno and attach strictly CAUSAL same-day earlier-race track bias per (date, jyo, surf)!

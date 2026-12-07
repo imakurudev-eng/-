@@ -8,14 +8,17 @@ All stored records contain strictly pre-race observations (never post-race resul
 """
 import argparse
 import json
+import math
 import re
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from datetime import date, timedelta
 
-from fetch_results_and_programs import connect, jst_deadline_utc, record_snapshots, utc_now_iso
+from race_snapshots import job_summary, record_snapshots
+from fetch_results_and_programs import connect, jst_deadline_utc, utc_now_iso
 from official import today as jst_today
 
 OPENAPI_V1 = "https://boatraceopenapi.github.io/api/v1"
@@ -41,11 +44,11 @@ HHMM_RE = re.compile(r"(\d{1,2}:\d{2})")
 
 
 def _num(v):
-    return round(float(v), 4) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return round(float(v), 4) if type(v) in (int, float) and math.isfinite(v) else None
 
 
 def _int(v):
-    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return int(v) if type(v) in (int, float) and math.isfinite(v) and v == int(v) else None
 
 
 def _fetch_json_with_meta(url, timeout=15, retries=3):
@@ -80,7 +83,7 @@ def _parse_hhmm(val):
     return m.group(1).zfill(5) if m else None
 
 
-def _extract_day_previews(iso, payload):
+def _extract_day_previews(iso, payload, *, require_date=False):
     """Extract strictly pre-race enrichment records from an Open API v1 day JSON."""
     stadiums = (payload or {}).get("programs", {}).get("stadiums")
     if not isinstance(stadiums, dict):
@@ -94,7 +97,7 @@ def _extract_day_previews(iso, payload):
         if not isinstance(races, dict):
             continue
         for r_key, r in races.items():
-            if not isinstance(r, dict):
+            if not isinstance(r, dict) or (r.get("date") or (None if require_date else iso)) != iso:
                 continue
             rno = _int(r.get("race_number")) or (int(r_key) if str(r_key).isdigit() else None)
             if not rno or not (1 <= rno <= 12):
@@ -105,10 +108,13 @@ def _extract_day_previews(iso, payload):
             boats = []
             for frame in range(1, 7):
                 b = racers.get(str(frame))
-                if not isinstance(b, dict) or b.get("number") is None:
+                registration = _int(b.get("number")) if isinstance(b, dict) else None
+                if registration is None or registration <= 0:
                     break
                 pb = pv_racers.get(str(frame)) if isinstance(pv_racers, dict) else None
-                pb = pb if isinstance(pb, dict) else {}
+                pb = pb if isinstance(pb, dict) and (
+                    pb.get("number") is None or _int(pb["number"]) == registration
+                ) else {}
                 parts = pb.get("parts")
                 n_parts = len(parts) if isinstance(parts, list) else 0
                 prop = pb.get("propeller")
@@ -121,7 +127,7 @@ def _extract_day_previews(iso, payload):
                     pv_exh = None
                 boats.append([
                     frame,
-                    int(b["number"]),
+                    registration,
                     _int(b.get("age")),
                     _num(pb.get("weight")) if _num(pb.get("weight")) is not None else _num(b.get("weight")),
                     _int(b.get("flying_count")),
@@ -139,7 +145,7 @@ def _extract_day_previews(iso, payload):
                     has_prop,
                     n_parts,
                 ])
-            if len(boats) != 6:
+            if len(boats) != 6 or len({b[1] for b in boats}) != 6:
                 continue
             pv_env = None
             if pv:
@@ -211,12 +217,11 @@ def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
                 snap_rows = []
                 with db:
                     for d_iso, d_rows, d_ver, d_at in batch:
-                        db.execute("DELETE FROM archive WHERE kind='P' AND race_date=?", (d_iso,))
                         if d_rows:
-                            db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", d_rows)
+                            db.executemany("INSERT OR REPLACE INTO archive VALUES (?,?,?,?,?)", d_rows)
                             if d_iso >= cutoff_refresh:
                                 snap_rows.extend(_snapshot_rows_from_p(d_rows, d_at, d_ver))
-                        db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,?)", (d_iso, len(d_rows)))
+                        db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
                 record_snapshots(db, snap_rows)
                 batch.clear()
             if done_days % 100 == 0 or done_days == len(todo):
@@ -225,12 +230,11 @@ def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
             snap_rows = []
             with db:
                 for d_iso, d_rows, d_ver, d_at in batch:
-                    db.execute("DELETE FROM archive WHERE kind='P' AND race_date=?", (d_iso,))
                     if d_rows:
-                        db.executemany("INSERT INTO archive VALUES (?,?,?,?,?)", d_rows)
+                        db.executemany("INSERT OR REPLACE INTO archive VALUES (?,?,?,?,?)", d_rows)
                         if d_iso >= cutoff_refresh:
                             snap_rows.extend(_snapshot_rows_from_p(d_rows, d_at, d_ver))
-                    db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,?)", (d_iso, len(d_rows)))
+                    db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
             record_snapshots(db, snap_rows)
     return total_races
 
@@ -248,12 +252,12 @@ def _fetch_venue_tides(jcd, lat, lon, start_iso, end_iso):
     levels = hourly.get("sea_level_height_msl") or []
     by_day = {}
     for ts, lv in zip(times, levels):
-        if not isinstance(ts, str) or len(ts) < 13:
+        if not isinstance(ts, str) or len(ts) < 13 or not ts[11:13].isdigit():
             continue
         day_iso = ts[:10]
         hr = int(ts[11:13])
         arr = by_day.setdefault(day_iso, [None] * 24)
-        if 0 <= hr < 24 and isinstance(lv, (int, float)):
+        if 0 <= hr < 24 and _num(lv) is not None:
             arr[hr] = round(float(lv), 3)
     return jcd, by_day, ver, fetched_at
 
@@ -299,24 +303,39 @@ def ingest_tides(db):
     return inserted
 
 
-def snapshot_live(db, target_iso=None, include_tide=True):
+def snapshot_live(db, target_iso=None, include_tide=True, program_path=None):
     """Capture strictly timestamped pre-deadline snapshots of today's OpenAPI P and Open-Meteo T."""
     iso = target_iso or jst_today().isoformat()
     ymd = iso.replace("-", "")
     snap_rows = []
+    if program_path and program_path.is_file():
+        program = json.loads(program_path.read_text())
+        fetched = program.get("fetched_at")
+        if program.get("date") == iso and fetched:
+            for venue, races in program["venues"].items():
+                for rno, deadline, title, boats in races:
+                    cutoff = jst_deadline_utc(iso, deadline)
+                    if cutoff and fetched < cutoff:
+                        snap_rows.append(("boat_B", iso, venue, rno, fetched, cutoff, "",
+                                          {"title": title, "deadline": deadline, "boats": boats}))
     # 1. OpenAPI live P snapshot (prefer today.json when capturing JST today, fallback dated JSON)
     urls = [f"{OPENAPI_V1}/today.json", f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"] if iso == jst_today().isoformat() else [f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"]
     p_captured = 0
+    before_deadline = 0
+    exhibition_complete = 0
     for url in urls:
         data, ver = _fetch_json_with_meta(url, timeout=15)
         fetched_at = utc_now_iso()
         if not data:
             continue
-        rows = _extract_day_previews(iso, data)
+        rows = _extract_day_previews(iso, data, require_date=url.endswith("/today.json"))
         if rows:
             p_snaps = _snapshot_rows_from_p(rows, fetched_at, ver)
             snap_rows.extend(p_snaps)
             p_captured = len(p_snaps)
+            before = [row for row in p_snaps if row[5] and row[4] < row[5]]
+            before_deadline = len(before)
+            exhibition_complete = sum(all(boat[13] is not None for boat in row[-1]["b"]) for row in before)
             break
     # 2. Open-Meteo Marine T forecast snapshot for the 12 tidal venues
     t_captured = 0
@@ -333,8 +352,11 @@ def snapshot_live(db, target_iso=None, include_tide=True):
                     snap_rows.append(("boat_T", iso, jcd, 0, fetched_at, jst_deadline_utc(iso, "08:00"), ver, arr))
                     t_captured += 1
     added = record_snapshots(db, snap_rows)
-    pre_dl = sum(1 for row in snap_rows if row[5] and row[4] < row[5])
-    print(f"Live snapshot ({iso}): P={p_captured} races, T={t_captured} venues, inserted={added} new versions ({pre_dl} pre-deadline)", flush=True)
+    job_summary(f"BOATRATE snapshots {iso}", f"P parsed={p_captured}, P before deadline={before_deadline}, "
+                f"P complete exhibition before deadline={exhibition_complete}, T venues={t_captured}, "
+                f"new observations={added}")
+    if not p_captured:
+        print("::warning::No racecard returned by the preview provider", flush=True)
     return added
 
 
@@ -343,13 +365,14 @@ def main():
     cli.add_argument("--db", default=".work/boatrace_history.sqlite")
     cli.add_argument("--max-days", type=int, default=None)
     cli.add_argument("--skip-tide", action="store_true")
+    cli.add_argument("--program", type=Path, default=Path("boatrace/data/today_races.json"))
     cli.add_argument("--snapshot-live", action="store_true")
     cli.add_argument("--date", default=None)
     cli.add_argument("--workers", type=int, default=8)
     args = cli.parse_args()
     db = connect(args.db)
     if args.snapshot_live:
-        snapshot_live(db, target_iso=args.date, include_tide=not args.skip_tide)
+        snapshot_live(db, target_iso=args.date, include_tide=not args.skip_tide, program_path=args.program)
         return
     ingest_previews(db, max_days=args.max_days, workers=args.workers)
     if not args.skip_tide:

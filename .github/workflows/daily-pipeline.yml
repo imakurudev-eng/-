@@ -3,6 +3,7 @@ name: BOAT RACE daily pipeline and Pages
 on:
   schedule:
     - cron: '45 22 * * *'
+    - cron: '17 1,8,10,23 * * *'
     - cron: '30 3 * * *'
     - cron: '30 6 * * *'
     - cron: '45 14 * * *'
@@ -27,6 +28,8 @@ on:
       - 'scripts/check_web_size.py'
       - 'scripts/push_data.sh'
       - 'scripts/ocr/**'
+      - 'scripts/race_snapshots.py'
+      - 'scripts/test_race_snapshots.py'
       - 'scripts/train_models.py'
       - 'scripts/rank_model.py'
       - 'scripts/verify_parity.mjs'
@@ -54,7 +57,7 @@ jobs:
       publish: ${{ steps.commit.outputs.publish }}
     env:
       GH_TOKEN: ${{ github.token }}
-      PHASE: ${{ inputs.phase || (github.event.schedule == '45 22 * * *' && 'morning' || ((github.event.schedule == '30 3 * * *' || github.event.schedule == '30 6 * * *') && 'snapshot' || 'evening')) }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '45 22 * * *' && 'morning' || (github.event_name == 'schedule' && github.event.schedule != '45 14 * * *' && 'snapshot' || 'evening')) }}
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
@@ -88,17 +91,11 @@ jobs:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: boatrace-history-v1-final-
-      - name: Fallback restore from GitHub Releases snapshot
-        if: steps.cache-restore.outputs.cache-hit != 'true'
-        run: |
-          if [ ! -f .work/boatrace_history.sqlite.gz ]; then
-            mkdir -p .work
-            gh release download history-snapshot -p boatrace_history.sqlite.gz -D .work || echo "::warning::No release snapshot available yet"
-          fi
+      - name: Verify restored history or recover from Release
+        run: bash scripts/restore_history.sh boat
       - name: Capture pre-deadline P/T snapshots
         if: env.PHASE == 'morning' || env.PHASE == 'snapshot'
         run: |
-          bash scripts/history_cache.sh unpack
           if [ -s .work/boatrace_history.sqlite ]; then
             if [ "$PHASE" = morning ]; then
               python scripts/fetch_enrichment.py --snapshot-live || echo "::warning::Morning live snapshot skipped"
@@ -110,7 +107,6 @@ jobs:
       - name: Update result history, pre-race enrichment and original exhibition
         if: env.PHASE == 'evening'
         run: |
-          bash scripts/history_cache.sh unpack
           python scripts/fetch_results_and_programs.py daily
           python scripts/fetch_kibetsu.py
           python scripts/fetch_stadiums.py
@@ -144,6 +140,7 @@ jobs:
       - name: Verify Python and browser predictions
         if: env.PHASE != 'snapshot'
         run: |
+          python -m unittest discover -s scripts -p test_race_snapshots.py
           node --check boatrace/app.js
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
@@ -208,7 +205,10 @@ jobs:
         run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
       - name: Verify and stage the existing site root
         run: |
+          python -m unittest discover -s scripts -p test_race_snapshots.py
           node --check boatrace/app.js
+          node --check boatrace/race-model.mjs
+          node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
