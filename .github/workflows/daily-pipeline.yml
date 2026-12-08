@@ -30,6 +30,7 @@ on:
       - 'scripts/ocr/**'
       - 'scripts/race_snapshots.py'
       - 'scripts/test_race_snapshots.py'
+      - 'scripts/test_model_parity.py'
       - 'scripts/train_models.py'
       - 'scripts/rank_model.py'
       - 'scripts/verify_parity.mjs'
@@ -146,6 +147,7 @@ jobs:
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
           if [ "$PHASE" = evening ]; then
+            python -m unittest discover -s scripts -p test_model_parity.py
             node scripts/verify_parity.mjs .work/parity.json .work/model_params.json
             python scripts/train_models.py --verify-model boatrace/data/model_params.json --work .work/deployed_parity
             node scripts/verify_parity.mjs .work/deployed_parity/parity.json boatrace/data/model_params.json
@@ -210,6 +212,7 @@ jobs:
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
+          python -m unittest discover -s scripts -p test_model_parity.py
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
           if [ -f jra/data/model_params.json ]; then

@@ -52,8 +52,12 @@ function softmax(values) {
   return exp.map(v => v / total);
 }
 
-function evalTrees(trees, row) {
+function evalTrees(trees, row, featureScale) {
   if (!trees || !trees.length) return 0;
+  // Older models do not declare a scale and retain exact legacy inputs.
+  if (featureScale != null) {
+    row = row.map(v => Math.fround(Math.floor(v * featureScale + 0.5) / featureScale));
+  }
   let total = 0;
   for (let t = 0; t < trees.length; t++) {
     const [feat, thresh, left, right, vals] = trees[t];
@@ -740,7 +744,7 @@ export function predictRace(model, slots, contexts) {
         const gbRow = new Array(cols.length + 1);
         gbRow[0] = c;
         for (let k = 0; k < cols.length; k++) gbRow[k + 1] = fwin[cols[k]];
-        acc += alpha * evalTrees(trees, gbRow);
+        acc += alpha * evalTrees(trees, gbRow, gb.feature_scale);
       }
       return temp * acc;
     });
@@ -848,7 +852,7 @@ export function explainSingle(model, slot, modelContext, stadium = null, season 
   const gb = version >= 5 ? model.pre_gbdt : null;
   if (gb && gb.trees && gb.trees.length && gb.alpha > 0) {
     const gbRow = [course - 1, ...cols.map(col => feats[col])];
-    terms.push({ label: "非線形補正（残差GBDT）", val: temp * gb.alpha * evalTrees(gb.trees, gbRow) });
+    terms.push({ label: "非線形補正（残差GBDT）", val: temp * gb.alpha * evalTrees(gb.trees, gbRow, gb.feature_scale) });
   }
   return {
     win: win * 100,

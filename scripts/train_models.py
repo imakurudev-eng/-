@@ -1022,11 +1022,25 @@ def eval_trees_row(trees, row):
     return total
 
 
-def build_gbdt_matrix(x_slice, cols):
+# Use a shared binary grid for new trees so small Python/JS floating-point
+# differences do not destabilize splits near zero. Match the float32 training
+# tensor as well, making tree evaluation use the same representation.
+# Serialize the scale on each tree payload; older models keep raw inputs.
+GBDT_FEATURE_SCALE = 1 << 30
+
+
+def quantize_tree_features(values, scale):
+    snapped = np.floor(np.asarray(values, dtype=np.float64) * scale + 0.5) / scale
+    return snapped.astype(np.float32).astype(np.float64)
+
+
+def build_gbdt_matrix(x_slice, cols, feature_scale=None):
     """Flatten (N, 6, F) with leading course index [0..5] into (N*6, 1+len(cols)) float64."""
     n = len(x_slice)
     c_col = np.broadcast_to(np.arange(6, dtype=np.float64)[None, :, None], (n, 6, 1))
     f_mat = np.ascontiguousarray(x_slice[:, :, 0, cols], dtype=np.float64)
+    if feature_scale is not None:
+        f_mat = quantize_tree_features(f_mat, feature_scale)
     return np.concatenate([c_col, f_mat], axis=-1).reshape(n * 6, -1)
 
 
@@ -1058,8 +1072,8 @@ def fit_residual_gbdt_softmax(x_tr, y_tr, init_tr, x_es, y_es, init_es, cols,
     if datasets is not None:
         dtrain, dval = datasets
     else:
-        f_tr = build_gbdt_matrix(x_tr, cols)
-        f_es = build_gbdt_matrix(x_es, cols)
+        f_tr = build_gbdt_matrix(x_tr, cols, GBDT_FEATURE_SCALE)
+        f_es = build_gbdt_matrix(x_es, cols, GBDT_FEATURE_SCALE)
         y_tr_bin = (y_tr == 1).astype(np.float64).ravel()
         y_es_bin = (y_es == 1).astype(np.float64).ravel()
         dtrain = lgb.Dataset(f_tr, label=y_tr_bin, init_score=init_tr.astype(np.float64).ravel(), free_raw_data=False)
@@ -1162,6 +1176,9 @@ def race_prediction(model, slots, contexts):
             lin = math.log(prior[c, 0]) + sum(coef * fwin[col] for coef, col in zip(w_win[c], cols))
             if trees:
                 gb_row = [float(c)] + [fwin[col] for col in cols]
+                scale = gbdt.get("feature_scale")
+                if scale is not None:
+                    gb_row = quantize_tree_features(gb_row, scale)
                 lin += alpha * eval_trees_row(trees, gb_row)
             win_logits[0, i] = temp * lin
         win = softmax(win_logits, axis=1)
@@ -1252,7 +1269,7 @@ def boat_tickets(model, x_sub, pv_courses_sub, mode):
     wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + np.log(prior[:, 0])
     gb = model[gb_key]
     if gb.get("trees") and gb.get("alpha", 0.0) > 0.0:
-        wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(x_sub, cols)).reshape(-1, 6)
+        wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(x_sub, cols, gb.get("feature_scale"))).reshape(-1, 6)
     wl = model[t_key] * wl
     win = softmax(wl, axis=1)
     crs = pv_courses_sub if is_live else None
@@ -1457,18 +1474,18 @@ def train(db, fan, champion_eval=None, champion_model=None):
         z_va, wl_va_lin = lin_scores(check_rows)
         y_cal = np.argmin(place[head_rows][cal], axis=1)
         rows_cal = np.arange(len(y_cal))
-        gb_mat_cal = build_gbdt_matrix(x[head_rows][cal], cols)
-        gb_mat_va = build_gbdt_matrix(x[check_rows], cols)
+        gb_mat_cal = build_gbdt_matrix(x[head_rows][cal], cols, GBDT_FEATURE_SCALE)
+        gb_mat_va = build_gbdt_matrix(x[check_rows], cols, GBDT_FEATURE_SCALE)
 
         # Build LightGBM datasets once per mode and share across all challengers
         dtrain_lgb = lgb.Dataset(
-            build_gbdt_matrix(train_x, cols),
+            build_gbdt_matrix(train_x, cols, GBDT_FEATURE_SCALE),
             label=(train_y == 1).astype(np.float64).ravel(),
             init_score=wl_tr.astype(np.float64).ravel(),
             free_raw_data=False,
         )
         dval_lgb = lgb.Dataset(
-            build_gbdt_matrix(x[es_mask], cols),
+            build_gbdt_matrix(x[es_mask], cols, GBDT_FEATURE_SCALE),
             label=(place[es_mask] == 1).astype(np.float64).ravel(),
             init_score=wl_es.astype(np.float64).ravel(),
             reference=dtrain_lgb,
@@ -1559,13 +1576,15 @@ def train(db, fan, champion_eval=None, champion_model=None):
         bin_weights[mode] = w_bin.tolist()
         win_weights[mode] = w_win.tolist()
         win_temps[mode] = temp
-        gbdt_payloads[mode] = {"engine": chosen_name, "alpha": alpha, "trees": trees}
+        gbdt_payloads[mode] = {
+            "engine": chosen_name, "alpha": alpha, "trees": trees, "feature_scale": GBDT_FEATURE_SCALE,
+        }
 
         # Fit v5 Full 6x6 Suji + Winner-Dominance sequential rank heads (with pv_courses on LIVE!)
         def full_scores(rows):
             z, wl = lin_scores(rows)
             if trees and alpha > 0.0:
-                gb = eval_trees_batch(trees, build_gbdt_matrix(x[rows], cols)).reshape(-1, 6)
+                gb = eval_trees_batch(trees, build_gbdt_matrix(x[rows], cols, GBDT_FEATURE_SCALE)).reshape(-1, 6)
                 wl = wl + alpha * gb
             wl = temp * wl
             return z, wl, softmax(wl, axis=1)
@@ -1673,7 +1692,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
         wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + prior_log_win
         gb = model[gb_key]
         if gb["trees"] and gb["alpha"] > 0.0:
-            wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(test_x, cols)).reshape(-1, 6)
+            wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(test_x, cols, gb.get("feature_scale"))).reshape(-1, 6)
         wl = model[t_key] * wl
         te_crs = pv_courses[test_mask] if mode == "live" else None
         test_tickets[mode] = rank.distribution_v5(z, wl, softmax(wl, axis=1), model["rank_heads"][mode], courses=te_crs)
