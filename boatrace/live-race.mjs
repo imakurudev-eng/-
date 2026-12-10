@@ -85,6 +85,15 @@ const JST_TIME_FMT = new Intl.DateTimeFormat("ja-JP", {
 });
 
 const ENV_CACHE = new Map();
+const ENV_CACHE_MAX = 32;
+
+function setEnvCache(key, value) {
+  if (ENV_CACHE.has(key)) ENV_CACHE.delete(key);
+  ENV_CACHE.set(key, value);
+  while (ENV_CACHE.size > ENV_CACHE_MAX) {
+    ENV_CACHE.delete(ENV_CACHE.keys().next().value);
+  }
+}
 
 export function getJstDate(now = new Date()) {
   return JST_DATE_FMT.format(now);
@@ -728,9 +737,9 @@ export async function fetchVenueEnvironment(jcd, dateIso, deadlineHHMM, { forceR
       forecastHourly: raw?.forecastHourly || forecastRes?.data?.hourly || null,
     };
     if ((!hasTide || raw.tideSeries) && raw.forecastHourly) {
-      ENV_CACHE.set(key, raw);
+      setEnvCache(key, raw);
     } else if (raw.tideSeries || raw.forecastHourly) {
-      ENV_CACHE.set(key, raw);
+      setEnvCache(key, raw);
     }
   }
 

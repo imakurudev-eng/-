@@ -389,7 +389,7 @@ function dot(row, w) {
 /**
  * Exact variable-N sequential top-3 conditional rank distribution matching scripts/jra/rank_jra.py.
  */
-export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, heads) {
+export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, heads, includeTickets = true) {
   const n = win.length;
   const logw = new Float64Array(n);
   const d2 = new Float64Array(n);
@@ -412,10 +412,10 @@ export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, head
 
   const top2 = Float64Array.from(win);
   const top3 = Float64Array.from(win);
-  const exacta = [];
-  const quinellaMap = new Map();
-  const trioMap = new Map();
-  const trifecta = [];
+  const exacta = includeTickets ? [] : null;
+  const quinellaMap = includeTickets ? new Map() : null;
+  const trioMap = includeTickets ? new Map() : null;
+  const trifecta = includeTickets ? [] : null;
 
   const sc2 = new Float64Array(n);
   const sc3 = new Float64Array(n);
@@ -434,10 +434,11 @@ export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, head
       const pij = wi * p2[j];
       top2[j] += pij;
       top3[j] += pij;
-      exacta.push([i, j, pij]);
-
-      const qKey = i < j ? `${i}-${j}` : `${j}-${i}`;
-      quinellaMap.set(qKey, (quinellaMap.get(qKey) || 0) + pij);
+      if (includeTickets) {
+        exacta.push([i, j, pij]);
+        const qKey = i < j ? ((i << 5) | j) : ((j << 5) | i);
+        quinellaMap.set(qKey, (quinellaMap.get(qKey) || 0) + pij);
+      }
 
       const gpj = gatePct[j];
       const rsj = runStyle[j];
@@ -457,22 +458,43 @@ export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, head
         if (k === i || k === j) continue;
         const pijk = pij * p3[k];
         top3[k] += pijk;
-        trifecta.push([i, j, k, pijk]);
-        const sorted3 = [i, j, k].sort((a, b) => a - b);
-        const tKey = `${sorted3[0]}-${sorted3[1]}-${sorted3[2]}`;
-        trioMap.set(tKey, (trioMap.get(tKey) || 0) + pijk);
+        if (includeTickets) {
+          trifecta.push([i, j, k, pijk]);
+          let a = i, b = j, c = k;
+          if (a > b) { const t = a; a = b; b = t; }
+          if (b > c) { const t = b; b = c; c = t; }
+          if (a > b) { const t = a; a = b; b = t; }
+          const tKey = (((a << 5) | b) << 5) | c;
+          trioMap.set(tKey, (trioMap.get(tKey) || 0) + pijk);
+        }
       }
     }
   }
 
+  if (!includeTickets) {
+    return {
+      win: Array.from(win),
+      top2: Array.from(top2, v => Math.max(0, Math.min(1, v))),
+      top3: Array.from(top3, v => Math.max(0, Math.min(1, v))),
+      exacta: [],
+      quinella: [],
+      trio: [],
+      trifecta: [],
+    };
+  }
+
   exacta.sort((a, b) => b[2] - a[2]);
   trifecta.sort((a, b) => b[3] - a[3]);
-  const quinella = [...quinellaMap.entries()]
-    .map(([k, p]) => [...k.split("-").map(Number), p])
-    .sort((a, b) => b[2] - a[2]);
-  const trio = [...trioMap.entries()]
-    .map(([k, p]) => [...k.split("-").map(Number), p])
-    .sort((a, b) => b[3] - a[3]);
+  const quinella = [];
+  for (const [k, p] of quinellaMap) {
+    quinella.push([k >> 5, k & 31, p]);
+  }
+  quinella.sort((a, b) => b[2] - a[2]);
+  const trio = [];
+  for (const [k, p] of trioMap) {
+    trio.push([k >> 10, (k >> 5) & 31, k & 31, p]);
+  }
+  trio.sort((a, b) => b[3] - a[3]);
 
   return {
     win: Array.from(win),
@@ -488,7 +510,7 @@ export function rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, head
 /**
  * Full race prediction (N = 2..18 horses).
  */
-export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) {
+export function predictRace(model, raceCtx, entries, snaps, liveWeight = false, { includeTickets = true } = {}) {
   const n = entries.length;
   const hwCount = entries.filter(e => e[8] != null && e[8] >= 340 && e[8] <= 640).length;
   const allWeightsPresent = liveWeight && n > 0 && hwCount === n;
@@ -531,7 +553,7 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false) 
   }
 
   const win = softmax(winLogits);
-  const dist = rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, blk.rank_heads);
+  const dist = rankDistribution(winLogits, s2, s3, win, gatePct, runStyle, blk.rank_heads, includeTickets);
 
   // Per-horse grouped logit factor decomposition (relative to field mean!)
   const meanX = new Float64Array(nFeat);
@@ -597,7 +619,7 @@ export function predictSingle(model, raceCtx, targetEntry, targetSnap, fieldSize
     }
   }
 
-  const pred = predictRace(model, raceCtx, entries, snaps, liveWeight);
+  const pred = predictRace(model, raceCtx, entries, snaps, liveWeight, { includeTickets: false });
   return {
     win: pred.win[targetIdx],
     top2: pred.top2[targetIdx],
