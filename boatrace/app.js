@@ -1,5 +1,5 @@
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261206-8";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261210-1";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -53,12 +53,151 @@ let ACTIVE_ENV = null;
 let envRequestSeq = 0;
 let userEditedRaceSlots = false;
 const RACE_DAY_CACHE = new Map();
+const RACE_DAY_CACHE_MAX = 5;
 let raceDayRequest = 0;
-let LOCAL_COURSES = {};
-let LOCAL = {}; // loaded asynchronously after initial render
+let LOCAL_COURSES_STORE = null; // packed { keys: Int32Array, counts: Uint16Array|Uint32Array }
+let LOCAL_AFFINITY_STORE = null; // packed { keys: Int32Array, values: Float64Array, extras: Map|null }
 let racerById = new Map();
 let stadiumById = new Map();
 let searchIndex = [];
+
+function encodeLocalKey(reg, jcd) {
+  const r = Number(reg);
+  const j = Number(jcd);
+  if (!Number.isInteger(r) || r < 0 || !Number.isInteger(j) || j < 1 || j > 31) return -1;
+  return (r << 5) | j;
+}
+
+function binarySearchInt32(arr, target) {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const v = arr[mid];
+    if (v === target) return mid;
+    if (v < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
+function packLocalAffinity(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const regKeys = Object.keys(raw)
+    .filter(k => !k.startsWith("_") && /^\d+$/.test(k))
+    .sort((a, b) => Number(a) - Number(b));
+  let total = 0;
+  for (let i = 0; i < regKeys.length; i++) {
+    const venues = raw[regKeys[i]];
+    if (!venues || typeof venues !== "object") continue;
+    for (const jcd of Object.keys(venues)) {
+      if (encodeLocalKey(regKeys[i], jcd) >= 0 && Array.isArray(venues[jcd]) && venues[jcd].length >= 8) total++;
+    }
+  }
+  if (!total) return null;
+  const keys = new Int32Array(total);
+  const values = new Float64Array(total * 8);
+  let extras = null;
+  let pos = 0;
+  for (let i = 0; i < regKeys.length; i++) {
+    const regKey = regKeys[i];
+    const venues = raw[regKey];
+    if (!venues || typeof venues !== "object") continue;
+    const jcdKeys = Object.keys(venues).sort((a, b) => Number(a) - Number(b));
+    for (let j = 0; j < jcdKeys.length; j++) {
+      const key = encodeLocalKey(regKey, jcdKeys[j]);
+      const arr = venues[jcdKeys[j]];
+      if (key < 0 || !Array.isArray(arr) || arr.length < 8) continue;
+      keys[pos] = key;
+      const off = pos * 8;
+      for (let k = 0; k < 8; k++) values[off + k] = Number(arr[k]);
+      if (arr.length > 8) {
+        if (!extras) extras = new Map();
+        extras.set(key, arr[8]);
+      }
+      pos++;
+    }
+  }
+  return { keys, values, extras };
+}
+
+function getLocalAffinity(reg, jcd) {
+  if (!LOCAL_AFFINITY_STORE) return null;
+  const key = encodeLocalKey(reg, jcd);
+  if (key < 0) return null;
+  const idx = binarySearchInt32(LOCAL_AFFINITY_STORE.keys, key);
+  if (idx < 0) return null;
+  const off = idx * 8;
+  const v = LOCAL_AFFINITY_STORE.values;
+  const arr = [v[off], v[off + 1], v[off + 2], v[off + 3], v[off + 4], v[off + 5], v[off + 6], v[off + 7]];
+  if (LOCAL_AFFINITY_STORE.extras?.has(key)) arr.push(LOCAL_AFFINITY_STORE.extras.get(key));
+  return arr;
+}
+
+function packLocalCourses(rawCounts) {
+  if (!rawCounts || typeof rawCounts !== "object") return null;
+  const regKeys = Object.keys(rawCounts)
+    .filter(k => /^\d+$/.test(k))
+    .sort((a, b) => Number(a) - Number(b));
+  let total = 0;
+  let maxVal = 0;
+  for (let i = 0; i < regKeys.length; i++) {
+    const venues = rawCounts[regKeys[i]];
+    if (!venues || typeof venues !== "object") continue;
+    for (const jcd of Object.keys(venues)) {
+      const mat = venues[jcd];
+      if (encodeLocalKey(regKeys[i], jcd) < 0 || !Array.isArray(mat) || mat.length < 6) continue;
+      total++;
+      for (let c = 0; c < 6; c++) {
+        const row = mat[c];
+        if (!Array.isArray(row)) continue;
+        for (let k = 0; k < 4; k++) {
+          const v = row[k] | 0;
+          if (v > maxVal) maxVal = v;
+        }
+      }
+    }
+  }
+  if (!total) return null;
+  const keys = new Int32Array(total);
+  const counts = maxVal <= 65535 ? new Uint16Array(total * 24) : new Uint32Array(total * 24);
+  let pos = 0;
+  for (let i = 0; i < regKeys.length; i++) {
+    const regKey = regKeys[i];
+    const venues = rawCounts[regKey];
+    if (!venues || typeof venues !== "object") continue;
+    const jcdKeys = Object.keys(venues).sort((a, b) => Number(a) - Number(b));
+    for (let j = 0; j < jcdKeys.length; j++) {
+      const key = encodeLocalKey(regKey, jcdKeys[j]);
+      const mat = venues[jcdKeys[j]];
+      if (key < 0 || !Array.isArray(mat) || mat.length < 6) continue;
+      keys[pos] = key;
+      const base = pos * 24;
+      for (let c = 0; c < 6; c++) {
+        const row = mat[c];
+        if (!Array.isArray(row)) continue;
+        const off = base + c * 4;
+        counts[off] = row[0] | 0;
+        counts[off + 1] = row[1] | 0;
+        counts[off + 2] = row[2] | 0;
+        counts[off + 3] = row[3] | 0;
+      }
+      pos++;
+    }
+  }
+  return { keys, counts };
+}
+
+function getLocalCourseCount(reg, jcd, course) {
+  if (!LOCAL_COURSES_STORE || course < 1 || course > 6) return null;
+  const key = encodeLocalKey(reg, jcd);
+  if (key < 0) return null;
+  const idx = binarySearchInt32(LOCAL_COURSES_STORE.keys, key);
+  if (idx < 0) return null;
+  const off = idx * 24 + (course - 1) * 4;
+  const c = LOCAL_COURSES_STORE.counts;
+  return [c[off], c[off + 1], c[off + 2], c[off + 3]];
+}
 
 const appState = {
   view: "predict",
@@ -126,7 +265,7 @@ function predictOne(racer, jcd, course, opts = {}) {
       s,
       opts.season || "",
     );
-    const locArr = LOCAL[racer.reg]?.[jcd];
+    const locArr = getLocalAffinity(racer.reg, jcd);
     return {
       win: forecast.win, top2: forecast.top2, top3: forecast.top3,
       breakdown: { pNat: forecast.pNat, pVen: forecast.pVen, nEff: ctx[0][0][2][0], isHome: ctx[5],
@@ -137,7 +276,7 @@ function predictOne(racer, jcd, course, opts = {}) {
   const cs = String(course);
   const P = DATA.params;
   const isHome = (BRANCH_TO_JCDS[racer.branch] || []).includes(jcd) ? 1.0 : 0.0;
-  const locArr = LOCAL[String(racer.reg)]?.[jcd] || null; // [n, r1, t2, t3, avg_st, d_loc_w, d_loc_2, d_loc_3]
+  const locArr = getLocalAffinity(racer.reg, jcd); // [n, r1, t2, t3, avg_st, d_loc_w, d_loc_2, d_loc_3]
 
   const season = opts.season || "";
   const wind = opts.wind || "";
@@ -540,7 +679,7 @@ function renderSinglePrediction() {
 
   const [nige, sasare, makurare, nigashi, maezuke] = r.adv;
   const period = DATA.meta.model_as_of ? `${DATA.meta.from}〜${DATA.meta.to}` : "直近6ヶ月";
-  const direct = (LOCAL_COURSES[r.reg]?.[s.jcd] ?? b.locArr?.[8])?.[appState.course - 1];
+  const direct = getLocalCourseCount(r.reg, s.jcd, appState.course) ?? b.locArr?.[8]?.[appState.course - 1];
   const more = r.methods34 ? `<div>3C 捲り ${r.methods34[0]}%・捲り差し ${r.methods34[1]}% ｜ 4C 捲り ${r.methods34[2]}%・捲り差し ${r.methods34[3]}%</div>` : "";
   const directHtml = direct ? `<div><strong>${appState.course}C当地直接実測</strong> ${direct[1]}勝 / ${direct[0]}走${direct[0] ? ` ・ 2連 ${(100 * direct[2] / direct[0]).toFixed(1)}% ・ 3連 ${(100 * direct[3] / direct[0]).toFixed(1)}%` : ""}</div>` : "";
   const locHtml = b.locArr
@@ -619,9 +758,9 @@ function raceGrade(title, racers) {
 
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave, raceMeta) {
   const home = (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd);
-  const direct = LOCAL_COURSES[racer.reg]?.[stadium.jcd]?.[course - 1] ?? null;
+  const direct = getLocalCourseCount(racer.reg, stadium.jcd, course);
   return assembleModelContext(racer, stadium, course, frame, season, grade, wind, wave,
-    LOCAL[racer.reg]?.[stadium.jcd], home, direct, raceMeta);
+    getLocalAffinity(racer.reg, stadium.jcd), home, direct, raceMeta);
 }
 
 function inputValue(el) {
@@ -1608,7 +1747,11 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
           }
         }
       }
+      if (RACE_DAY_CACHE.has(dayData.date)) RACE_DAY_CACHE.delete(dayData.date);
       RACE_DAY_CACHE.set(dayData.date, dayData);
+      while (RACE_DAY_CACHE.size > RACE_DAY_CACHE_MAX) {
+        RACE_DAY_CACHE.delete(RACE_DAY_CACHE.keys().next().value);
+      }
     }
     renderRaceDay(dayData, {
       preferredJcd: sameDate ? ACTIVE_RACE.jcd : null,
@@ -2336,6 +2479,7 @@ async function init() {
     DATA = await resp.json();
 
     DATA.stadiums.forEach(s => stadiumById.set(s.jcd, s));
+    const firstRacerReg = DATA.racers[0]?.[0];
     DATA.racers.forEach(arr => {
       const r = unpackRacer(arr);
       racerById.set(r.reg, r);
@@ -2355,13 +2499,15 @@ async function init() {
         haystack: `${r.reg}|${nName}|${nKana}|${nBranch}|${r.grade.toLowerCase()}`,
       });
     });
+    // Raw racer rows are unpacked into racerById and searchIndex; release duplicates.
+    DATA.racers = null;
 
     readInitialUrl();
     populateStadiumDropdowns();
     document.getElementById("stadium-select").value = appState.jcd;
     document.getElementById("race-stadium-select").value = appState.raceJcd;
 
-    const initR = racerById.get(appState.racerId) || racerById.get(DATA.racers[0][0]);
+    const initR = racerById.get(appState.racerId) || racerById.get(firstRacerReg);
     appState.racerId = initR.reg;
     document.getElementById("racer-input").value = `${initR.name} (${initR.reg})`;
 
@@ -2464,7 +2610,10 @@ async function init() {
         else if (p === "women") setLineup("22", [4433, 4502, 4050, 4208, 4530, 4011]);
         else if (p === "tilt") setLineup("16", [4163, 4371, 4444, 4538, 4571, 4926]);
         else if (p === "rand") {
-          const a1s = DATA.racers.filter(x => x[4] === "A1").map(x => x[0]);
+          const a1s = [];
+          for (const r of racerById.values()) {
+            if (r.grade === "A1") a1s.push(r.reg);
+          }
           const picked = [];
           while (picked.length < 6) {
             const id = a1s[Math.floor(Math.random() * a1s.length)];
@@ -2543,14 +2692,18 @@ async function init() {
         }
       });
 
-    // Load local performance after the initial display.
-    Promise.all([optional("local_affinity"), optional("local_course_counts")]).then(([local, courses]) => {
+    // Load and pack local performance sequentially after initial display to keep peak V8 heap low.
+    (async () => {
       const latest = DATA.meta.features_as_of ?? DATA.meta.model_as_of;
-      LOCAL = local && (!latest || local._as_of === latest) ? local : {};
-      LOCAL_COURSES = courses?.as_of === latest && courses ? courses.counts : {};
+      let local = await optional("local_affinity");
+      LOCAL_AFFINITY_STORE = local && (!latest || local._as_of === latest) ? packLocalAffinity(local) : null;
+      local = null;
+      let courses = await optional("local_course_counts");
+      LOCAL_COURSES_STORE = courses?.as_of === latest && courses?.counts ? packLocalCourses(courses.counts) : null;
+      courses = null;
       renderSinglePrediction();
       renderRaceSimulation();
-    });
+    })();
   } catch (err) {
     const loadingEl = document.getElementById("loading-state");
     loadingEl.hidden = false;

@@ -77,11 +77,22 @@ function equipmentColumn(data, entries) {
   return column.filter(Boolean).length >= 4 ? column : entries.map(() => null);
 }
 
+function releaseCanvas(canvas) {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 async function readEquipment(worker, image, entries) {
   const columns = [];
   for (const [left, right] of [[.687, .847], [.848, .979]]) {
-    const { data } = await worker.recognize(draw(image, left, right), {}, { blocks: true });
-    columns.push(equipmentColumn(data, entries));
+    const canvas = draw(image, left, right);
+    try {
+      const { data } = await worker.recognize(canvas, {}, { blocks: true });
+      columns.push(equipmentColumn(data, entries));
+    } finally {
+      releaseCanvas(canvas);
+    }
   }
   return entries.map((entry, i) => ({ ...entry, motor: columns[0][i], hull: columns[1][i] }));
 }
@@ -125,8 +136,13 @@ export async function recognizeScreenshot(file, roster, progress) {
     const observed = new Set();
     for (const [left, right] of [[.06, .46], [0, .65], [0, 1]]) {
       const canvas = draw(image, left, right);
-      const { data } = await worker.recognize(canvas, {}, { blocks: true });
-      const result = extractLineup(data, roster, canvas.width, canvas.height);
+      let result;
+      try {
+        const { data } = await worker.recognize(canvas, {}, { blocks: true });
+        result = extractLineup(data, roster, canvas.width, canvas.height);
+      } finally {
+        releaseCanvas(canvas);
+      }
       result.observed.forEach(reg => observed.add(reg));
       if (result.entries) {
         return { ...result, entries: await readEquipment(worker, image, result.entries) };

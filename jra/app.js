@@ -8,7 +8,7 @@ import {
   logPrizeVal,
   predictRace,
   predictSingle,
-} from "./race-model.mjs?v=20261206-5";
+} from "./race-model.mjs?v=20261210-1";
 
 const JYO_NAMES = {
   "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
@@ -1062,22 +1062,40 @@ function renderRaceResultReview(race, rows, pred) {
 function renderTicketGrids(race, pred) {
   const horses = race.horses;
   const head = appState.trifectaHead;
+  const headNum = head === "all" ? null : Number(head);
   const evFilter = appState.ticketEvFilter;
+  const ticketOdds = appState.ticketOdds;
 
-  const filterTicketRows = (rows, limit) => {
-    let out = rows;
-    if (evFilter === "entered") {
-      out = out.filter(r => appState.ticketOdds.has(r.key));
-    } else if (evFilter === "plus") {
-      out = out
-        .filter(r => appState.ticketOdds.has(r.key) && r.prob * appState.ticketOdds.get(r.key) * 100 >= 100)
-        .sort((a, b) => (b.prob * appState.ticketOdds.get(b.key)) - (a.prob * appState.ticketOdds.get(a.key)));
+  const selectTickets = (source, limit, makeItem, match = null) => {
+    const out = [];
+    if (evFilter === "all") {
+      for (let i = 0; i < source.length && out.length < limit; i++) {
+        const entry = source[i];
+        if (match && !match(entry)) continue;
+        out.push(makeItem(entry));
+      }
+      return out;
     }
-    return out.slice(0, limit);
+    if (ticketOdds.size === 0) return out;
+    for (let i = 0; i < source.length; i++) {
+      const entry = source[i];
+      if (match && !match(entry)) continue;
+      const item = makeItem(entry);
+      const odds = ticketOdds.get(item.key);
+      if (odds == null) continue;
+      if (evFilter === "plus" && item.prob * odds * 100 < 100) continue;
+      out.push(item);
+      if (evFilter === "entered" && out.length >= limit) break;
+    }
+    if (evFilter === "plus") {
+      out.sort((a, b) => (b.prob * ticketOdds.get(b.key)) - (a.prob * ticketOdds.get(a.key)));
+      if (out.length > limit) out.length = limit;
+    }
+    return out;
   };
 
   const renderTicketItem = ({ code, prob, key }) => {
-    const curOdds = appState.ticketOdds.get(key);
+    const curOdds = ticketOdds.get(key);
     const ev = curOdds != null ? prob * curOdds * 100 : null;
     const evCls = ev == null ? "" : (ev >= 100 ? "is-up" : "is-down");
     const pill = curOdds != null ? srcPill("manual", "手", "手入力オッズ") : "";
@@ -1097,14 +1115,15 @@ function renderTicketGrids(race, pred) {
       </div>`;
   };
 
-  const triBase = (head === "all"
-    ? pred.trifecta
-    : pred.trifecta.filter(([a]) => horses[a].u === Number(head))
-  ).map(([a, b, c, p]) => {
-    const code = `${horses[a].u}-${horses[b].u}-${horses[c].u}`;
-    return { code, prob: p, key: `3t:${code}` };
-  });
-  const tris = filterTicketRows(triBase, 15);
+  const tris = selectTickets(
+    pred.trifecta,
+    15,
+    ([a, b, c, p]) => {
+      const code = `${horses[a].u}-${horses[b].u}-${horses[c].u}`;
+      return { code, prob: p, key: `3t:${code}` };
+    },
+    headNum === null ? null : ([a]) => horses[a].u === headNum,
+  );
 
   const emptyMsg = evFilter === "plus"
     ? "EV≥100% の入力済み買い目がありません"
@@ -1114,56 +1133,32 @@ function renderTicketGrids(race, pred) {
     ? tris.map(renderTicketItem).join("")
     : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${emptyMsg}</div>`;
 
-  let secBase = [];
+  let secList;
   if (appState.secondaryTicket === "quinella") {
-    secBase = pred.quinella.map(([a, b, p]) => {
-      const pair = [horses[a].u, horses[b].u].sort((x, y) => x - y);
-      const code = `${pair[0]}-${pair[1]}`;
+    secList = selectTickets(pred.quinella, 12, ([a, b, p]) => {
+      const ua = horses[a].u;
+      const ub = horses[b].u;
+      const code = ua < ub ? `${ua}-${ub}` : `${ub}-${ua}`;
       return { code, prob: p, key: `q:${code}` };
     });
   } else if (appState.secondaryTicket === "exacta") {
-    secBase = pred.exacta.map(([a, b, p]) => {
+    secList = selectTickets(pred.exacta, 12, ([a, b, p]) => {
       const code = `${horses[a].u}→${horses[b].u}`;
       return { code, prob: p, key: `ex:${code}` };
     });
   } else {
-    secBase = pred.trio.map(([a, b, c, p]) => {
-      const tri = [horses[a].u, horses[b].u, horses[c].u].sort((x, y) => x - y);
-      const code = `${tri[0]}-${tri[1]}-${tri[2]}`;
+    secList = selectTickets(pred.trio, 12, ([a, b, c, p]) => {
+      let u1 = horses[a].u, u2 = horses[b].u, u3 = horses[c].u;
+      if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
+      if (u2 > u3) { const t = u2; u2 = u3; u3 = t; }
+      if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
+      const code = `${u1}-${u2}-${u3}`;
       return { code, prob: p, key: `3f:${code}` };
     });
   }
-  const secList = filterTicketRows(secBase, 12);
   document.getElementById("race-secondary-grid").innerHTML = secList.length
     ? secList.map(renderTicketItem).join("")
     : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${emptyMsg}</div>`;
-
-  document.querySelectorAll("[data-ticket-key]").forEach(inp => {
-    inp.oninput = () => {
-      const key = inp.dataset.ticketKey;
-      const prob = parseFloat(inp.dataset.ticketProb);
-      const val = inp.value === "" ? null : parseFloat(inp.value);
-      const box = inp.parentElement;
-      const slot = box.querySelector(".ev-src-slot");
-      const out = box.querySelector("output");
-      if (val != null && Number.isFinite(val) && val >= 1) {
-        appState.ticketOdds.set(key, val);
-        const ev = prob * val * 100;
-        if (slot) slot.innerHTML = srcPill("manual", "手", "手入力オッズ");
-        out.textContent = `EV ${ev.toFixed(0)}%`;
-        out.className = `num ${ev >= 100 ? "is-up" : "is-down"}`;
-        box.classList.toggle("has-value", ev >= 100);
-      } else {
-        appState.ticketOdds.delete(key);
-        if (slot) slot.innerHTML = "";
-        out.textContent = "";
-        box.classList.remove("has-value");
-      }
-    };
-    inp.onchange = () => {
-      if (appState.ticketEvFilter !== "all") renderTicketGrids(race, pred);
-    };
-  });
 }
 
 /* ---------- View 3: 10 JRA Racecourses Heatmap ---------- */
@@ -1945,6 +1940,36 @@ async function init() {
         document.querySelectorAll("[data-ticket]").forEach(b => b.classList.toggle("is-active", b === btn));
         if (appState.activeRace) renderRaceSimulation();
       };
+    });
+    const viewRaceEl = document.getElementById("view-race");
+    viewRaceEl?.addEventListener("input", ({ target }) => {
+      const key = target?.dataset?.ticketKey;
+      if (!key) return;
+      const prob = parseFloat(target.dataset.ticketProb);
+      const val = target.value === "" ? null : parseFloat(target.value);
+      const box = target.parentElement;
+      const slot = box?.querySelector(".ev-src-slot");
+      const out = box?.querySelector("output");
+      if (val != null && Number.isFinite(val) && val >= 1) {
+        appState.ticketOdds.set(key, val);
+        const ev = prob * val * 100;
+        if (slot) slot.innerHTML = srcPill("manual", "手", "手入力オッズ");
+        if (out) {
+          out.textContent = `EV ${ev.toFixed(0)}%`;
+          out.className = `num ${ev >= 100 ? "is-up" : "is-down"}`;
+        }
+        box?.classList.toggle("has-value", ev >= 100);
+      } else {
+        appState.ticketOdds.delete(key);
+        if (slot) slot.innerHTML = "";
+        if (out) out.textContent = "";
+        box?.classList.remove("has-value");
+      }
+    });
+    viewRaceEl?.addEventListener("change", ({ target }) => {
+      if (target?.dataset?.ticketKey && appState.ticketEvFilter !== "all" && appState.activeRace) {
+        renderRaceSimulation();
+      }
     });
 
     // View 3 & 4 controls

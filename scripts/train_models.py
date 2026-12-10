@@ -1,5 +1,6 @@
 """BOATRATE v6: Walk-forward 108-feature CondLogit + Depth-4 Residual Softmax GBDT hybrid, v5 6x6 Suji rank head, and Champion/Challenger auto-promotion."""
 import argparse
+import gc
 import json
 import math
 import re
@@ -64,6 +65,9 @@ FEATURES = [
     # [102:108] v6 Live-only exhibition-course aligned slit/exh/F & wind-course interactions
     "pv_exh_vs_pvin", "pv_exh_vs_pvout", "pv_in_has_f", "pv_slit_edge", "pv_hw_x_dash", "pv_ws_x_c1",
 ]
+# Only these 9 of 108 features depend on target t in (win, top2, top3); the other 99 are identical across targets.
+TARGET_VARYING_COLS = (1, 2, 3, 7, 8, 9, 34, 37, 49)
+TARGET_VARYING_POS = {col: idx for idx, col in enumerate(TARGET_VARYING_COLS)}
 EXH_COLS = {23, 24, 25, 50, 51, 52, 56}
 PV_COLS = set(range(73, 93)) | set(range(102, 108))
 PRE_COLS = [i for i in range(len(FEATURES)) if i not in (EXH_COLS | PV_COLS)]
@@ -77,6 +81,72 @@ EMPTY = ([0, 0, 0, 0, 0.17],) * 3
 DEFAULT_RECENT = [0.0, 0.0, 0.0, 0.17, 0.0]
 DEFAULT_TACTICAL = [0.55, 0.54, 0.11, 0.10, 0.05]
 DEFAULT_RACE_META = [0, None, None, None, None, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+
+def _mask_to_rows(mask):
+    """Convert a contiguous boolean mask into a zero-copy slice when possible."""
+    if isinstance(mask, slice):
+        return mask
+    idx = np.flatnonzero(mask)
+    if len(idx) == 0:
+        return slice(0, 0)
+    lo, hi = int(idx[0]), int(idx[-1]) + 1
+    if hi - lo == len(idx):
+        return slice(lo, hi)
+    return mask
+
+
+class CompactFeatureTensor:
+    """Memory-compact representation of (N, 6, 3, F) float32 features without duplicating shared columns."""
+
+    def __init__(self, x0, x_t):
+        self.x0 = x0  # (N, 6, F) float32 for target=0
+        self.x_t = x_t  # (N, 6, 2, len(TARGET_VARYING_COLS)) float32 for targets 1, 2
+
+    def __len__(self):
+        return len(self.x0)
+
+    def slice_rows(self, rows):
+        rows = _mask_to_rows(rows)
+        return CompactFeatureTensor(self.x0[rows], self.x_t[rows])
+
+    def _norm_cols(self, cols):
+        if isinstance(cols, slice):
+            return list(range(*cols.indices(self.x0.shape[2])))
+        return list(cols)
+
+    def course_target_cols(self, course, target, cols, dtype=np.float64):
+        col_list = self._norm_cols(cols)
+        out = np.ascontiguousarray(self.x0[:, course, :][:, col_list], dtype=dtype)
+        if target > 0:
+            t_idx = target - 1
+            for out_pos, col in enumerate(col_list):
+                tv_pos = TARGET_VARYING_POS.get(col)
+                if tv_pos is not None:
+                    out[:, out_pos] = self.x_t[:, course, t_idx, tv_pos]
+        return out
+
+    def win_cols(self, cols, dtype=np.float64):
+        col_list = self._norm_cols(cols)
+        return np.ascontiguousarray(self.x0[:, :, :][:, :, col_list], dtype=dtype)
+
+    def chunk_3t(self, start, stop, cols, dtype=np.float64):
+        col_list = self._norm_cols(cols)
+        base = self.x0[start:stop, :, :][:, :, col_list]
+        out = np.empty((stop - start, 6, 3, len(col_list)), dtype=dtype)
+        out[:, :, 0, :] = base
+        out[:, :, 1, :] = base
+        out[:, :, 2, :] = base
+        for out_pos, col in enumerate(col_list):
+            tv_pos = TARGET_VARYING_POS.get(col)
+            if tv_pos is not None:
+                out[:, :, 1, out_pos] = self.x_t[start:stop, :, 0, tv_pos]
+                out[:, :, 2, out_pos] = self.x_t[start:stop, :, 1, tv_pos]
+        return out
+
+    def exh_present_count(self):
+        return (self.x0[:, :, EXH_MISSING_IDX] == 0).sum(axis=1)
+
 
 
 def effective_live_courses(slots):
@@ -817,12 +887,20 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
     verified = []
     snapshots = {source: observations(db, f"boat_{source}", promotion_start, cutoff)
                  for source in ("B", "P", "T")} if promotion_start else {}
+    max_races = int(db.execute("SELECT COUNT(*) FROM archive WHERE kind='K'").fetchone()[0])
+    n_feat = len(FEATURES)
+    n_tv = len(TARGET_VARYING_COLS)
+    x0 = np.empty((max_races, 6, n_feat), dtype=np.float32)
+    x_t = np.empty((max_races, 6, 2, n_tv), dtype=np.float32)
+    labels = np.empty((max_races, 6), dtype=np.int64)
+    pv_courses = np.empty((max_races, 6), dtype=np.int64)
+    n_valid = 0
     query = """SELECT k.race_date,k.jcd,k.rno,k.payload,b.payload,p.payload FROM archive k
                LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
                LEFT JOIN archive p ON p.kind='P' AND (p.race_date,p.jcd,p.rno)=(k.race_date,k.jcd,k.rno)
                WHERE k.kind='K' ORDER BY k.race_date,k.jcd,k.rno"""
     history = History()
-    features, labels, dates, pv_courses = [], [], [], []
+    dates = []
     examples = {}
     counters = defaultdict(int)
     for iso, group in groupby(db.execute(query), lambda r: r[0]):
@@ -856,7 +934,7 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
             # Deterministically mask partial exhibition / beforeinfo / ext-program in training
             # so manual browser inputs stay accurately calibrated.
             if iso < base_end:
-                idx = len(features)
+                idx = n_valid
                 if idx % 8 == 0:
                     count = 2 + (idx // 8) % 4
                     start = (idx // 32) % 6
@@ -869,7 +947,19 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                     # Simulate manual lineup without extended program stats
                     slots = [[*s[:10], None, s[11]] for s in slots]
             contexts = [history.context(fan, day, jcd, r[1], grade, r[0], r[0], race_meta) for r in entries]
-            features.append(np.asarray(race_features(slots, contexts, use_exhibition=True), dtype=np.float32))
+            if n_valid >= len(x0):
+                new_cap = max(len(x0) + 1024, int(len(x0) * 1.2))
+                x0 = np.resize(x0, (new_cap, 6, n_feat))
+                x_t = np.resize(x_t, (new_cap, 6, 2, n_tv))
+                labels = np.resize(labels, (new_cap, 6))
+                pv_courses = np.resize(pv_courses, (new_cap, 6))
+            rf = race_features(slots, contexts, use_exhibition=True)
+            for bi in range(6):
+                row0, row1, row2 = rf[bi]
+                x0[n_valid, bi] = row0
+                for ti, col in enumerate(TARGET_VARYING_COLS):
+                    x_t[n_valid, bi, 0, ti] = row1[col]
+                    x_t[n_valid, bi, 1, ti] = row2[col]
             if snapshots and promotion_start <= iso < cutoff:
                 race_key = (iso, jcd, rno)
                 deadline = jst_deadline_utc(iso, program.get("deadline"))
@@ -889,27 +979,33 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                                 for i, r in enumerate(card)]
                     pre_grade = meet_grade(before["title"], [fan.racer(r[1], r[0], iso)[2] for r in card])
                     state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], meta) for r in card]
-                    verified.append((len(labels), race_features(captured, state, use_exhibition=True), effective_live_courses(captured)))
-            labels.append([finish[r[1]][2] if isinstance(finish[r[1]][2], int) else 7 for r in entries])
+                    verified.append((n_valid, np.asarray(race_features(captured, state, use_exhibition=True), dtype=np.float32),
+                                     effective_live_courses(captured)))
+            labels[n_valid] = [finish[r[1]][2] if isinstance(finish[r[1]][2], int) else 7 for r in entries]
             dates.append(iso)
-            pv_courses.append(effective_live_courses(slots))
+            pv_courses[n_valid] = effective_live_courses(slots)
+            n_valid += 1
             if iso >= cutoff and jcd not in examples and len(examples) < 5:
                 examples[jcd] = (slots, contexts)
         # Frozen holdout state. Even earlier holdout labels cannot change a test feature.
         if iso < cutoff:
             for jcd, result in results:
                 history.add(fan, day, jcd, result)
+    x_compact = CompactFeatureTensor(x0[:n_valid], x_t[:n_valid])
+    labels_out = labels[:n_valid]
+    pv_out = pv_courses[:n_valid]
+    dates_out = np.array(dates)
     return (
-        np.asarray(features, dtype=np.float32),
-        np.asarray(labels),
-        np.array(dates),
-        np.asarray(pv_courses, dtype=np.int64),
+        x_compact,
+        labels_out,
+        dates_out,
+        pv_out,
         counters,
         examples,
         verified,
     ) if promotion_start else (
-        np.asarray(features, dtype=np.float32), np.asarray(labels), np.array(dates),
-        np.asarray(pv_courses, dtype=np.int64), counters, examples,
+        x_compact, labels_out, dates_out,
+        pv_out, counters, examples,
     )
 
 
@@ -1034,14 +1130,23 @@ def quantize_tree_features(values, scale):
     return snapped.astype(np.float32).astype(np.float64)
 
 
-def build_gbdt_matrix(x_slice, cols, feature_scale=None):
-    """Flatten (N, 6, F) with leading course index [0..5] into (N*6, 1+len(cols)) float64."""
+def build_gbdt_matrix(x_slice, cols, feature_scale=None, out_dtype=np.float64):
+    """Flatten (N, 6, F) with leading course index [0..5] into (N*6, 1+len(cols))."""
     n = len(x_slice)
-    c_col = np.broadcast_to(np.arange(6, dtype=np.float64)[None, :, None], (n, 6, 1))
-    f_mat = np.ascontiguousarray(x_slice[:, :, 0, cols], dtype=np.float64)
-    if feature_scale is not None:
-        f_mat = quantize_tree_features(f_mat, feature_scale)
-    return np.concatenate([c_col, f_mat], axis=-1).reshape(n * 6, -1)
+    n_cols = len(cols)
+    out = np.empty((n * 6, 1 + n_cols), dtype=out_dtype)
+    if n == 0:
+        return out
+    out[:, 0] = np.tile(np.arange(6, dtype=out_dtype), n)
+    src = x_slice.x0 if isinstance(x_slice, CompactFeatureTensor) else x_slice[:, :, 0, :]
+    chunk_size = 4096
+    for start in range(0, n, chunk_size):
+        stop = min(n, start + chunk_size)
+        chunk = np.asarray(src[start:stop, :, :][:, :, cols], dtype=np.float64)
+        if feature_scale is not None:
+            chunk = quantize_tree_features(chunk, feature_scale)
+        out[start * 6:stop * 6, 1:] = chunk.reshape((stop - start) * 6, n_cols)
+    return out
 
 
 def scale_trees(trees, factor):
@@ -1072,8 +1177,8 @@ def fit_residual_gbdt_softmax(x_tr, y_tr, init_tr, x_es, y_es, init_es, cols,
     if datasets is not None:
         dtrain, dval = datasets
     else:
-        f_tr = build_gbdt_matrix(x_tr, cols, GBDT_FEATURE_SCALE)
-        f_es = build_gbdt_matrix(x_es, cols, GBDT_FEATURE_SCALE)
+        f_tr = build_gbdt_matrix(x_tr, cols, GBDT_FEATURE_SCALE, out_dtype=np.float32)
+        f_es = build_gbdt_matrix(x_es, cols, GBDT_FEATURE_SCALE, out_dtype=np.float32)
         y_tr_bin = (y_tr == 1).astype(np.float64).ravel()
         y_es_bin = (y_es == 1).astype(np.float64).ravel()
         dtrain = lgb.Dataset(f_tr, label=y_tr_bin, init_score=init_tr.astype(np.float64).ravel(), free_raw_data=False)
@@ -1255,6 +1360,52 @@ def db_asset_counts(db):
     }
 
 
+def _exh_present_count(x_sub):
+    if isinstance(x_sub, CompactFeatureTensor):
+        return x_sub.exh_present_count()
+    return (x_sub[:, :, 0, EXH_MISSING_IDX] == 0).sum(axis=1)
+
+
+def _score_bin(x_sub, cols, w_bin, prior_logits, chunk_size=4096):
+    n = len(x_sub)
+    z = np.empty((n, 6, 3), dtype=np.float64)
+    is_compact = isinstance(x_sub, CompactFeatureTensor)
+    for start in range(0, n, chunk_size):
+        stop = min(n, start + chunk_size)
+        if is_compact:
+            xr = x_sub.chunk_3t(start, stop, cols, dtype=np.float64)
+        else:
+            xr = np.ascontiguousarray(x_sub[start:stop][..., cols], dtype=np.float64)
+        z[start:stop] = np.einsum("rctf,ctf->rct", xr, w_bin) + prior_logits
+    return z
+
+
+def _score_linear(x_sub, cols, w_bin, w_win, prior_logits, prior_log_win, need_z=True, chunk_size=4096):
+    n = len(x_sub)
+    z = np.empty((n, 6, 3), dtype=np.float64) if need_z else None
+    wl = np.empty((n, 6), dtype=np.float64)
+    is_compact = isinstance(x_sub, CompactFeatureTensor)
+    for start in range(0, n, chunk_size):
+        stop = min(n, start + chunk_size)
+        if is_compact:
+            if need_z:
+                xr = x_sub.chunk_3t(start, stop, cols, dtype=np.float64)
+                z[start:stop] = np.einsum("rctf,ctf->rct", xr, w_bin) + prior_logits
+                wl[start:stop] = np.einsum("rcf,cf->rc", xr[:, :, 0, :], w_win) + prior_log_win
+            else:
+                xw = np.ascontiguousarray(x_sub.x0[start:stop, :, :][:, :, cols], dtype=np.float64)
+                wl[start:stop] = np.einsum("rcf,cf->rc", xw, w_win) + prior_log_win
+        else:
+            if need_z:
+                xr = np.ascontiguousarray(x_sub[start:stop][..., cols], dtype=np.float64)
+                z[start:stop] = np.einsum("rctf,ctf->rct", xr, w_bin) + prior_logits
+                wl[start:stop] = np.einsum("rcf,cf->rc", xr[:, :, 0, :], w_win) + prior_log_win
+            else:
+                xw = np.ascontiguousarray(x_sub[start:stop, :, 0, :][:, :, cols], dtype=np.float64)
+                wl[start:stop] = np.einsum("rcf,cf->rc", xw, w_win) + prior_log_win
+    return z, wl
+
+
 def boat_tickets(model, x_sub, pv_courses_sub, mode):
     """Compute one of the two components used by the deployed policy."""
     is_live = mode == "live"
@@ -1263,10 +1414,15 @@ def boat_tickets(model, x_sub, pv_courses_sub, mode):
     ww_key = "live_win_weights" if is_live else "pre_win_weights"
     t_key = "live_win_temp" if is_live else "pre_win_temp"
     gb_key = "live_gbdt" if is_live else "pre_gbdt"
-    xr = np.ascontiguousarray(x_sub[..., cols], dtype=np.float64)
     prior = np.asarray(model["prior"], dtype=np.float64)
-    z = np.einsum("rctf,ctf->rct", xr, np.asarray(model[w_key], dtype=np.float64)) + np.vectorize(logit)(prior)
-    wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + np.log(prior[:, 0])
+    z, wl = _score_linear(
+        x_sub,
+        cols,
+        np.asarray(model[w_key], dtype=np.float64),
+        np.asarray(model[ww_key], dtype=np.float64),
+        np.vectorize(logit)(prior),
+        np.log(prior[:, 0]),
+    )
     gb = model[gb_key]
     if gb.get("trees") and gb.get("alpha", 0.0) > 0.0:
         wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(x_sub, cols, gb.get("feature_scale"))).reshape(-1, 6)
@@ -1279,7 +1435,7 @@ def boat_tickets(model, x_sub, pv_courses_sub, mode):
 def score_boat_model(model, x_sub, place_sub, pv_courses_sub, mode):
     tickets = boat_tickets(model, x_sub, pv_courses_sub, "pre")
     if mode == "live":
-        fraction = live_fraction((x_sub[:, :, 0, EXH_MISSING_IDX] == 0).sum(axis=1))[:, None]
+        fraction = live_fraction(_exh_present_count(x_sub))[:, None]
         live = boat_tickets(model, x_sub, pv_courses_sub, "live")
         tickets = (1 - fraction) * tickets + fraction * live
     rstats, tri_loss = rank.rank_scores(tickets, place_sub, include_bins=False)
@@ -1340,14 +1496,15 @@ def evaluate_boat_promotion(
             details,
         )
 
-    x_p = x[promo_mask]
-    live_count = int(np.sum(live_fraction((x_p[:, :, 0, EXH_MISSING_IDX] == 0).sum(axis=1)) > 0))
+    promo_rows = _mask_to_rows(promo_mask)
+    x_p = x.slice_rows(promo_rows) if isinstance(x, CompactFeatureTensor) else x[promo_rows]
+    live_count = int(np.sum(live_fraction(_exh_present_count(x_p)) > 0))
     details["n_live"] = live_count
     if live_count < min_races:
         return False, f"hold_insufficient_live_inputs ({live_count}R < {min_races}R)", details
-    y_p = place[promo_mask]
-    d_p = dates[promo_mask]
-    c_p = pv_courses[promo_mask]
+    y_p = place[promo_rows]
+    d_p = dates[promo_rows]
+    c_p = pv_courses[promo_rows]
     details["window"] = [str(d_p[0]), str(d_p[-1])]
 
     failures = []
@@ -1400,39 +1557,53 @@ def train(db, fan, champion_eval=None, champion_model=None):
     calibration = (start - timedelta(days=90)).isoformat()
     base_end = (start - timedelta(days=120)).isoformat()
     x, place, dates, pv_courses, counts, examples, verified = dataset(db, fan, cutoff, base_end, promo_start)
+    # Release FanHistory lookup caches now that feature extraction is complete.
+    fan.term_totals.cache_clear()
+    fan.racer.cache_clear()
+    gc.collect()
     train_mask, test_mask = dates < base_end, dates >= cutoff
     if train_mask.sum() < 1000 or test_mask.sum() < 1000:
         raise RuntimeError("Insufficient paired races for the fixed 60-day test")
     print(f"BOATRATE v6 ({len(FEATURES)} features): {len(dates):,} races ({first}..{last}) | "
           f"train={train_mask.sum():,} test={test_mask.sum():,} | tide={counts['with_tide']:,}", flush=True)
-    train_x, test_x = x[train_mask], x[test_mask]
-    train_y, test_y = place[train_mask], place[test_mask]
+    train_rows, test_rows = _mask_to_rows(train_mask), _mask_to_rows(test_mask)
+    train_x, test_x = x.slice_rows(train_rows), x.slice_rows(test_rows)
+    train_y, test_y = place[train_rows], place[test_rows]
     prior_logits = np.vectorize(logit)(PRIOR)
     prior_log_win = np.log(PRIOR[:, 0])
 
     report = {}
     # Historical ablation ladder on the same frozen 60-day test
     for label, width in ABLATION_MODELS:
+        cols_w = list(range(width))
         coef = np.array([
-            [fit(np.ascontiguousarray(train_x[:, c, t, :width], dtype=float), train_y[:, c] <= t + 1, c, t)
+            [fit(train_x.course_target_cols(c, t, cols_w), train_y[:, c] <= t + 1, c, t)
              for t in range(3)]
             for c in range(6)
         ])
-        p = expit(np.einsum("rctf,ctf->rct", test_x[..., :width], coef) + prior_logits)
+        p = expit(_score_bin(test_x, cols_w, coef, prior_logits))
         scored = displayed(p)
         report[label] = {name: metrics(scored[:, :, i], test_y, i) for i, name in enumerate(TARGETS)}
     for label, removed in (("motor_absolute_only", 18), ("motor_relative_only", 17)):
         columns = [i for i in range(20) if i != removed]
-        coef = np.array([[fit(np.ascontiguousarray(train_x[:, c, t, columns], dtype=float),
+        coef = np.array([[fit(train_x.course_target_cols(c, t, columns),
                               train_y[:, c] <= t + 1, c, t) for t in range(3)] for c in range(6)])
-        p = expit(np.einsum("rctf,ctf->rct", test_x[..., columns], coef) + prior_logits)
+        p = expit(_score_bin(test_x, columns, coef, prior_logits))
         scored = displayed(p)
         report[label] = {name: metrics(scored[:, :, i], test_y, i) for i, name in enumerate(TARGETS)}
 
-    head_rows = (dates >= base_end) & (dates < validation)
-    check_rows = (dates >= validation) & (dates < promo_start)
+    head_rows = _mask_to_rows((dates >= base_end) & (dates < validation))
+    check_rows = _mask_to_rows((dates >= validation) & (dates < promo_start))
     cal = dates[head_rows] >= calibration
-    es_mask = (dates >= base_end) & (dates < calibration)
+    cal_rows = _mask_to_rows(cal)
+    es_rows = _mask_to_rows((dates >= base_end) & (dates < calibration))
+    head_x = x.slice_rows(head_rows)
+    cal_x = head_x.slice_rows(cal_rows)
+    check_x = x.slice_rows(check_rows)
+    es_x = x.slice_rows(es_rows)
+    head_y = place[head_rows]
+    check_y = place[check_rows]
+    es_y = place[es_rows]
 
     bin_weights = {}
     win_weights = {}
@@ -1454,39 +1625,31 @@ def train(db, fan, champion_eval=None, champion_model=None):
 
     for mode, cols in (("pre", PRE_COLS), ("live", LIVE_COLS)):
         w_bin = np.array([
-            [fit(np.ascontiguousarray(train_x[:, c, t, cols], dtype=float), train_y[:, c] <= t + 1, c, t, l2=0.0007)
+            [fit(train_x.course_target_cols(c, t, cols), train_y[:, c] <= t + 1, c, t, l2=0.0007)
              for t in range(3)]
             for c in range(6)
         ])
-        w_win = fit_conditional_logit_win(
-            np.ascontiguousarray(train_x[:, :, 0, cols], dtype=float), train_y, l2=0.0008
-        )
+        w_win = fit_conditional_logit_win(train_x.win_cols(cols), train_y, l2=0.0008)
 
-        def lin_scores(rows):
-            xr = np.ascontiguousarray(x[rows][..., cols], dtype=np.float64)
-            z = np.einsum("rctf,ctf->rct", xr, w_bin) + prior_logits
-            wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], w_win) + prior_log_win
-            return z, wl
-
-        _, wl_tr = lin_scores(train_mask)
-        _, wl_es = lin_scores(es_mask)
-        z_hd, wl_hd_lin = lin_scores(head_rows)
-        z_va, wl_va_lin = lin_scores(check_rows)
-        y_cal = np.argmin(place[head_rows][cal], axis=1)
+        _, wl_tr = _score_linear(train_x, cols, w_bin, w_win, prior_logits, prior_log_win, need_z=False)
+        _, wl_es = _score_linear(es_x, cols, w_bin, w_win, prior_logits, prior_log_win, need_z=False)
+        z_hd, wl_hd_lin = _score_linear(head_x, cols, w_bin, w_win, prior_logits, prior_log_win, need_z=True)
+        z_va, wl_va_lin = _score_linear(check_x, cols, w_bin, w_win, prior_logits, prior_log_win, need_z=True)
+        y_cal = np.argmin(head_y[cal_rows], axis=1)
         rows_cal = np.arange(len(y_cal))
-        gb_mat_cal = build_gbdt_matrix(x[head_rows][cal], cols, GBDT_FEATURE_SCALE)
-        gb_mat_va = build_gbdt_matrix(x[check_rows], cols, GBDT_FEATURE_SCALE)
+        gb_mat_cal = build_gbdt_matrix(cal_x, cols, GBDT_FEATURE_SCALE)
+        gb_mat_va = build_gbdt_matrix(check_x, cols, GBDT_FEATURE_SCALE)
 
-        # Build LightGBM datasets once per mode and share across all challengers
+        # Build LightGBM datasets once per mode in float32 (quantized features are float32-exact)
         dtrain_lgb = lgb.Dataset(
-            build_gbdt_matrix(train_x, cols, GBDT_FEATURE_SCALE),
+            build_gbdt_matrix(train_x, cols, GBDT_FEATURE_SCALE, out_dtype=np.float32),
             label=(train_y == 1).astype(np.float64).ravel(),
             init_score=wl_tr.astype(np.float64).ravel(),
             free_raw_data=False,
         )
         dval_lgb = lgb.Dataset(
-            build_gbdt_matrix(x[es_mask], cols, GBDT_FEATURE_SCALE),
-            label=(place[es_mask] == 1).astype(np.float64).ravel(),
+            build_gbdt_matrix(es_x, cols, GBDT_FEATURE_SCALE, out_dtype=np.float32),
+            label=(es_y == 1).astype(np.float64).ravel(),
             init_score=wl_es.astype(np.float64).ravel(),
             reference=dtrain_lgb,
             free_raw_data=False,
@@ -1501,7 +1664,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
             if cfg is None:
                 trees = []
                 alpha = 0.0
-                z_cal = wl_hd_lin[cal]
+                z_cal = wl_hd_lin[cal_rows]
                 temp = float(minimize_scalar(
                     lambda t: np.mean(logsumexp(t * z_cal, axis=1) - t * z_cal[rows_cal, y_cal]),
                     bounds=(0.5, 1.5), method="bounded"
@@ -1510,13 +1673,13 @@ def train(db, fan, champion_eval=None, champion_model=None):
             else:
                 if cname == "hybrid_d4_ens2" and d4_seed1_trees is not None:
                     trees_s2 = fit_residual_gbdt_softmax(
-                        train_x, train_y, wl_tr, x[es_mask], place[es_mask], wl_es, cols,
+                        train_x, train_y, wl_tr, es_x, es_y, wl_es, cols,
                         scale_leaves=0.5, datasets=shared_ds, **cfg
                     )
                     trees = scale_trees(d4_seed1_trees, 0.5) + trees_s2
                 else:
                     trees = fit_residual_gbdt_softmax(
-                        train_x, train_y, wl_tr, x[es_mask], place[es_mask], wl_es, cols,
+                        train_x, train_y, wl_tr, es_x, es_y, wl_es, cols,
                         datasets=shared_ds, **cfg
                     )
                     if cname == "hybrid_d4":
@@ -1524,7 +1687,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
                 gb_cal = eval_trees_batch(trees, gb_mat_cal).reshape(-1, 6)
                 best = None
                 for a in np.linspace(0.0, 2.2, 23):
-                    zc = wl_hd_lin[cal] + a * gb_cal
+                    zc = wl_hd_lin[cal_rows] + a * gb_cal
                     res = minimize_scalar(
                         lambda t: np.mean(logsumexp(t * zc, axis=1) - t * zc[rows_cal, y_cal]),
                         bounds=(0.5, 1.5), method="bounded"
@@ -1538,8 +1701,8 @@ def train(db, fan, champion_eval=None, champion_model=None):
 
             temp = round(temp, 8)
             win_va = softmax(wl_va, axis=1)
-            m_va = metrics(win_va, place[check_rows], 0)
-            y_va_w = np.argmin(place[check_rows], axis=1)
+            m_va = metrics(win_va, check_y, 0)
+            y_va_w = np.argmin(check_y, axis=1)
             ce_va = logsumexp(wl_va, axis=1) - wl_va[np.arange(len(y_va_w)), y_va_w]
             cand_evals[cname] = {
                 "val_win_ll": m_va["log_loss"],
@@ -1580,33 +1743,41 @@ def train(db, fan, champion_eval=None, champion_model=None):
             "engine": chosen_name, "alpha": alpha, "trees": trees, "feature_scale": GBDT_FEATURE_SCALE,
         }
 
+        # Release LightGBM training datasets immediately before rank fitting & next mode
+        del dtrain_lgb, dval_lgb, shared_ds, gb_mat_cal, gb_mat_va, fitted_cands, d4_seed1_trees, wl_tr, wl_es
+        gc.collect()
+
         # Fit v5 Full 6x6 Suji + Winner-Dominance sequential rank heads (with pv_courses on LIVE!)
-        def full_scores(rows):
-            z, wl = lin_scores(rows)
+        def full_scores(x_sub, z_lin=None, wl_lin=None):
+            if z_lin is None or wl_lin is None:
+                z_lin, wl_lin = _score_linear(x_sub, cols, w_bin, w_win, prior_logits, prior_log_win)
+            wl_cur = wl_lin
             if trees and alpha > 0.0:
-                gb = eval_trees_batch(trees, build_gbdt_matrix(x[rows], cols, GBDT_FEATURE_SCALE)).reshape(-1, 6)
-                wl = wl + alpha * gb
-            wl = temp * wl
-            return z, wl, softmax(wl, axis=1)
+                gb = eval_trees_batch(trees, build_gbdt_matrix(x_sub, cols, GBDT_FEATURE_SCALE)).reshape(-1, 6)
+                wl_cur = wl_cur + alpha * gb
+            wl_cur = temp * wl_cur
+            return z_lin, wl_cur, softmax(wl_cur, axis=1)
 
         def mode_courses(rows):
             return pv_courses[rows] if mode == "live" else None
 
-        z, wl, win = full_scores(head_rows)
-        head_y = place[head_rows]
+        z, wl, win = full_scores(head_x, z_hd, wl_hd_lin)
         hd_crs = mode_courses(head_rows)
-        cal_crs = hd_crs[cal] if hd_crs is not None else None
-        power = rank.power_heads_v5(win[cal], head_y[cal])
+        cal_crs = hd_crs[cal_rows] if hd_crs is not None else None
+        power = rank.power_heads_v5(win[cal_rows], head_y[cal_rows])
         direct = rank.fit_heads_v5(z, wl, win, head_y, cal, courses=hd_crs)
-        direct = rank.calibrate_concentration_v5(z[cal], wl[cal], win[cal], head_y[cal], direct, courses=cal_crs)
+        direct = rank.calibrate_concentration_v5(z[cal_rows], wl[cal_rows], win[cal_rows], head_y[cal_rows], direct, courses=cal_crs)
         candidates_rank[mode] = {"power": power, "direct": direct}
         if mode == "live":
             candidates_rank[mode]["direct_softened"] = [(np.asarray(h) * .97).tolist() for h in direct]
 
         results = {}
         validity = {}
-        for phase, rows in (("validation", check_rows), ("test", test_mask)):
-            z, wl, win = full_scores(rows)
+        for phase, rows, x_sub, pre_z, pre_wl in (
+            ("validation", check_rows, check_x, z_va, wl_va_lin),
+            ("test", test_rows, test_x, None, None),
+        ):
+            z, wl, win = full_scores(x_sub, pre_z, pre_wl)
             outcome = place[rows]
             ph_crs = mode_courses(rows)
             loss = {}
@@ -1649,6 +1820,8 @@ def train(db, fan, champion_eval=None, champion_model=None):
         print(f"  rank_v5 [{mode}] TEST: 3T_LL={te_d['log_loss']:.5f} TOP15={te_d['top15_hit']*100:.2f}% | "
               f"W_LL={te_d['marginal']['win']['log_loss']:.5f} W_AUC={te_d['marginal']['win']['auc']:.5f} "
               f"T2_AUC={te_d['marginal']['top2']['auc']:.5f} T3_AUC={te_d['marginal']['top3']['auc']:.5f}", flush=True)
+        del z_hd, wl_hd_lin, z_va, wl_va_lin, z, wl, win
+        gc.collect()
 
     # Select rank head on validation 60 days only.
     approved = all(
@@ -1687,17 +1860,22 @@ def train(db, fan, champion_eval=None, champion_model=None):
         ("pre", PRE_COLS, "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_gbdt"),
         ("live", LIVE_COLS, "live_weights", "live_win_weights", "live_win_temp", "live_gbdt"),
     ):
-        xr = np.ascontiguousarray(test_x[..., cols], dtype=np.float64)
-        z = np.einsum("rctf,ctf->rct", xr, np.asarray(model[w_key], dtype=np.float64)) + prior_logits
-        wl = np.einsum("rcf,cf->rc", xr[:, :, 0, :], np.asarray(model[ww_key], dtype=np.float64)) + prior_log_win
+        z, wl = _score_linear(
+            test_x,
+            cols,
+            np.asarray(model[w_key], dtype=np.float64),
+            np.asarray(model[ww_key], dtype=np.float64),
+            prior_logits,
+            prior_log_win,
+        )
         gb = model[gb_key]
         if gb["trees"] and gb["alpha"] > 0.0:
             wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(test_x, cols, gb.get("feature_scale"))).reshape(-1, 6)
         wl = model[t_key] * wl
-        te_crs = pv_courses[test_mask] if mode == "live" else None
+        te_crs = pv_courses[test_rows] if mode == "live" else None
         test_tickets[mode] = rank.distribution_v5(z, wl, softmax(wl, axis=1), model["rank_heads"][mode], courses=te_crs)
 
-    fraction = live_fraction((test_x[:, :, 0, EXH_MISSING_IDX] == 0).sum(axis=1))[:, None]
+    fraction = live_fraction(_exh_present_count(test_x))[:, None]
     mixed = (1 - fraction) * test_tickets["pre"] + fraction * test_tickets["live"]
     policies = {}
     for label, tickets in (("equipment", test_tickets["pre"]), ("exhibition", mixed)):
@@ -1754,7 +1932,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
             "comparison": assessments,
             "deployed": policies,
         },
-        "daily_test": daily_breakdown(dates[test_mask], test_tickets["pre"], mixed, test_y),
+        "daily_test": daily_breakdown(dates[test_rows], test_tickets["pre"], mixed, test_y),
     }
     return model, evaluation, parity_fixtures(model, examples.values())
 

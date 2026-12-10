@@ -9,6 +9,7 @@ Zero current-race market odds are ever used as ML inputs.
 from __future__ import annotations
 
 import argparse
+import gc
 import gzip
 import hashlib
 import json
@@ -1579,6 +1580,7 @@ def fit_residual_softmax_gbdt(
             cal_res_sum += eval_trees_batch(raw_t, cal_X)
 
     if not boosters:
+        del fit_X, es_X, cal_X, dtr, des
         return [], 0.0, 1.0
     k_mem = float(len(boosters))
     cal_res = cal_res_sum / k_mem
@@ -1603,6 +1605,7 @@ def fit_residual_softmax_gbdt(
     _, alpha, temp = best
     if alpha < 0.05:
         res_t0 = minimize_scalar(lambda t: _cal_ll(0.0, float(t)), bounds=(0.75, 1.25), method="bounded")
+        del fit_X, es_X, cal_X, dtr, des, boosters
         return [], 0.0, round(float(res_t0.x), 5)
 
     # Bake (temp * alpha / k_mem) directly into serialized leaves; caller scales w_lin by temp!
@@ -1610,6 +1613,8 @@ def fit_residual_softmax_gbdt(
     trees = []
     for bst in boosters:
         trees.extend(_serialize_lgb_trees(bst, scale=leaf_scale))
+    del fit_X, es_X, cal_X, dtr, des, boosters
+    gc.collect()
     return trees, round(float(alpha), 5), round(float(temp), 5)
 
 
@@ -1976,21 +1981,24 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 pops = [e["pop"] if e["pop"] is not None else 99 for e in ents]
                 fav_idx = int(np.argmin(pops))
 
-                dataset.append({
+                rec = {
                     "race_id": race["race_id"],
                     "race_date": rdate,
                     "jyo": race["jyo"],
                     "n": len(ents),
-                    "race_ctx": race_ctx,
-                    "entries": raw_entries,
-                    "snaps": snaps,
+                    "run_style": np.array([sn["h"][10] for sn in snaps], dtype=np.float64),
                     "X_pre": X_pre,
                     "X_live": X_live,
                     "winner_idx": winner_idx,
                     "order": order,
                     "win_pay": win_pay,
                     "fav_hit": 1 if fav_idx == winner_idx else 0,
-                })
+                }
+                if rdate >= test_cutoff:
+                    rec["race_ctx"] = race_ctx
+                    rec["entries"] = raw_entries
+                    rec["snaps"] = snaps
+                dataset.append(rec)
 
         if dataset and dataset[-1]["race_id"] == race["race_id"] and promo_cutoff <= rdate < test_cutoff:
             observations_for_race = captured.get((rdate, race["jyo"], race["rno"]), ())
@@ -1999,14 +2007,22 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             inputs = observed_race_features(rday, race, ents, wf, card)
             if inputs:
                 raw_rows, raw_snapshots, raw_context = inputs
-                verified.append({**dataset[-1], "race_ctx": raw_context, "entries": raw_rows, "snaps": raw_snapshots,
-                                 "X_pre": build_race_features(raw_context, raw_rows, raw_snapshots, live_weight=False),
-                                 "X_live": build_race_features(raw_context, raw_rows, raw_snapshots, live_weight=True)})
+                verified.append({
+                    **dataset[-1],
+                    "race_ctx": raw_context,
+                    "entries": raw_rows,
+                    "snaps": raw_snapshots,
+                    "run_style": np.array([sn["h"][10] for sn in raw_snapshots], dtype=np.float64),
+                    "X_pre": build_race_features(raw_context, raw_rows, raw_snapshots, live_weight=False),
+                    "X_live": build_race_features(raw_context, raw_rows, raw_snapshots, live_weight=True),
+                })
 
     tr_races = [d for d in dataset if d["race_date"] < cal_cutoff]
     cal_races = [d for d in dataset if cal_cutoff <= d["race_date"] < promo_cutoff]
     promo_races = [d for d in dataset if promo_cutoff <= d["race_date"] < test_cutoff]
     te_races = [d for d in dataset if d["race_date"] >= test_cutoff]
+    del races, wf, captured, dataset
+    gc.collect()
     print(f"Split: train={len(tr_races):,}R | cal={len(cal_races):,}R | promo={len(promo_races):,}R | frozen_test={len(te_races):,}R", flush=True)
 
     tr_Xp, tr_m, tr_y = _pack_variable_races([d["X_pre"] for d in tr_races], [d["winner_idx"] for d in tr_races])
@@ -2043,6 +2059,8 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             f"Top1={ablation_eval[name]['top1_hit']*100:.2f}% Top3={ablation_eval[name]['top3_contains_winner']*100:.2f}%",
             flush=True,
         )
+    del tr_Xp, tr_m, tr_y, ca_Xp, ca_m, ca_y, tr_Xl, ca_Xl, tr_orders
+    gc.collect()
 
     # ---------- Challenger Evaluation: Linear vs Single & 3-Seed Diverse PL3+Softmax Residual GBDT ----------
     w_pre_base = weights_by_key["pre_linear"]
@@ -2173,7 +2191,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 "s3": s3,
                 "win": wp,
                 "gate_pct": X[:, 0],
-                "run_style": np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
+                "run_style": d["run_style"] if "run_style" in d else np.array([sn["h"][10] for sn in d["snaps"]], dtype=np.float64),
                 "order": d["order"],
             })
         return items
@@ -2192,6 +2210,8 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     cal_slice = slice(len(tr_races), len(trca_races))
     cal_dir_ev = evaluate_rank_heads(live_trca_items[cal_slice], live_dir_h)
     cal_pow_ev = evaluate_rank_heads(live_trca_items[cal_slice], live_pow_h)
+    del trca_races, pre_trca_items, live_trca_items
+    gc.collect()
     # Require direct rank head to genuinely beat Power-Harville on out-of-sample CAL (guards against in-sample tr residual skew)
     rank_active = "direct" if cal_dir_ev["trifecta_ll"] < cal_pow_ev["trifecta_ll"] - 0.002 else "power"
     pre_heads = pre_dir_h if rank_active == "direct" else pre_pow_h
