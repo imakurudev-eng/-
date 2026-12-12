@@ -2,13 +2,14 @@ name: JRA autonomous pipeline and Pages
 
 on:
   schedule:
-    # Fri 19:30 JST, Sat–Tue 09:00, 11:30, 14:00 JST -> live racecards (出馬表・クッション値/含水率・馬体重・確定結果)
-    - cron: '30 10 * * 5'
-    - cron: '0 0 * * 6,0-2'
-    - cron: '30 2 * * 6,0-2'
-    - cron: '0 5 * * 6,0-2'
-    # Sun 20:30 JST & Mon 20:30 JST -> ingest results, retrain, auto-promote, backup & deploy
-    - cron: '30 11 * * 0,1'
+    # Daily morning & evening racecard/baba sync (07:17 & 19:17 JST; off-peak :17 avoids :00/:30 GitHub cron drops)
+    - cron: '17 22 * * *'
+    - cron: '17 10 * * *'
+    # Thu–Mon high-frequency racecard/weight/baba/result sync (off-peak :17, resilient to 10–14h GitHub cron delays)
+    - cron: '17 0,2,4,6,8 * * 5,6,0,1'
+    - cron: '17 14,18,20 * * 4,5,6,0'
+    # Sun–Tue 20:47 JST -> ingest weekend results, retrain, auto-promote, backup & deploy
+    - cron: '47 11 * * 0,1,2'
   workflow_dispatch:
     inputs:
       phase:
@@ -34,7 +35,7 @@ jobs:
       publish: ${{ steps.commit.outputs.publish }}
     env:
       GH_TOKEN: ${{ github.token }}
-      PHASE: ${{ inputs.phase || (github.event.schedule == '30 11 * * 0,1' && 'evening' || 'racecard') }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '47 11 * * 0,1,2' && 'evening' || 'racecard') }}
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
@@ -115,10 +116,34 @@ jobs:
       - run: python scripts/check_web_size.py
       - name: Commit verified JRA data
         id: commit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ "$PHASE" = racecard ]; then
+            # Skip redundant commit/deploy when racecard content (ignoring updated_at) is unchanged,
+            # except on manual dispatch or daily morning heartbeat (17 22 * * *).
+            if [ "$EVENT_NAME" = schedule ] && [ "$SCHEDULE_CRON" != '17 22 * * *' ]; then
+              if python - <<'PY'
+          import json, subprocess, sys
+          cur = json.load(open("jra/data/today_races.json", encoding="utf-8"))
+          try:
+              prev = json.loads(subprocess.check_output(["git", "show", "HEAD:jra/data/today_races.json"], text=True))
+          except Exception:
+              sys.exit(1)
+          cur.pop("updated_at", None)
+          prev.pop("updated_at", None)
+          sys.exit(0 if cur == prev else 1)
+          PY
+              then
+                echo "No substantive racecard/baba/result change; skipping commit and Pages deploy."
+                git checkout -- jra/data/today_races.json
+                echo 'publish=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
             git add jra/data/today_races.json
           else
             git add jra/data/{jra_data,model_params,model_eval,eval_history,today_races}.json

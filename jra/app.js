@@ -1678,9 +1678,11 @@ function refreshDataLabels() {
 
 /* ---------- Live Data Fetch & Manual Refresh ---------- */
 async function fetchAllPayloads(bustCache = false) {
-  const qs = bustCache ? `?t=${Date.now()}` : "";
-  const opts = bustCache ? { cache: "no-store" } : undefined;
+  const nowTs = Date.now();
   const optional = async name => {
+    const fresh = bustCache || name === "today_races";
+    const qs = fresh ? `?t=${nowTs}` : "";
+    const opts = fresh ? { cache: "no-store" } : undefined;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
     try {
