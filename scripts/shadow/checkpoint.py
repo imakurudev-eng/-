@@ -37,6 +37,13 @@ def api(path):
     return subprocess.check_output(["gh", "api", path])
 
 
+def is_checkpoint(run):
+    return (
+        run["event"] == "schedule"
+        or run["display_title"] == "Prospective race audit checkpoint"
+    )
+
+
 def main():
     repo = os.environ["GITHUB_REPOSITORY"]
     root = f"repos/{repo}/actions"
@@ -49,7 +56,7 @@ def main():
         if any(r.get("head_repository", {}).get("full_name") != repo for r in runs):
             raise ValueError("Unexpected source repository")
         found.extend(r for r in runs if r["conclusion"] == "success")
-        prev = next((r for r in found if r["event"] == "schedule"), None)
+        prev = next((r for r in found if is_checkpoint(r)), None)
         if (
             prev
             and runs
@@ -61,7 +68,7 @@ def main():
             break
     else:
         raise RuntimeError("Too many runs to checkpoint safely")
-    previous = next((r for r in found if r["event"] == "schedule"), None)
+    previous = next((r for r in found if is_checkpoint(r)), None)
     threshold = (
         parsed(previous["created_at"]) - timedelta(days=2)
         if previous
@@ -71,7 +78,7 @@ def main():
         paths = []
         for run in found:
             if run != previous and (
-                run["event"] == "schedule" or parsed(run["created_at"]) < threshold
+                is_checkpoint(run) or parsed(run["created_at"]) < threshold
             ):
                 continue
             assets = json.loads(api(f"{root}/runs/{run['id']}/artifacts"))["artifacts"]

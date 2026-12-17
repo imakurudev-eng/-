@@ -1,8 +1,15 @@
 name: Prospective race audit
+run-name: ${{ (github.event_name == 'schedule' || inputs.mode == 'checkpoint') && 'Prospective race audit checkpoint' || 'Prospective race audit capture' }}
 on:
   schedule:
     - cron: '31 16 1,15 * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Capture current forecasts or consolidate stored records
+        type: choice
+        options: [capture, checkpoint]
+        default: capture
   workflow_run:
     workflows: ["BOAT RACE daily pipeline and Pages", "JRA autonomous pipeline and Pages"]
     branches: [main]
@@ -16,7 +23,7 @@ jobs:
   capture:
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'capture') ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
@@ -65,7 +72,13 @@ jobs:
           retention-days: 90
 
   checkpoint:
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'checkpoint'))
+    concurrency:
+      group: prospective-race-audit-checkpoint
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
