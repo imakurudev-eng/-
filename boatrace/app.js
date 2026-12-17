@@ -2134,13 +2134,15 @@ function refreshDataLabels() {
 function renderEvaluation() {
   if (!EVALUATION) return;
   const { test, train_races, test_races, models } = EVALUATION;
+  const calibration = EVALUATION.pre_rank_calibration;
+  const calibrated = calibration?.published_on === MODEL?.pre_rank_calibrated_on && calibration?.holdout;
   const ver = EVALUATION.model_version ?? MODEL?.version ?? 3;
   const evalHeading = document.getElementById("eval-heading");
   if (evalHeading) {
     evalHeading.textContent = `ゼロリーク未来検証（未来60日 / ${test_races.toLocaleString()}R）`;
   }
   const targets = [["win", "1着"], ["top2", "2連対"], ["top3", "3連対"]];
-  const preLabel = ver >= 6 ? "v6 出走表（75特徴・潮位/級別＋Depth-4残差GBDT）"
+  const preLabel = ver >= 6 ? `v6 出走表（75特徴・潮位/級別＋Depth-4残差GBDT${calibrated ? "・着順補正前" : ""}）`
     : (ver >= 5 ? "v5 出走表（66特徴・CondLogit＋残差GBDT）"
       : (ver >= 4 ? "v4 出走表（51特徴・条件付きロジット）" : "＋ボート"));
   const liveLabel = ver >= 6 ? "v6 直前モード（108特徴・展示進入連動＋Depth-4残差GBDT）"
@@ -2174,9 +2176,14 @@ function renderEvaluation() {
       : (ranking?.active === "direct" ? "条件付きモデル" : "補正Harville"));
   const detail = ranking ? `
 3連単（${rankLabel}） · ` +
-    [formatRank("出走表", ranking.deployed.equipment), formatRank("展示反映", ranking.deployed.exhibition)].join(" · ") : "";
+    [formatRank(calibrated ? "出走表・補正前" : "出走表", ranking.deployed.equipment),
+      formatRank(calibrated ? "展示反映・補正前" : "展示反映", ranking.deployed.exhibition)].join(" · ") : "";
+  const rankCalibration = calibrated ? ` · 出走表の着順補正 ${calibration.holdout.dates.join("〜")} ` +
+    `${calibration.holdout.after.n.toLocaleString()}R：3連単LogLoss ` +
+    `${calibration.holdout.before.log_loss.toFixed(5)} → ${calibration.holdout.after.log_loss.toFixed(5)}、` +
+    `TOP15的中率 ${percent(calibration.holdout.before.top15_hit)} → ${percent(calibration.holdout.after.top15_hit)}（差は統計的に未確定）` : "";
   document.getElementById("eval-footnote").textContent =
-    `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}`;
+    `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}${rankCalibration}`;
 }
 
 function renderAutoLoopDashboard() {
@@ -2655,7 +2662,8 @@ async function init() {
 
     const optional = async name => {
       try {
-        const response = await fetch(`./data/${name}.json`);
+        const query = name === "model_params" || name === "model_eval" ? "?v=20261217-1" : "";
+        const response = await fetch(`./data/${name}.json${query}`);
         return response.ok ? await response.json() : null;
       } catch {
         return null;
