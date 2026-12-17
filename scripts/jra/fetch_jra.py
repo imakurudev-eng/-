@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from official import write_json
 from race_snapshots import OBSERVATIONS, job_summary, record_snapshots
 
 JST = timezone(timedelta(hours=9))
@@ -1283,6 +1284,10 @@ def cmd_daily(args):
     con.close()
 
 
+class RacecardsUnavailable(RuntimeError):
+    """The official site has not supplied a complete racecard set."""
+
+
 def cmd_racecard(args):
     """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
     now_jst = datetime.now(JST)
@@ -1290,10 +1295,10 @@ def cmd_racecard(args):
 
     d_idx = jra_request("/JRADB/accessD.html", "pw01dli00/F3")
     if not d_idx:
-        print("Failed to fetch JRA live denma index.", flush=True)
-        sys.exit(1)
+        raise RacecardsUnavailable("Could not retrieve the official racecard index.")
     drls = sorted(set(re.findall(r"pw01drl[0-9A-Z]+/[0-9A-F]{2}", d_idx, re.I)))
-    print(f"Official JRA live racecard venue-days: {len(drls)}", flush=True)
+    if not drls:
+        raise RacecardsUnavailable("The official index currently lists no racecard venues.")
 
     def _list_drl(drl: str) -> list[str]:
         h = jra_request("/JRADB/accessD.html", drl, pause=args.pause)
@@ -1303,7 +1308,9 @@ def cmd_racecard(args):
 
     ddes: list[str] = []
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        for lst in ex.map(_list_drl, drls):
+        for drl, lst in zip(drls, ex.map(_list_drl, drls)):
+            if not lst:
+                raise RacecardsUnavailable(f"Official venue index {drl} has no available race links.")
             ddes.extend(lst)
     ddes = sorted(set(ddes))
     print(f"Found {len(ddes)} official live racecards.", flush=True)
@@ -1579,9 +1586,9 @@ def cmd_racecard(args):
                         st[4] += 1
 
     sorted_dates = sorted(days_out.keys())
-    if not sorted_dates:
-        print("No racecards parsed.", flush=True)
-        sys.exit(1)
+    total_r = sum(len(rs) for venues in days_out.values() for rs in venues.values())
+    if total_r != len(ddes):
+        raise RacecardsUnavailable(f"Retrieved {total_r}/{len(ddes)} advertised racecards.")
     default_date = next((d for d in sorted_dates if d >= today_iso), sorted_dates[-1])
 
     payload = {
@@ -1592,11 +1599,21 @@ def cmd_racecard(args):
         "baba": baba_info,
         "days": {d: dict(sorted(days_out[d].items())) for d in sorted_dates},
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    write_json(args.output, payload)
     gz = len(gzip.compress(args.output.read_bytes(), mtime=0))
-    total_r = sum(len(rs) for v in days_out.values() for rs in v.values())
     print(f"Wrote {args.output} ({total_r} races across {len(days_out)} days, gzip {gz:,} bytes)", flush=True)
+
+
+def refresh_racecard(args):
+    try:
+        cmd_racecard(args)
+    except RacecardsUnavailable as exc:
+        if not args.keep_existing or not args.output.is_file():
+            raise
+        previous = json.loads(args.output.read_text(encoding="utf-8"))
+        if not any(any(venues.values()) for venues in previous.get("days", {}).values()):
+            raise
+        job_summary("JRA racecards pending", f"{exc} Retained the previous publication. Later runs will retry.")
 
 
 def main():
@@ -1621,6 +1638,7 @@ def main():
 
     p_rc = sub.add_parser("racecard")
     p_rc.add_argument("--output", default=Path("jra/data/today_races.json"), type=Path)
+    p_rc.add_argument("--keep-existing", action="store_true")
 
     args = cli.parse_args()
     if args.cmd == "backfill":
@@ -1630,7 +1648,7 @@ def main():
     elif args.cmd == "daily":
         cmd_daily(args)
     elif args.cmd == "racecard":
-        cmd_racecard(args)
+        refresh_racecard(args)
 
 
 if __name__ == "__main__":

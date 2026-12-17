@@ -1,0 +1,72 @@
+import json
+import tempfile
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import fetch_results_and_programs as boat
+import official
+from jra import fetch_jra as jra
+
+
+class BoatArchiveTests(unittest.TestCase):
+    def test_daytime_runs_stop_before_a_potentially_partial_results_archive(self):
+        day = date(2026, 12, 17)
+        self.assertEqual(boat.daily_archive_end(day, datetime(2026, 12, 17, 15, tzinfo=boat.JST)),
+                         date(2026, 12, 16))
+        self.assertEqual(boat.daily_archive_end(day, datetime(2026, 12, 17, 23, tzinfo=boat.JST)), day)
+
+    def test_forbidden_archive_is_retryable_on_the_next_run(self):
+        connection = MagicMock()
+        connection.getresponse.return_value.__enter__.return_value.status = 403
+        with patch.object(official, "LOCAL", SimpleNamespace()), patch.object(official, "getproxies", return_value={}), \
+             patch.object(official.http.client, "HTTPSConnection", return_value=connection):
+            with self.assertRaisesRegex(official.SourceUnavailable, "HTTP 403"):
+                official.download(f"{official.MBRACE}/od2/K/202612/k261216.lzh", missing=True)
+        connection.close.assert_called_once()
+
+        day = date(2026, 12, 16)
+        db = boat.connect(":memory:")
+        self.addCleanup(db.close)
+        with patch.object(boat, "download", side_effect=[official.SourceUnavailable("HTTP 403"), b"archive"]), \
+             patch.object(boat, "unpack", return_value=b"text"), patch.object(boat, "parse", return_value={("01", 1): {}}):
+            self.assertEqual(boat.ingest(db, [("K", day)], defer_unavailable=True), {("K", str(day)): False})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ingested").fetchone()[0], 0)
+            self.assertEqual(boat.ingest(db, [("K", day)], defer_unavailable=True), {("K", str(day)): True})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM ingested").fetchone()[0], 1)
+
+
+class JraRacecardTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        directory = Path(temp.name)
+        self.args = SimpleNamespace(db=directory / "history.sqlite", output=directory / "today.json",
+                                    workers=1, pause=0, keep_existing=True)
+        existing = {"dates": ["2026-12-13"], "days": {"2026-12-13": {"06": [{"rno": 1}]}}}
+        self.published = json.dumps(existing).encode()
+        self.args.output.write_bytes(self.published)
+
+    def test_empty_index_keeps_published_racecards(self):
+        with patch.object(jra, "jra_request", return_value="<html>出馬表</html>") as request:
+            jra.refresh_racecard(self.args)
+        request.assert_called_once()
+        self.assertEqual(self.args.output.read_bytes(), self.published)
+
+    def test_missing_racecard_keeps_published_racecards(self):
+        with patch.object(jra, "jra_request", side_effect=["pw01drl123/F0", "pw01dde123/F1", "", None]), \
+             patch.object(jra, "cname_to_race_id", return_value=("123", "2026-12-17")), \
+             patch.object(jra, "fetch_baba_info", return_value={}):
+            jra.refresh_racecard(self.args)
+        self.assertEqual(self.args.output.read_bytes(), self.published)
+
+    def test_unexpected_error_remains_a_failure(self):
+        with patch.object(jra, "cmd_racecard", side_effect=ValueError("invalid structure")):
+            with self.assertRaisesRegex(ValueError, "invalid structure"):
+                jra.refresh_racecard(self.args)
+
+
+if __name__ == "__main__":
+    unittest.main()

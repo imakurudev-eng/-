@@ -30,6 +30,7 @@ on:
       - 'scripts/ocr/**'
       - 'scripts/race_snapshots.py'
       - 'scripts/test_race_snapshots.py'
+      - 'scripts/test_update_availability.py'
       - 'scripts/test_model_parity.py'
       - 'scripts/train_models.py'
       - 'scripts/rank_model.py'
@@ -78,13 +79,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y lhasa
       - name: Publish the JST daily program
+        id: morning-program
         if: env.PHASE == 'morning'
         run: |
           for attempt in 1 2 3 4; do
-            if python scripts/fetch_results_and_programs.py morning; then exit 0; fi
+            status=0
+            python scripts/fetch_results_and_programs.py morning || status=$?
+            if [ "$status" = 0 ]; then
+              echo 'ready=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "$status" != 75 ]; then exit "$status"; fi
             if [ "$attempt" -lt 4 ]; then sleep 120; fi
           done
-          exit 1
+          echo 'ready=false' >> "$GITHUB_OUTPUT"
+          echo 'Official BOAT RACE program pending. Kept the previous publication.' >> "$GITHUB_STEP_SUMMARY"
       - name: Restore rolling history cache
         id: cache-restore
         uses: actions/cache/restore@v4
@@ -142,6 +151,7 @@ jobs:
         if: env.PHASE != 'snapshot'
         run: |
           python -m unittest discover -s scripts -p test_race_snapshots.py
+          python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
@@ -158,7 +168,7 @@ jobs:
         run: python scripts/check_web_size.py
       - name: Commit verified data
         id: commit
-        if: env.PHASE != 'snapshot'
+        if: env.PHASE == 'evening' || (env.PHASE == 'morning' && steps.morning-program.outputs.ready == 'true')
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -208,6 +218,7 @@ jobs:
       - name: Verify and stage the existing site root
         run: |
           python -m unittest discover -s scripts -p test_race_snapshots.py
+          python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs

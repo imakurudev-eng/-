@@ -6,9 +6,10 @@ import re
 import sqlite3
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 
-from official import JST, MBRACE, days, download, months_ago, parallel, today, unpack, write_json
-from race_snapshots import OBSERVATIONS
+from official import JST, MBRACE, SourceUnavailable, days, download, months_ago, parallel, today, unpack, write_json
+from race_snapshots import OBSERVATIONS, job_summary
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS archive (
@@ -172,19 +173,25 @@ def parse(raw, kind):
     return races
 
 
-def load(item):
+def load(item, *, defer_unavailable=False):
     kind, day = item
     file = f"{kind.lower()}{day:%y%m%d}"
     url = f"{MBRACE}/od2/{kind}/{day:%Y%m}/{file}.lzh"
-    payload = download(url, missing=True)
+    try:
+        payload = download(url, missing=True)
+    except SourceUnavailable as exc:
+        if not defer_unavailable:
+            raise
+        print(f"::warning::Official archive deferred for a later run: {exc}", flush=True)
+        payload = None
     return kind, day.isoformat(), parse(unpack(payload, f"{file}.txt"), kind) if payload else None
 
 
-def ingest(db, batch, refresh=False):
+def ingest(db, batch, refresh=False, *, defer_unavailable=False):
     present = set(db.execute("SELECT kind,race_date FROM ingested"))
     work = [(kind, day) for kind, day in batch if refresh or (kind, day.isoformat()) not in present]
     statuses = {}
-    for kind, iso, races in parallel(load, work):
+    for kind, iso, races in parallel(partial(load, defer_unavailable=defer_unavailable), work):
         statuses[kind, iso] = races is not None
         if races is None:
             print(f"{kind} {iso}: official archive unavailable", flush=True)
@@ -201,7 +208,7 @@ def ingest(db, batch, refresh=False):
 def export_today(day, path):
     _, iso, races = load(("B", day))
     if races is None:
-        raise RuntimeError(f"Official program unavailable for {iso}; prior publish preserved")
+        raise SourceUnavailable(f"Official program unavailable for {iso}")
     venues = {}
     for (jcd, rno), race in sorted(races.items()):
         boats = sorted(race["boats"])
@@ -211,6 +218,12 @@ def export_today(day, path):
     if not venues:
         raise RuntimeError(f"No six-boat programs for {iso}")
     write_json(path, {"date": iso, "fetched_at": utc_now_iso(), "venues": venues})
+
+
+def daily_archive_end(target, now):
+    # A delayed or manually triggered evening job can run while today's K file is still partial.
+    latest = now.date() - timedelta(days=int(now.hour < 22))
+    return min(target, latest)
 
 
 def main():
@@ -224,7 +237,11 @@ def main():
     parser.add_argument("--output", default="boatrace/data/today_races.json")
     args = parser.parse_args()
     if args.mode == "morning":
-        export_today(args.date, args.output)
+        try:
+            export_today(args.date, args.output)
+        except SourceUnavailable as exc:
+            print(f"Official daily program pending: {exc}", flush=True)
+            raise SystemExit(75)
         return
     db = connect(args.db)
     if args.mode == "backfill":
@@ -239,16 +256,19 @@ def main():
             print(f"Backfill {chunk[0]} to {chunk[-1]}", flush=True)
             ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
     else:
-        end = args.date
+        end = daily_archive_end(args.date, datetime.now(JST))
         if not db.execute("SELECT 1 FROM ingested WHERE kind='K' LIMIT 1").fetchone():
             raise RuntimeError("Run backfill-history first")
         latest = date.fromisoformat(db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0])
         start = max(months_ago(end, 24), min(latest + timedelta(days=1), end - timedelta(days=6)))
         for offset in range(0, (end - start).days + 1, args.chunk_days):
             chunk = list(days(start + timedelta(days=offset), min(end, start + timedelta(days=offset + args.chunk_days - 1))))
-            ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")])
-        if db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0] < end.isoformat():
-            print("Today's result has yet to appear; the next run retries it.", flush=True)
+            ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")], defer_unavailable=True)
+        latest_pair = db.execute("""SELECT MAX(k.race_date) FROM ingested k JOIN ingested b USING(race_date)
+                                    WHERE k.kind='K' AND b.kind='B'""").fetchone()[0]
+        job_summary("BOATRATE official archives", f"Latest paired B/K archive: {latest_pair or 'none'}. "
+                    + (f"Results through {end} are pending; later runs will retry."
+                       if not latest_pair or latest_pair < end.isoformat() else f"Results through {end} are available."))
         row_ver = db.execute("SELECT value FROM state WHERE key='k_parser_version'").fetchone()
         if not row_ver or row_ver[0] != K_PARSER_VERSION:
             mig_start = max(months_ago(end, 24), end - timedelta(days=180))

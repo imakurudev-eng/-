@@ -67,7 +67,7 @@ jobs:
       - name: Publish live JRA racecards (出馬表)
         if: env.PHASE == 'racecard'
         run: |
-          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --output jra/data/today_races.json
+          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --keep-existing --output jra/data/today_races.json
           bash scripts/jra/jra_history_cache.sh pack
       - name: Backfill official JRA history & pedigrees (polite chunked newest-first)
         if: env.PHASE == 'backfill'
@@ -83,7 +83,7 @@ jobs:
           python scripts/jra/train_jra.py --db .work/jra_history.sqlite --work .work/jra --champion-eval jra/data/model_eval.json
           python scripts/jra/export_jra_json.py --db .work/jra_history.sqlite --work .work/jra --output jra/data
           python scripts/jra/update_jra_history.py --work .work/jra --output jra/data
-          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --output jra/data/today_races.json || echo "::warning::Live racecard refresh skipped"
+          python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --keep-existing --output jra/data/today_races.json
           bash scripts/jra/jra_history_cache.sh pack
       - name: Store rolling JRA SQLite cache
         if: env.PHASE == 'racecard' || env.PHASE == 'evening' || env.PHASE == 'backfill'
@@ -103,6 +103,7 @@ jobs:
       - name: Verify JS syntax and strict <1e-9 Python-JS parity
         run: |
           python -m unittest discover -s scripts -p test_race_snapshots.py
+          python -m unittest discover -s scripts -p test_update_availability.py
           node --check jra/app.js
           node --check jra/race-model.mjs
           if [ "$PHASE" = evening ] || [ "$PHASE" = backfill ]; then
@@ -123,6 +124,11 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ "$PHASE" = racecard ]; then
+            if git diff --quiet -- jra/data/today_races.json; then
+              echo "No new racecard payload; keeping the current publication."
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             # Skip redundant commit/deploy when racecard content (ignoring updated_at) is unchanged,
             # except on manual dispatch or daily morning heartbeat (17 22 * * *).
             if [ "$EVENT_NAME" = schedule ] && [ "$SCHEDULE_CRON" != '17 22 * * *' ]; then

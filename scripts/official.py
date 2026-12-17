@@ -23,6 +23,10 @@ THROTTLE = threading.Lock()
 NEXT_REQUEST = 0.0
 
 
+class SourceUnavailable(RuntimeError):
+    """The official source could not provide a response for this request."""
+
+
 def today():
     return datetime.now(JST).date()
 
@@ -68,6 +72,10 @@ def download(url, missing=False):
                     return payload
                 if response.status in {404, 410} and missing:
                     return None
+                if response.status == 403 and missing:
+                    conn.close()
+                    hosts.pop(uri.hostname, None)
+                    raise SourceUnavailable(f"{url}: HTTP 403")
                 if response.status in {429, 500, 502, 503, 504}:
                     header = response.getheader("Retry-After", "")
                     retry_after = int(header) if header.isdecimal() else 0
@@ -80,7 +88,7 @@ def download(url, missing=False):
         hosts.pop(uri.hostname, None)
         if attempt < 4:
             time.sleep(max(retry_after, 0.75 * 2**attempt + random.uniform(0, 0.25)))
-    raise RuntimeError(f"{url}: {error}")
+    raise SourceUnavailable(f"{url}: {error}")
 
 
 def parallel(function, values):
