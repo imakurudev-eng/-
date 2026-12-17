@@ -30,18 +30,21 @@ class BoatArchiveTests(unittest.TestCase):
         day = date(2026, 12, 16)
         db = boat.connect(":memory:")
         self.addCleanup(db.close)
-        with patch.object(boat, "download", side_effect=[official.SourceUnavailable("HTTP 403"), b"archive"]), \
+        with patch.object(boat, "print") as report, \
+             patch.object(boat, "download", side_effect=[official.SourceUnavailable("HTTP 403"), b"archive"]), \
              patch.object(boat, "unpack", return_value=b"text"), patch.object(boat, "parse", return_value={("01", 1): {}}):
             self.assertEqual(boat.ingest(db, [("K", day)], defer_unavailable=True), {("K", str(day)): False})
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ingested").fetchone()[0], 0)
             self.assertEqual(boat.ingest(db, [("K", day)], defer_unavailable=True), {("K", str(day)): True})
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ingested").fetchone()[0], 1)
+        self.assertIn("HTTP 403", report.call_args_list[0].args[0])
 
 
 class JraRacecardTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.summary = self.enterContext(patch.object(jra, "job_summary"))
         directory = Path(temp.name)
         self.args = SimpleNamespace(db=directory / "history.sqlite", output=directory / "today.json",
                                     workers=1, pause=0, keep_existing=True)
@@ -53,6 +56,7 @@ class JraRacecardTests(unittest.TestCase):
         with patch.object(jra, "jra_request", return_value="<html>出馬表</html>") as request:
             jra.refresh_racecard(self.args)
         request.assert_called_once()
+        self.summary.assert_called_once()
         self.assertEqual(self.args.output.read_bytes(), self.published)
 
     def test_missing_racecard_keeps_published_racecards(self):
@@ -60,6 +64,7 @@ class JraRacecardTests(unittest.TestCase):
              patch.object(jra, "cname_to_race_id", return_value=("123", "2026-12-17")), \
              patch.object(jra, "fetch_baba_info", return_value={}):
             jra.refresh_racecard(self.args)
+        self.summary.assert_called_once()
         self.assertEqual(self.args.output.read_bytes(), self.published)
 
     def test_unexpected_error_remains_a_failure(self):
