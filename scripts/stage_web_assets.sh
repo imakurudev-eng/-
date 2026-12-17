@@ -10,7 +10,7 @@ cp "$packages/tesseract.js-core/LICENSE" "$destination/LICENSE-APACHE-2.0"
 cp "$packages/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz" "$destination/"
 cp "$packages/tesseract.js/LICENSE.md" "$destination/LICENSE-TESSERACT.md"
 
-for font in jetbrains-mono noto-sans-jp plus-jakarta-sans; do
+for font in jetbrains-mono plus-jakarta-sans; do
   source="$packages/@fontsource-variable/$font"
   for app in boatrace jra; do
     if [ -d "$1/$app" ]; then

@@ -27,7 +27,7 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
-  --font-sans: "Plus Jakarta Sans Variable", "Noto Sans JP Variable", -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif;
+  --font-sans: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -65,8 +65,13 @@
 }
 
 html {
-  scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
 }
 
 body {
@@ -140,10 +145,18 @@ button, input, select {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   border-bottom: 1px solid var(--border);
+}
+
+@media (max-width: 768px) {
+  .site-header {
+    background: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 .header-inner {
@@ -567,7 +580,7 @@ button, input, select {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.14s ease;
 }
 
 .chip-btn:hover {
@@ -699,7 +712,7 @@ button, input, select {
   font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
 }
 
 .share-btn:hover {
@@ -2090,8 +2103,107 @@ tr.is-refund-row td {
   border: 1px solid hsla(34, 85%, 42%, 0.35);
 }
 
+[data-theme="dark"] .src-pill.is-api {
+  background: hsla(208, 86%, 58%, 0.18);
+  color: hsl(208, 92%, 76%);
+}
+
+#race-table-wrap,
+#race-trifecta-grid,
+#race-exacta-grid,
+#race-secondary-grid,
+#hm-table-wrap,
+#rank-table-wrap {
+  contain: layout style;
+}
+
+.autoloop-card,
+.race-results-grid,
+#view-analytics .card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+.race-step-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.race-step-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  min-height: 26px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.race-step-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+.race-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ev-clear-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  height: 28px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.ev-clear-btn:hover {
+  border-color: var(--down);
+  color: var(--down);
+  background: var(--down-soft);
+}
+
+.scroll-top-btn {
+  position: fixed;
+  right: 16px;
+  bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+  z-index: 55;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-md);
+  transition: transform 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+.scroll-top-btn:hover {
+  background: var(--surface-subtle);
+  border-color: var(--teal);
+  transform: translateY(-2px);
+}
+
 @media (max-width: 640px) {
   .nav-sister-link { display: none; }
   #header-refresh-btn { padding: 4px 8px; font-size: 12px; gap: 3px; }
   .ev-filter-btn { padding: 3px 6px; font-size: 11px; min-height: 44px; }
+  .ev-clear-btn { min-height: 36px; padding: 4px 10px; }
+  .race-step-btn { min-height: 32px; padding: 3px 9px; font-size: 11.5px; }
 }

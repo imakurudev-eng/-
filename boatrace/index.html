@@ -9,10 +9,13 @@
   <meta property="og:description" content="全国24場の公式番組表・競走成績で、6艇の勝率・3連単理論オッズ・発売オッズでの期待値を比較。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
-  <link rel="stylesheet" href="./fonts/noto-sans-jp/index.css" />
-  <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
-  <link rel="stylesheet" href="./style.css?v=20261207-1" />
+  <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" media="print" onload="this.media='all'" />
+  <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" media="print" onload="this.media='all'" />
+  <noscript>
+    <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
+    <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
+  </noscript>
+  <link rel="stylesheet" href="./style.css?v=20261217-2" />
 </head>
 <body>
   <header class="site-header">
@@ -370,6 +373,7 @@
                   <button type="button" class="ev-filter-btn" data-ev-filter="entered">入力済</button>
                   <button type="button" class="ev-filter-btn" data-ev-filter="plus">EV≥1.0</button>
                 </div>
+                <button type="button" id="clear-ev-odds-btn" class="ev-clear-btn" hidden>クリア</button>
                 <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
                   <option value="all">全艇頭</option>
                   <option value="1">1着 1枠</option>
@@ -514,7 +518,8 @@
     <span>※ 本サイトの数値は過去実績に基づく統計的推定であり、将来のレース結果や払戻を保証するものではありません。舟券購入は20歳以上・自己責任で。</span>
   </footer>
 
+  <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261217-1"></script>
+  <script type="module" src="./app.js?v=20261217-2"></script>
 </body>
 </html>

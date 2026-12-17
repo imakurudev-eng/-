@@ -9,10 +9,13 @@
   <meta property="og:description" content="全国10競馬場のJRA公式データ×条件付きロジット＋残差GBDTで、最大18頭の勝率・複勝率・馬連/馬単/3連単理論オッズを予測。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%230d4f34'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3ETR%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
-  <link rel="stylesheet" href="./fonts/noto-sans-jp/index.css" />
-  <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
-  <link rel="stylesheet" href="./style.css?v=20261207-1" />
+  <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" media="print" onload="this.media='all'" />
+  <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" media="print" onload="this.media='all'" />
+  <noscript>
+    <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
+    <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
+  </noscript>
+  <link rel="stylesheet" href="./style.css?v=20261217-2" />
 </head>
 <body>
   <header class="site-header">
@@ -341,6 +344,7 @@
                   <button type="button" class="ev-filter-btn" data-jra-ev-filter="entered">入力済</button>
                   <button type="button" class="ev-filter-btn" data-jra-ev-filter="plus">EV≥100%</button>
                 </div>
+                <button type="button" id="jra-clear-ev-btn" class="ev-clear-btn" hidden>クリア</button>
                 <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
                   <option value="all">全馬頭（TOP15）</option>
                 </select>
@@ -478,7 +482,8 @@
     </div>
   </footer>
 
+  <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261212-1"></script>
+  <script type="module" src="./app.js?v=20261217-2"></script>
 </body>
 </html>
