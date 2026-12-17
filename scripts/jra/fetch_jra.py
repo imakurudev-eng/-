@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import html as html_lib
 import http.client
 import json
@@ -96,6 +97,8 @@ def jra_request(path: str, cname: str | None = None, retries: int = 3, pause: fl
             if resp.status == 200:
                 with _RATE_LOCK:
                     _CONSEC_BLOCKS = 0
+                if path == "/JRADB/accessD.html":
+                    _TLS.denma_body_sha = hashlib.sha256(raw).hexdigest()
                 return raw.decode("cp932", errors="replace")
             if resp.status in (403, 429):
                 _TLS.conn = None
@@ -1362,11 +1365,13 @@ def cmd_racecard(args):
         dhtml = jra_request("/JRADB/accessD.html", dde, pause=args.pause)
         if not dhtml:
             return None
+        fetched_at = _utc_now_iso()
+        body_sha = getattr(_TLS, "denma_body_sha", None)
         dparsed = parse_jra_denma(dde, dhtml)
         if not dparsed:
             return None
         hdr, ents, peds = dparsed
-        fetched_at = _utc_now_iso()
+        hdr["body_sha"] = body_sha
         res_info = None
         winner_meta = None
         sde = sde_by_rid.get(rid)
@@ -1507,6 +1512,9 @@ def cmd_racecard(args):
             days_out[rdate][jyo].append(race_obj)
 
             snap_payload = {
+                "scheduled": hdr["start_time"],
+                "body_sha256": hdr["body_sha"],
+                "history_before": min(live_dates) if live_dates else None,
                 "rid": hdr["race_id"],
                 "context": [hdr["surface"], hdr["distance"], hdr["grade"], hdr["direction"],
                             hdr["prize1"], hdr["weight_cond"]],

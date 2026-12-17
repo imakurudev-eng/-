@@ -1,0 +1,89 @@
+name: Prospective race audit
+on:
+  schedule:
+    - cron: '31 16 1,15 * *'
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["BOAT RACE daily pipeline and Pages", "JRA autonomous pipeline and Pages"]
+    branches: [main]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  capture:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install -r scripts/requirements.txt
+      - name: Check paired calculations and time gates
+        run: |
+          python -m unittest discover -s scripts/shadow -v
+          python scripts/check_web_size.py
+      - name: BOATRATE published cards
+        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.name == 'BOAT RACE daily pipeline and Pages'
+        run: python scripts/shadow/capture.py boatrace
+      - name: Restore observations from the JRA pipeline
+        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.name == 'JRA autonomous pipeline and Pages'
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/jra_history.sqlite.gz
+          key: jra-history-v1-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          restore-keys: jra-history-v1-
+      - name: TURFRATE published cards
+        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.name == 'JRA autonomous pipeline and Pages'
+        run: |
+          bash scripts/jra/jra_history_cache.sh unpack
+          python scripts/shadow/capture.py jra
+      - name: Preserve paired forecasts until the next checkpoint
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: race-pairs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .work/shadow/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 90
+
+  checkpoint:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r scripts/requirements.txt
+      - name: Retain latest pre-cutoff forecast per race
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/shadow/checkpoint.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          path: paired-ledger.jsonl.gz
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
