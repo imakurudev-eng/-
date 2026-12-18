@@ -32,8 +32,10 @@ def export(directory):
     program = json.loads((directory / "today_races.json").read_bytes())
     day = program["date"]
     cards = list(boat_cards(program, day))
-    model = (DATA / "model_params.json").read_bytes()
-    if not cards or json.loads(model)["as_of"] >= day:
+    model_bytes = (DATA / "model_params.json").read_bytes()
+    model_meta = json.loads(model_bytes)
+    features_meta = json.loads((DATA / "racer_features.json").read_bytes())
+    if not cards or model_meta["as_of"] >= day:
         raise ValueError("A program and history ending before race day are required")
     rows = []
     pairs = predict("boatrace", cards)
@@ -54,7 +56,10 @@ def export(directory):
         "date": day,
         "fetched_at": program["fetched_at"],
         "generated_at": stamp(datetime.now(UTC)),
-        "model_sha256": digest(model),
+        "model_sha256": digest(model_bytes),
+        "model_version": model_meta.get("version"),
+        "model_as_of": model_meta.get("as_of"),
+        "features_as_of": features_meta.get("as_of"),
         "races": rows,
     })
     print(f"{day}: {len(rows)} six-boat program forecasts")

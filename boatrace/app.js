@@ -1,4 +1,4 @@
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261218-1";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261218-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261210-1";
 
@@ -1000,7 +1000,9 @@ function updateBoatEvFilterBadges(sim = lastBoatSim) {
 function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = false } = {}) {
   const triGrid = document.getElementById("race-trifecta-grid");
   const exGrid = document.getElementById("race-exacta-grid");
+  const covPanel = document.getElementById("ticket-coverage");
   if (!sim || !triGrid) {
+    if (covPanel) covPanel.hidden = true;
     updateBoatEvFilterBadges(null);
     return;
   }
@@ -1021,9 +1023,40 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
       <span><span class="combo-prob">${(p * 100).toFixed(2)}%</span><span class="combo-odds">${(1 / p).toFixed(2)}倍</span></span>
       ${withEv ? evCell(code, p) : ""}
     </div>`;
-  const triDisplay = filtered.slice(0, appState.ticketLimit);
-  document.getElementById("trifecta-title").textContent = "3連単 理論確率 TOP" + appState.ticketLimit;
-  renderCoverage(document.getElementById("ticket-coverage"), filtered, appState.ticketLimit, refundSet.size > 0);
+  const isEvFiltered = evMode !== "all";
+  const triDisplay = isEvFiltered ? filtered : filtered.slice(0, appState.ticketLimit);
+  const titleEl = document.getElementById("trifecta-title");
+  if (titleEl) {
+    if (evMode === "plus") titleEl.textContent = "3連単 理論確率（EV≥1.0）";
+    else if (evMode === "entered") titleEl.textContent = "3連単 理論確率（オッズ入力済）";
+    else titleEl.textContent = head === "all"
+      ? `3連単 理論確率 TOP${appState.ticketLimit}`
+      : `3連単 TOP${appState.ticketLimit}（1着${head}枠）`;
+  }
+  const filterBits = [];
+  if (head !== "all") filterBits.push(`1着${head}枠`);
+  if (evMode === "entered") filterBits.push("オッズ入力済");
+  else if (evMode === "plus") filterBits.push("EV≥1.0");
+  const caution = refundSet.size > 0
+    ? "返還あり・参考値"
+    : (sim.previewMissSet?.size > 0 ? "展示欠測あり・欠場注意" : "");
+  const boardRef = (head === "all" && !isEvFiltered && !caution && programBoard)
+    ? programBoard.getReference(ACTIVE_RACE, appState.raceSlots, appState.ticketLimit)
+    : null;
+  renderCoverage(
+    covPanel,
+    filtered,
+    isEvFiltered ? filtered.length : appState.ticketLimit,
+    refundSet.size > 0,
+    {
+      mode: sim.coverageMode || "",
+      filterLabel: filterBits.join("・"),
+      caution,
+      showOptions: !isEvFiltered,
+      boardRef,
+      showTotalHint: filterBits.length > 0,
+    },
+  );
   triGrid.innerHTML = triDisplay.length
     ? triDisplay.map(x => combo(x, true)).join("")
     : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${refundSet.has(Number(head))
@@ -1237,7 +1270,22 @@ function renderRaceSimulation() {
         <th class="r">単勝理論・EV</th><th class="r">2連対率</th><th class="r">3連対率</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
-  lastBoatSim = { race, refundSet, isRefundCode };
+  const hasApiDetail = Boolean(activeR && TODAY?.source === "openapi");
+  const hasTide = hasMatchEnv && (tideLv !== 0 || tideSlope !== 0);
+  const hasEnv = weather != null || wave != null || pvRace?.windSpeed != null || pvRace?.waveHeight != null || hasTide;
+  const modePrefix = MODEL ? "" : "暫定・";
+  const coverageMode = fraction === 1
+    ? `${modePrefix}直前モード（展示反映後）`
+    : fraction > 0
+      ? `${modePrefix}展示一部反映（${times.length}/6艇）`
+      : hasApiDetail
+        ? `${modePrefix}出走表モード（API詳細${hasEnv ? "・気象等" : ""}反映）`
+        : hasEnv
+          ? `${modePrefix}出走表モード（気象等反映）`
+          : ACTIVE_RACE
+            ? `${modePrefix}出走表モード（公式番組表のみ）`
+            : `${modePrefix}出走表モード（手入力）`;
+  lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode };
   renderBoatTicketGrids(lastBoatSim, { exacta: true });
   renderRaceTactics(stadium, racers, slots, effCourses, weather ?? legacyWind, wave, upsetInfo);
   renderRaceResultReview(race, mode);
@@ -1821,7 +1869,7 @@ function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, auto
   const buttons = document.getElementById("today-race-buttons");
   if (!dayData || !dayData.venueCodes?.length) {
     TODAY = null;
-    programBoard.setLive(null);
+    programBoard.setLive(null, document.getElementById("today-date")?.value || null);
     select.replaceChildren();
     select.disabled = true;
     buttons.replaceChildren();
@@ -1912,6 +1960,14 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
       }));
       if (request !== raceDayRequest) return;
       if (raw?.date === dateIso) {
+        const prevRaw = OFFICIAL_TODAY_RAW;
+        OFFICIAL_TODAY_RAW = raw;
+        if (scores || raw.fetched_at !== prevRaw?.fetched_at) {
+          programBoard.setProgram(raw, scores);
+          if (lastBoatSim && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
+        }
+      } else if (raw && (!OFFICIAL_TODAY_RAW || raw.date > OFFICIAL_TODAY_RAW.date ||
+          (raw.date === OFFICIAL_TODAY_RAW.date && (scores || raw.fetched_at !== OFFICIAL_TODAY_RAW.fetched_at)))) {
         OFFICIAL_TODAY_RAW = raw;
         programBoard.setProgram(raw, scores);
       }
@@ -2773,6 +2829,7 @@ async function init() {
     programBoard = mountProgramBoard({
       venueName: jcd => stadiumById.get(jcd)?.name ?? jcd,
       escapeHTML,
+      todayDate: getJstDate,
       openRace: (jcd, number, count) => {
         if (!TODAY || TODAY.date !== OFFICIAL_TODAY_RAW?.date) return;
         userEditedRaceSlots = false;
@@ -2962,32 +3019,49 @@ async function init() {
     document.getElementById("rank-select").onchange = renderRankings;
 
     // Initial render: only render the active tab (other 3 tabs render lazily on first open)
+    initRaceDaySelector();
     renderQuickChips();
     renderCourseButtons();
+    const startOnCompare = location.hash === "#compare";
+    if (startOnCompare) {
+      board.open = true;
+      appState.view = "race";
+      document.querySelectorAll(".view-panel").forEach(p => {
+        p.classList.toggle("is-active", p.id === "view-race");
+      });
+      document.querySelectorAll(".nav-btn").forEach(btn => {
+        const active = btn.dataset.view === "race";
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+      });
+    }
     flushView(appState.view);
 
     refreshDataLabels();
     document.getElementById("loading-state").hidden = true;
     document.getElementById("app-root").hidden = false;
+    if (startOnCompare) scrollBelowHeader(board);
 
     const optional = async name => {
       try {
+        const fresh = name === "today_races" || name === "program_scores";
         const query = name === "model_params" || name === "model_eval" ? "?v=20261217-1" : "";
-        const response = await fetch(`./data/${name}.json${query}`);
+        const response = await fetch(`./data/${name}.json${query}`, fresh ? { cache: "no-store" } : undefined);
         return response.ok ? await response.json() : null;
       } catch {
         return null;
       }
     };
-    initRaceDaySelector();
-    if (location.hash === "#compare") openBoard();
     const program = optional("today_races");
     program.then(officialData => {
       if (!OFFICIAL_TODAY_RAW) OFFICIAL_TODAY_RAW = officialData;
       if (!raceDayRequest) return fetchAndRenderRaceDay(getJstDate());
     });
     Promise.all([program, optional("program_scores")]).then(([raw, scores]) => {
-      if (raw === OFFICIAL_TODAY_RAW) programBoard.setProgram(raw, scores);
+      if (raw === OFFICIAL_TODAY_RAW) {
+        programBoard.setProgram(raw, scores);
+        if (lastBoatSim && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
+      }
     });
     initScreenshot();
 
@@ -3010,6 +3084,11 @@ async function init() {
         }
         MODEL = model;
         EVALUATION = report;
+        programBoard.setModelMeta({
+          version: MODEL.version,
+          as_of: MODEL.as_of,
+          features_as_of: DATA.meta.features_as_of ?? latest,
+        });
         document.getElementById("exh-select").hidden = true;
         refreshDataLabels();
         lastBeforeCache = null;

@@ -5,62 +5,184 @@ export function coverage(tickets, count = tickets.length) {
 
 const percent = p => (100 * p).toFixed(1) + "%";
 const limits = [3, 6, 10, 15];
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function renderCoverage(panel, tickets, limit, refund) {
+function defaultJstDate(now = new Date()) {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Tokyo",
+    dateStyle: "short",
+  }).format(now);
+}
+
+export function formatCoverage(tickets, limit, refund, meta = {}) {
+  const {
+    mode = "",
+    filterLabel = "",
+    caution = refund ? "返還あり・参考値" : "",
+    showOptions = true,
+    boardRef = null,
+    showTotalHint = false,
+  } = meta;
+  const size = showOptions ? Math.min(limit, tickets.length) : tickets.length;
+  const mass = coverage(tickets, size);
+  const parts = [];
+  if (caution) parts.push(caution);
+  if (mode) parts.push(mode);
+  const scope = filterLabel
+    ? `${filterLabel} ${showOptions ? "上位" : ""}${size}点の合計確率`
+    : `表示中の組み合わせ ${size}点の合計確率`;
+  let tail = `${scope} ${percent(mass)}`;
+  if (showTotalHint) tail += "（全120通り比）";
+  parts.push(tail);
+  let caption = parts.join(" · ");
+  if (boardRef && boardRef.mass != null) {
+    caption += ` ／ 朝・番組表のみ ${boardRef.count}点 ${percent(boardRef.mass)}`;
+  }
+  return { size, mass, showOptions, caption };
+}
+
+export function renderCoverage(panel, tickets, limit, refund, meta = {}) {
+  if (!panel) return;
   panel.hidden = !tickets.length;
   if (panel.hidden) return;
   const options = panel.querySelector(".coverage-options");
-  if (!options.children.length) {
-    for (const n of limits) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.limit = String(n);
-      button.innerHTML = '<span></span><strong></strong>';
-      options.append(button);
+  const info = formatCoverage(tickets, limit, refund, meta);
+  options.hidden = !info.showOptions;
+  if (info.showOptions) {
+    if (!options.children.length) {
+      for (const n of limits) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.limit = String(n);
+        button.innerHTML = '<span></span><strong></strong>';
+        options.append(button);
+      }
+    }
+    for (const button of options.children) {
+      const n = Number(button.dataset.limit);
+      button.setAttribute("aria-pressed", String(n === limit));
+      button.firstElementChild.textContent = (n > tickets.length ? "最大" : "") + n + "点";
+      button.lastElementChild.textContent = percent(coverage(tickets, n));
     }
   }
-  for (const button of options.children) {
-    const n = Number(button.dataset.limit);
-    button.setAttribute("aria-pressed", String(n === limit));
-    button.firstElementChild.textContent = (n > tickets.length ? "最大" : "") + n + "点";
-    button.lastElementChild.textContent = percent(coverage(tickets, n));
-  }
-  const size = Math.min(limit, tickets.length);
-  const note = refund ? "返還あり・参考値" : "表示中の組み合わせ";
-  panel.querySelector(".coverage-caption").textContent =
-    note + " " + size + "点の合計確率 " + percent(coverage(tickets, size));
+  const captionEl = panel.querySelector(".coverage-caption");
+  captionEl.textContent = info.caption;
+  captionEl.classList.toggle("is-caution", Boolean(meta.caution || refund));
 }
 
-export function programRows(program, scores, live, now) {
-  if (!program || scores?.date !== program.date || scores.fetched_at !== program.fetched_at) return [];
+function isValidProgramCard(card) {
+  if (!card || !TIME_RE.test(card[1])) return false;
+  const entries = card[3];
+  if (!Array.isArray(entries) || entries.length !== 6) return false;
+  const seen = new Set();
+  for (let i = 0; i < 6; i++) {
+    const e = entries[i];
+    if (!e || e[0] !== i + 1 || seen.has(e[1])) return false;
+    seen.add(e[1]);
+  }
+  return true;
+}
+
+export function analyzeProgramRows(program, scores, live, now) {
+  const counts = {
+    total: 0,
+    unscored: 0,
+    scratched: 0,
+    refund: 0,
+    previewMissing: 0,
+    changed: 0,
+    missingLive: 0,
+  };
+  if (!program || scores?.date !== program.date || scores.fetched_at !== program.fetched_at) {
+    return { rows: [], counts };
+  }
+  const validCards = new Map();
+  for (const [venue, list] of Object.entries(program.venues || {})) {
+    for (const card of list || []) {
+      if (isValidProgramCard(card)) validCards.set(`${venue}:${card[0]}`, card);
+    }
+  }
+  counts.total = validCards.size;
+
+  const sameDayLive = live?.date === program.date ? live : null;
+  const hasOpenApiDay = Boolean(
+    sameDayLive?.source === "openapi" && Object.keys(sameDayLive.venues || {}).length > 0,
+  );
+  const scoredKeys = new Set();
   const rows = [];
-  for (const row of scores.races) {
+
+  for (const row of scores.races || []) {
     const { venue, number, ids, win, top } = row;
-    const card = program.venues[venue]?.find(r => r[0] === number);
-    if (!card || !/^([01]\d|2[0-3]):[0-5]\d$/.test(card[1])) continue;
+    const key = `${venue}:${number}`;
+    const card = validCards.get(key);
+    if (!card || scoredKeys.has(key)) continue;
+    scoredKeys.add(key);
     const entries = card[3];
-    if (entries.length !== 6 || ids.length !== 6 || new Set(ids).size !== 6 ||
-        entries.some((e, i) => e[0] !== i + 1 || e[1] !== ids[i])) continue;
-    const race = live?.date === program.date
-      ? live.venues[venue]?.find(r => r.rno === number) : null;
-    if (race && (race.scratchedRace || race.refundFrames?.length || race.boats.length !== 6 ||
-        race.boats.some(b => ids[b.frame - 1] !== b.reg))) continue;
+    if (ids.length !== 6 || new Set(ids).size !== 6 ||
+        entries.some((e, i) => e[1] !== ids[i])) {
+      counts.changed++;
+      continue;
+    }
+    const race = sameDayLive?.venues?.[venue]?.find(r => r.rno === number) ?? null;
+    if (hasOpenApiDay && !race) {
+      counts.missingLive++;
+      continue;
+    }
+    if (race) {
+      if (race.scratchedRace || race.boats.length !== 6) {
+        counts.scratched++;
+        continue;
+      }
+      if (race.refundFrames?.length || race.result?.refunds?.length) {
+        counts.refund++;
+        continue;
+      }
+      if (race.boats.some(b => ids[b.frame - 1] !== b.reg)) {
+        counts.changed++;
+        continue;
+      }
+      if (race.previewMissingFrames?.length) {
+        counts.previewMissing++;
+        continue;
+      }
+    }
     const time = race?.deadline || card[1];
     const deadline = Date.parse(program.date + "T" + time + ":00+09:00");
     if (!Number.isFinite(deadline)) continue;
     const first = win.indexOf(Math.max(...win));
     rows.push({
-      venue, number, top, time, deadline, race, first,
+      venue, number, ids, top, time, deadline, race, first,
       name: entries[first][2].replace(/[\s　]+/g, ""),
       winner: win[first], coverage: coverage(top),
       closed: Boolean(race?.finished) || deadline <= now,
     });
   }
-  return rows;
+  counts.unscored = Math.max(0, counts.total - scoredKeys.size);
+  return { rows, counts };
 }
 
-export function mountProgramBoard({ venueName, openRace, escapeHTML }) {
+export function programRows(program, scores, live, now) {
+  return analyzeProgramRows(program, scores, live, now).rows;
+}
+
+export function formatExclusionSummary(counts) {
+  if (!counts) return "";
+  const items = [
+    ["欠場", counts.scratched],
+    ["返還", counts.refund],
+    ["展示欠測", counts.previewMissing],
+    ["中止・未配信", counts.missingLive],
+    ["出走変更", counts.changed],
+    ["未収録選手", counts.unscored],
+  ].filter(([, n]) => n > 0);
+  if (!items.length) return "";
+  const total = items.reduce((sum, [, n]) => sum + n, 0);
+  return `除外 ${total}R（${items.map(([label, n]) => `${label} ${n}`).join("・")}）`;
+}
+
+export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate = defaultJstDate }) {
   const panel = document.getElementById("compare");
+  const alertEl = document.getElementById("board-alert");
   const status = document.getElementById("board-status");
   const date = document.getElementById("board-date");
   const list = document.getElementById("board-rows");
@@ -68,15 +190,51 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML }) {
   const sort = document.getElementById("board-sort");
   const high = document.getElementById("board-high");
   const upcoming = document.getElementById("board-open");
-  let program, scores, live, selected, timer;
+  let program, scores, live, selected, timer, modelMeta;
+  let scoreByKey = new Map();
   let limit = 5;
   let automaticScope = true;
+
+  function updateHeaderAndAlerts() {
+    if (!program || !scores) {
+      if (alertEl) {
+        alertEl.hidden = true;
+        alertEl.textContent = "";
+      }
+      date.classList.remove("is-stale");
+      return false;
+    }
+    const isStale = program.date !== todayDate();
+    date.textContent = isStale ? `${program.date}（本日分 取得待ち）` : `${program.date}　朝・出走表`;
+    date.classList.toggle("is-stale", isStale);
+
+    const notices = [];
+    if (isStale) {
+      notices.push(`本日の公式番組表は取得待ちのため、前回（${program.date}）分を表示中です。下のレース選択では公開APIから本日分を開けます。`);
+    }
+    const modelMismatch = Boolean(
+      modelMeta && (
+        (scores.model_version != null && modelMeta.version != null && scores.model_version !== modelMeta.version) ||
+        (scores.model_as_of && modelMeta.as_of && scores.model_as_of !== modelMeta.as_of) ||
+        (scores.features_as_of && modelMeta.features_as_of && scores.features_as_of !== modelMeta.features_as_of)
+      ),
+    );
+    if (modelMismatch) {
+      notices.push("一覧は更新前のモデル・成績データで作成されています。詳細画面は最新の計算値です。");
+    }
+    if (alertEl) {
+      alertEl.hidden = !notices.length;
+      alertEl.textContent = notices.join(" ");
+    }
+    return isStale;
+  }
 
   function render() {
     clearTimeout(timer);
     if (!panel.open || !scores || !program) return;
     const now = Date.now();
-    const all = programRows(program, scores, live, now);
+    updateHeaderAndAlerts();
+    const { rows: all, counts } = analyzeProgramRows(program, scores, live, now);
     const pending = all.filter(r => !r.closed);
     if (automaticScope) {
       upcoming.checked = pending.length > 0;
@@ -93,9 +251,13 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML }) {
     const active = list.querySelector("details[open]")?.dataset.key;
     const fragment = document.createDocumentFragment();
     const summary = pending.length ? "締切前 " + pending.length + "R" : "全レース締切済";
-    status.textContent = !pending.length && upcoming.checked ? "全レース締切済。「締切前のみ」を外すと全件が表示されます。" :
-      !rows.length ? "条件に合うレースがありません。絞り込みを変更してください。" :
-      summary + "　·　" + rows.length + "R 該当　·　締切は日本時間";
+    const excl = formatExclusionSummary(counts);
+    const exclSuffix = excl ? "　·　" + excl : "";
+    status.textContent = !pending.length && upcoming.checked
+      ? "全レース締切済。「締切前のみ」を外すと全件が表示されます。" + exclSuffix
+      : !rows.length
+        ? "条件に合うレースがありません。絞り込みを変更してください。" + exclSuffix
+        : summary + "　·　" + rows.length + "R 該当" + exclSuffix + "　·　締切は日本時間";
     for (const row of rows.slice(0, limit)) {
       const item = document.createElement("details");
       item.className = "board-race";
@@ -147,35 +309,68 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML }) {
   }
   more.onclick = () => { limit += 10; render(); };
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && panel.open) render();
+    if (!document.hidden) {
+      if (panel.open) render();
+      else updateHeaderAndAlerts();
+    }
   });
   return {
     setProgram(raw, forecasts) {
       program = raw;
       scores = forecasts;
+      scoreByKey = new Map();
       if (!program || !scores || program.date !== scores.date || program.fetched_at !== scores.fetched_at) {
         program = scores = null;
         date.textContent = "更新待ち";
+        date.classList.remove("is-stale");
+        if (alertEl) {
+          alertEl.hidden = true;
+          alertEl.textContent = "";
+        }
         document.getElementById("board-clock").textContent = "";
         status.textContent = "公式番組表と予想の更新を待っています。";
         list.replaceChildren();
         more.hidden = true;
         return;
       }
-      date.textContent = program.date + "　出走表";
+      if (live && live.date !== program.date) live = null;
+      for (const r of scores.races || []) {
+        scoreByKey.set(`${r.venue}:${r.number}`, r);
+      }
       const time = iso => new Date(iso).toLocaleTimeString("ja-JP", {
         hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tokyo",
       });
       document.getElementById("board-clock").textContent =
         "番組表取得 " + time(program.fetched_at) + "・一覧作成 " + time(scores.generated_at) + "（日本時間）。";
+      updateHeaderAndAlerts();
       automaticScope = true;
       limit = 5;
       render();
     },
-    setLive(day) {
-      selected = day?.date;
-      if (day && (!program || program.date === selected)) live = day;
+    setLive(day, requestedDate = day?.date ?? null) {
+      selected = day?.date ?? requestedDate ?? null;
+      if (!day) {
+        if (!requestedDate || !program || program.date === requestedDate) live = null;
+      } else if (!program || program.date === day.date) {
+        live = day;
+      }
       render();
+    },
+    setModelMeta(meta) {
+      modelMeta = meta;
+      updateHeaderAndAlerts();
+    },
+    getReference(activeRace, raceSlots, count) {
+      if (!program || !scores || !activeRace || activeRace.date !== program.date) return null;
+      if (!Array.isArray(raceSlots) || raceSlots.length !== 6) return null;
+      const row = scoreByKey.get(`${activeRace.jcd}:${activeRace.race?.rno}`);
+      if (!row || !Array.isArray(row.ids) || row.ids.length !== 6) return null;
+      for (let i = 0; i < 6; i++) {
+        if (raceSlots[i]?.reg !== row.ids[i]) return null;
+      }
+      const n = Math.min(count, row.top.length);
+      if (n <= 0) return null;
+      return { count: n, mass: coverage(row.top, n) };
     },
   };
 }

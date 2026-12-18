@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261218-1" />
+  <link rel="stylesheet" href="./style.css?v=20261218-2" />
 </head>
 <body>
   <header class="site-header">
@@ -265,10 +265,11 @@
               <label class="board-toggle"><input id="board-high" type="checkbox">TOP15が70%以上</label>
               <label class="board-toggle"><input id="board-open" type="checkbox" checked>締切前のみ</label>
             </div>
+            <p class="board-alert" id="board-alert" role="note" hidden></p>
             <p class="board-status" id="board-status" role="status">公式番組表を読み込んでいます…</p>
             <div id="board-rows" class="num"></div>
             <button id="board-more" type="button" class="chip-btn" hidden>続きを表示</button>
-            <p class="board-note"><span id="board-clock"></span>出走表・枠なりで計算した3連単の合計確率です。各行を開くと上位15通りを確認できます。展示・気象などを反映した詳細画面では数値が変わります。欠場・返還の判明したレースは一覧から除外します。</p>
+            <p class="board-note"><span id="board-clock"></span>朝の公式番組表（Bファイル）・枠なりで計算した3連単の合計確率です。詳細画面では展示タイム未入力でも公開APIのF/L・平均ST・3連対率・レース格・気象・潮位を反映するため数値が変わります。公開API取得時は欠場・返還・展示欠測・中止/未配信・出走変更を除外し、期別未収録選手（新人等）を含むレースも対象外です。</p>
             <details class="board-study">
               <summary>合計確率と過去の的中率を比べる</summary>
               <p>2026年11月7日〜12月16日の公式出走表と結果から、出走表モードで再計算した5,815レースの集計です。</p>
@@ -567,6 +568,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261218-1"></script>
+  <script type="module" src="./app.js?v=20261218-2"></script>
 </body>
 </html>

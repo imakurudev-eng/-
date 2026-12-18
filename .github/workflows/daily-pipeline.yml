@@ -27,6 +27,10 @@ on:
       - 'index.html'
       - 'scripts/check_web_size.py'
       - 'scripts/shadow/export_board.py'
+      - 'scripts/shadow/test_board.py'
+      - 'scripts/shadow/capture.py'
+      - 'scripts/shadow/predict.mjs'
+      - 'scripts/official.py'
       - 'scripts/test_boat_board.mjs'
       - 'scripts/push_data.sh'
       - 'scripts/ocr/**'
@@ -71,8 +75,52 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check if program board needs recovery
+        id: board-sync
+        if: env.PHASE == 'snapshot'
+        run: |
+          need=$(python - <<'PY'
+          import json
+          from pathlib import Path
+          try:
+              data = Path("boatrace/data")
+              tr = json.loads((data / "today_races.json").read_bytes())
+              mp = json.loads((data / "model_params.json").read_bytes())
+              bd = json.loads((data / "boatrace_data.json").read_bytes())
+              rf = json.loads((data / "racer_features.json").read_bytes())
+              lc = json.loads((data / "local_course_counts.json").read_bytes())
+              la = json.loads((data / "local_affinity.json").read_bytes())
+              day = tr.get("date", "")
+              hist_max = max(
+                  mp.get("as_of", ""),
+                  bd.get("meta", {}).get("to", ""),
+                  rf.get("as_of", ""),
+                  lc.get("as_of", ""),
+                  la.get("_as_of", ""),
+              )
+              if not day or hist_max >= day:
+                  print("false")
+                  raise SystemExit(0)
+          except Exception:
+              print("false")
+              raise SystemExit(0)
+          try:
+              ps = json.loads((data / "program_scores.json").read_bytes())
+              ok = (
+                  ps.get("date") == day
+                  and ps.get("fetched_at") == tr.get("fetched_at")
+                  and ps.get("model_as_of") in (None, mp.get("as_of"))
+                  and ps.get("model_version") in (None, mp.get("version"))
+                  and ps.get("features_as_of") in (None, rf.get("as_of"))
+              )
+              print("false" if ok else "true")
+          except Exception:
+              print("true")
+          PY
+          )
+          echo "need=$need" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
-        if: env.PHASE != 'snapshot'
+        if: env.PHASE != 'snapshot' || steps.board-sync.outputs.need == 'true'
         with:
           node-version: '22'
       - name: Install LZH decoder
@@ -102,6 +150,15 @@ jobs:
         run: |
           python -m pip install -r scripts/requirements.txt
           python scripts/shadow/export_board.py
+      - name: Recover missing or stale program board
+        id: board-recover
+        if: env.PHASE == 'snapshot' && steps.board-sync.outputs.need == 'true'
+        continue-on-error: true
+        run: |
+          python -m pip install -r scripts/requirements.txt
+          python scripts/shadow/export_board.py
+          python scripts/check_web_size.py
+          echo 'recovered=true' >> "$GITHUB_OUTPUT"
       - name: Restore rolling history cache
         id: cache-restore
         uses: actions/cache/restore@v4
@@ -178,6 +235,9 @@ jobs:
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
+          if [ "$PHASE" = evening ] || [ "${{ steps.morning-program.outputs.ready }}" = true ]; then
+            python -m unittest discover -s scripts/shadow -p test_board.py
+          fi
           if [ "$PHASE" = evening ]; then
             python -m unittest discover -s scripts -p test_model_parity.py
             node scripts/verify_parity.mjs .work/parity.json .work/model_params.json
@@ -190,12 +250,14 @@ jobs:
         run: python scripts/check_web_size.py
       - name: Commit verified data
         id: commit
-        if: env.PHASE == 'evening' || (env.PHASE == 'morning' && steps.morning-program.outputs.ready == 'true')
+        if: env.PHASE == 'evening' || (env.PHASE == 'morning' && steps.morning-program.outputs.ready == 'true') || (env.PHASE == 'snapshot' && steps.board-recover.outputs.recovered == 'true')
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ "$PHASE" = morning ] || [ "${{ steps.early-program.outputs.ready }}" = true ]; then
             git add boatrace/data/today_races.json
+          fi
+          if [ "$PHASE" = morning ] || [ "${{ steps.early-program.outputs.ready }}" = true ] || [ "${{ steps.board-recover.outputs.recovered }}" = true ]; then
             if [ -f boatrace/data/program_scores.json ]; then
               git add boatrace/data/program_scores.json
             fi
@@ -203,11 +265,15 @@ jobs:
           if [ "$PHASE" = evening ]; then
             git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,model_params,model_eval,eval_history}.json
           fi
+          committed=false
           if ! git diff --cached --quiet; then
             git commit -m "Update BOAT RACE ${PHASE} data [skip ci]"
             bash scripts/push_data.sh jra/data
+            committed=true
           fi
-          echo 'publish=true' >> "$GITHUB_OUTPUT"
+          if [ "$PHASE" != snapshot ] || [ "$committed" = true ]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          fi
 
   pages:
     if: |
@@ -245,6 +311,7 @@ jobs:
         run: |
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
+          python -m unittest discover -s scripts/shadow -p test_board.py
           node --check boatrace/app.js
           node --test scripts/test_boat_board.mjs
           node --check boatrace/race-model.mjs
