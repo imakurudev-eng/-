@@ -26,6 +26,8 @@ on:
       - 'eva/**'
       - 'index.html'
       - 'scripts/check_web_size.py'
+      - 'scripts/shadow/export_board.py'
+      - 'scripts/test_boat_board.mjs'
       - 'scripts/push_data.sh'
       - 'scripts/ocr/**'
       - 'scripts/race_snapshots.py'
@@ -94,6 +96,12 @@ jobs:
           done
           echo 'ready=false' >> "$GITHUB_OUTPUT"
           echo 'Official BOAT RACE program pending. Kept the previous publication.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Rank this morning's official six-boat programs
+        if: env.PHASE == 'morning' && steps.morning-program.outputs.ready == 'true'
+        continue-on-error: true
+        run: |
+          python -m pip install -r scripts/requirements.txt
+          python scripts/shadow/export_board.py
       - name: Restore rolling history cache
         id: cache-restore
         uses: actions/cache/restore@v4
@@ -147,12 +155,26 @@ jobs:
           python scripts/train_models.py --champion-eval boatrace/data/model_eval.json
           python scripts/export_web_json.py
           python scripts/update_eval_history.py
+      # GitHub sometimes starts the 23:45 JST job several hours late.
+      # Try the new day's program after training, without touching the 07:45 refresh.
+      - name: Prepare the early program if the evening job crossed midnight
+        id: early-program
+        if: env.PHASE == 'evening'
+        continue-on-error: true
+        run: |
+          if [[ "$(TZ=Asia/Tokyo date +%H)" < 08 ]]; then
+            python scripts/fetch_results_and_programs.py morning --output .work/early/today_races.json
+            python scripts/shadow/export_board.py --directory .work/early
+            cp .work/early/{today_races,program_scores}.json boatrace/data/
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Verify Python and browser predictions
         if: env.PHASE != 'snapshot'
         run: |
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
+          node --test scripts/test_boat_board.mjs
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
@@ -172,9 +194,13 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if [ "$PHASE" = morning ]; then
+          if [ "$PHASE" = morning ] || [ "${{ steps.early-program.outputs.ready }}" = true ]; then
             git add boatrace/data/today_races.json
-          else
+            if [ -f boatrace/data/program_scores.json ]; then
+              git add boatrace/data/program_scores.json
+            fi
+          fi
+          if [ "$PHASE" = evening ]; then
             git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,model_params,model_eval,eval_history}.json
           fi
           if ! git diff --cached --quiet; then
@@ -220,6 +246,7 @@ jobs:
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
+          node --test scripts/test_boat_board.mjs
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs

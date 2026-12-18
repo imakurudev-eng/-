@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261217-2" />
+  <link rel="stylesheet" href="./style.css?v=20261218-1" />
 </head>
 <body>
   <header class="site-header">
@@ -67,6 +67,7 @@
             <span class="meta-chip">収録 <strong id="active-racer-count">—</strong>名 × <strong>24場</strong></span>
             <span class="meta-chip">実測 <strong id="history-race-count">—</strong></span>
             <span class="meta-chip" id="eval-summary"></span>
+            <a href="#compare" class="chip-btn compare-link">全場の予想を比較</a>
             <button type="button" id="go-today-races" class="chip-btn today-cta">本日のレース</button>
           </div>
         </div>
@@ -244,6 +245,48 @@
 
       <!-- VIEW 2: 6-BOAT FULL RACE SIMULATOR -->
       <section id="view-race" class="view-panel" aria-labelledby="race-heading">
+        <details id="compare" class="card program-board">
+          <summary>
+            <span>全場の予想を比較</span>
+            <span id="board-date" class="num"></span>
+          </summary>
+          <div class="board-content">
+            <div class="board-controls">
+              <label>並び順
+                <select id="board-sort" class="mini-select">
+                  <option value="15">3連単 TOP15 確率順</option>
+                  <option value="10">3連単 TOP10 確率順</option>
+                  <option value="6">3連単 TOP6 確率順</option>
+                  <option value="3">3連単 TOP3 確率順</option>
+                  <option value="winner">単勝 1着率順</option>
+                  <option value="time">締切時刻順</option>
+                </select>
+              </label>
+              <label class="board-toggle"><input id="board-high" type="checkbox">TOP15が70%以上</label>
+              <label class="board-toggle"><input id="board-open" type="checkbox" checked>締切前のみ</label>
+            </div>
+            <p class="board-status" id="board-status" role="status">公式番組表を読み込んでいます…</p>
+            <div id="board-rows" class="num"></div>
+            <button id="board-more" type="button" class="chip-btn" hidden>続きを表示</button>
+            <p class="board-note"><span id="board-clock"></span>出走表・枠なりで計算した3連単の合計確率です。各行を開くと上位15通りを確認できます。展示・気象などを反映した詳細画面では数値が変わります。欠場・返還の判明したレースは一覧から除外します。</p>
+            <details class="board-study">
+              <summary>合計確率と過去の的中率を比べる</summary>
+              <p>2026年11月7日〜12月16日の公式出走表と結果から、出走表モードで再計算した5,815レースの集計です。</p>
+              <table class="data-table num">
+                <thead><tr><th>TOP15の合計確率</th><th class="r">的中数 / 対象</th><th class="r">的中率</th></tr></thead>
+                <tbody>
+                  <tr><td>50%未満</td><td class="r">492 / 1,083</td><td class="r">45.4%</td></tr>
+                  <tr><td>50〜60%未満</td><td class="r">742 / 1,286</td><td class="r">57.7%</td></tr>
+                  <tr><td>60〜70%未満</td><td class="r">1,049 / 1,611</td><td class="r">65.1%</td></tr>
+                  <tr><td>70〜80%未満</td><td class="r">1,005 / 1,349</td><td class="r">74.5%</td></tr>
+                  <tr><td>80%以上</td><td class="r">411 / 486</td><td class="r">84.6%</td></tr>
+                </tbody>
+              </table>
+              <p>TOP15の的中率は全体で63.6%。合計確率70%以上に絞ると、対象は全体の31.6%です。1,835件中1,416件が的中しました（77.2%、開催日単位の95%区間 75.0〜79.2%）。過去データを見て決めた条件です。将来の的中や収益を保証するものではありません。</p>
+            </details>
+          </div>
+        </details>
+
         <section id="today-races" class="card card-pad today-races" aria-labelledby="today-race-heading">
           <div class="section-heading">
             <div>
@@ -366,7 +409,7 @@
 
           <div class="card card-pad">
             <div class="section-heading">
-              <h2>3連単 理論確率 TOP15</h2>
+              <h2 id="trifecta-title">3連単 理論確率 TOP15</h2>
               <div class="combo-toolbar">
                 <div class="ev-filter-bar" role="group" aria-label="EV絞り込み">
                   <button type="button" class="ev-filter-btn is-active" data-ev-filter="all">すべて</button>
@@ -384,6 +427,10 @@
                   <option value="6">1着 6枠</option>
                 </select>
               </div>
+            </div>
+            <div id="ticket-coverage" hidden>
+              <div class="coverage-options num" role="group" aria-label="表示点数と合計確率"></div>
+              <p class="coverage-caption num" aria-live="polite"></p>
             </div>
             <div id="race-trifecta-grid" class="combo-grid num"></div>
             <div class="section-heading" style="margin-top:18px;">
@@ -520,6 +567,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261217-2"></script>
+  <script type="module" src="./app.js?v=20261218-1"></script>
 </body>
 </html>

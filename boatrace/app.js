@@ -1,3 +1,4 @@
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261218-1";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261210-1";
 
@@ -65,6 +66,7 @@ let searchIndex = [];
 const viewDirty = { predict: true, race: true, raceSlots: true, stadiums: true, analytics: true };
 let lastBeforeCache = null;
 let lastBoatSim = null;
+let programBoard;
 let lastBoatUpset = null;
 
 const yieldFrame = () => new Promise(r => setTimeout(r, 0));
@@ -245,6 +247,7 @@ const appState = {
   raceSeason: "",
   raceWind: "",
   trifectaHead: "all",
+  ticketLimit: 15,
   evFilter: "all",
   manualEnv: { wind: false, wave: false, grade: false },
   raceSlots: [
@@ -1018,7 +1021,9 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
       <span><span class="combo-prob">${(p * 100).toFixed(2)}%</span><span class="combo-odds">${(1 / p).toFixed(2)}倍</span></span>
       ${withEv ? evCell(code, p) : ""}
     </div>`;
-  const triDisplay = filtered.slice(0, 15);
+  const triDisplay = filtered.slice(0, appState.ticketLimit);
+  document.getElementById("trifecta-title").textContent = "3連単 理論確率 TOP" + appState.ticketLimit;
+  renderCoverage(document.getElementById("ticket-coverage"), filtered, appState.ticketLimit, refundSet.size > 0);
   triGrid.innerHTML = triDisplay.length
     ? triDisplay.map(x => combo(x, true)).join("")
     : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${refundSet.has(Number(head))
@@ -1050,6 +1055,7 @@ function renderRaceSimulation() {
     applyBoatUpsetPill();
     updateBoatEvFilterBadges(null);
     tableWrap.innerHTML = `<div class="scratch-banner">欠場あり（${escapeHTML(miss)}欠場・出走${activeR.boats.length}艇）：現行の6艇モデル対象外のため、予測確率・買い目算出を停止しています。</div>`;
+    document.getElementById("ticket-coverage").hidden = true;
     triGrid.innerHTML = `<div class="section-sub" style="margin:0;">6艇揃いのレースのみ3連単を算出します。</div>`;
     exGrid.innerHTML = "";
     const tacticsPanel = document.getElementById("race-tactics-panel");
@@ -1815,6 +1821,7 @@ function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, auto
   const buttons = document.getElementById("today-race-buttons");
   if (!dayData || !dayData.venueCodes?.length) {
     TODAY = null;
+    programBoard.setLive(null);
     select.replaceChildren();
     select.disabled = true;
     buttons.replaceChildren();
@@ -1832,6 +1839,7 @@ function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, auto
   }
 
   TODAY = dayData;
+  programBoard.setLive(dayData);
   const venueCodes = dayData.venueCodes.filter(jcd => stadiumById.has(jcd));
   select.replaceChildren(...venueCodes.map(jcd => {
     const races = dayData.venues[jcd] || [];
@@ -1893,6 +1901,21 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
   message.textContent = `${dateIso} JST の出走表・直前情報を取得中…`;
 
   try {
+    if (forceRefresh && dateIso === getJstDate()) {
+      const [raw, scores] = await Promise.all(["today_races", "program_scores"].map(async name => {
+        try {
+          const response = await fetch(`./data/${name}.json`, { cache: "no-store" });
+          return response.ok ? await response.json() : null;
+        } catch {
+          return null;
+        }
+      }));
+      if (request !== raceDayRequest) return;
+      if (raw?.date === dateIso) {
+        OFFICIAL_TODAY_RAW = raw;
+        programBoard.setProgram(raw, scores);
+      }
+    }
     const cached = RACE_DAY_CACHE.get(dateIso);
     let dayData = forceRefresh ? null : cached;
     if (!dayData) {
@@ -2620,6 +2643,9 @@ function initScrollTopButton() {
 }
 
 function switchView(viewName) {
+  if (viewName !== "race" && location.hash === "#compare") {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
     p.classList.toggle("is-active", p.id === `view-${viewName}`);
@@ -2739,6 +2765,34 @@ async function init() {
     appState.racerId = initR.reg;
     document.getElementById("racer-input").value = `${initR.name} (${initR.reg})`;
 
+    const board = document.getElementById("compare");
+    const scrollBelowHeader = element => {
+      element.style.scrollMarginTop = (document.querySelector(".site-header").offsetHeight + 6) + "px";
+      element.scrollIntoView({ block: "start" });
+    };
+    programBoard = mountProgramBoard({
+      venueName: jcd => stadiumById.get(jcd)?.name ?? jcd,
+      escapeHTML,
+      openRace: (jcd, number, count) => {
+        if (!TODAY || TODAY.date !== OFFICIAL_TODAY_RAW?.date) return;
+        userEditedRaceSlots = false;
+        appState.ticketLimit = count;
+        renderRaceDay(TODAY, { preferredJcd: jcd, preferredRno: number });
+        board.open = false;
+        scrollBelowHeader(document.getElementById("today-races"));
+        document.querySelector("#today-race-buttons [aria-pressed=true]")?.focus({ preventScroll: true });
+      },
+    });
+    const openBoard = () => {
+      board.open = true;
+      switchView("race");
+      scrollBelowHeader(board);
+    };
+    document.querySelector(".compare-link").onclick = (event) => {
+      event.preventDefault();
+      history.replaceState(null, "", "#compare");
+      openBoard();
+    };
     // Wire events
     document.querySelectorAll(".nav-btn").forEach(btn => {
       btn.onclick = () => switchView(btn.dataset.view);
@@ -2835,6 +2889,13 @@ async function init() {
       }
     }
 
+    document.querySelector(".coverage-options").onclick = event => {
+      const button = event.target.closest("button[data-limit]");
+      if (!button || !lastBoatSim) return;
+      appState.ticketLimit = Number(button.dataset.limit);
+      renderBoatTicketGrids();
+    };
+
     // Race Simulator controls
     document.getElementById("race-stadium-select").onchange = (e) => { appState.raceJcd = e.target.value; renderRaceSimulation(); };
     document.getElementById("race-season-select").onchange = (e) => { appState.raceSeason = e.target.value; renderRaceSimulation(); };
@@ -2919,9 +2980,14 @@ async function init() {
       }
     };
     initRaceDaySelector();
-    optional("today_races").then(officialData => {
-      OFFICIAL_TODAY_RAW = officialData;
-      return fetchAndRenderRaceDay(getJstDate(), { forceRefresh: false, autoSelect: true });
+    if (location.hash === "#compare") openBoard();
+    const program = optional("today_races");
+    program.then(officialData => {
+      if (!OFFICIAL_TODAY_RAW) OFFICIAL_TODAY_RAW = officialData;
+      if (!raceDayRequest) return fetchAndRenderRaceDay(getJstDate());
+    });
+    Promise.all([program, optional("program_scores")]).then(([raw, scores]) => {
+      if (raw === OFFICIAL_TODAY_RAW) programBoard.setProgram(raw, scores);
     });
     initScreenshot();
 
