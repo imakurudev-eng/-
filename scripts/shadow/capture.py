@@ -262,6 +262,27 @@ def predict(app, cards):
     return json.loads(result.stdout)
 
 
+def conditional_records(app, cards, pairs):
+    # Keep the original B1/J1 timestamps and pair hashes independent of this run.
+    from trifecta.verify import CANDIDATES, verify
+
+    batch = [
+        [CANDIDATES[app], len(r["ids"]), p["mode"], p["pre"]]
+        for r, p in zip(cards, pairs, strict=True)
+        if p
+    ]
+    results = iter(verify(batch))
+    at = datetime.now(UTC)
+    records = []
+    for r, p in zip(cards, pairs, strict=True):
+        proof = next(results) if p else None
+        if proof and eligible(r, at):
+            records.append({**proof, "at": stamp(at)})
+        else:
+            records.append(None)
+    return records
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("app", choices=PINS)
@@ -294,11 +315,16 @@ def main():
         raise ValueError("Future commit")
     pairs = predict(app, cards)
     now = datetime.now(UTC)
-    kept = strict = 0
+    kept = strict = extra = 0
+    try:
+        proofs = conditional_records(app, cards, pairs)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(f"::warning::Conditional forecasts unavailable: {exc}")
+        proofs = [None] * len(cards)
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / f"{day}-{app}.jsonl"
     with path.open("ab") as f:
-        for r, p in zip(cards, pairs, strict=True):
+        for r, p, proof in zip(cards, pairs, proofs, strict=True):
             if (
                 not p
                 or not eligible(r, now)
@@ -324,10 +350,14 @@ def main():
                 "pair": p,
                 "race": {k: v for k, v in r.items() if k not in ("card", "entries")},
             }
+            if proof:
+                record["conditional"] = proof
+                extra += 1
             record["record_sha"] = digest(encode(record))
             f.write(encode(record) + b"\n")
             kept += 1
             strict += bool(r["deadline"])
+    print(f"{app}: {extra} additional conditional forecasts")
     print(
         f"{app}: {kept} pairs, {strict} with explicit deadline, {kept - strict} reference only"
     )

@@ -138,14 +138,15 @@ def metrics(d):
     )
 
 
-def summary(by_day):
+def summary(by_day, conditional=False):
     days = sorted(by_day)
     x, y = np.array([by_day[d] for d in days]).transpose(1, 0, 2)
     base, alt = [metrics(z.sum(0, keepdims=True))[0] for z in (x, y)]
     m = np.random.default_rng(2718).multinomial(
         len(days), np.ones(len(days)) / len(days), 10000
     )
-    lo, hi = np.quantile(metrics(m @ y) - metrics(m @ x), [0.025, 0.975], axis=0)
+    diffs = metrics(m @ y) - metrics(m @ x)
+    lo, hi = np.quantile(diffs, [0.025, 0.975], axis=0)
     ok = (
         alt[1] - base[1] >= 0.002
         and lo[1] > 0
@@ -154,13 +155,32 @@ def summary(by_day):
         and max(hi[4:]) <= 0.003
     )
     names = ["Top1", "TOP15", "winLL", "triLL", "ECE2", "ECE3"]
-    return bool(ok), {
+    result = {
         k: {"base": a, "alt": b, "delta": b - a, "lo": l, "hi": h}
         for k, a, b, l, h in zip(names, base, alt, lo, hi)
     }
 
+    if conditional:
+        left, right = np.quantile(diffs[:, 1], [0.0125, 0.9875])
+        result["TOP15"].update(lo975=left, hi975=right)
+        ok = ok and left > 0
+    return bool(ok), result
 
-def evaluate(db, app, paths):
+
+def conditional_prediction(row):
+    from trifecta.verify import replay
+
+    proof = row.get("conditional")
+    if not proof:
+        return None
+    r = row["race"]
+    at = parsed(proof["at"])
+    if at < parsed(row["predicted"]) or not eligible(r, at):
+        raise ValueError("Unverified conditional forecast time")
+    return replay(row["app"], row["pair"], len(r["ids"]), proof)
+
+
+def evaluate(db, app, paths, conditional=False):
     latest = {}
     for path in sorted(paths):
         opener = gzip.open if path.suffix == ".gz" else open
@@ -191,7 +211,11 @@ def evaluate(db, app, paths):
         pair = row["pair"]
         if pair["mode"] == "live" and pair["pre"] != pair["alt"]:
             raise ValueError("Live fallback mismatch")
-        stats = np.array([values(pair[k], y, len(ids)) for k in ("pre", "alt")])
+        alt = conditional_prediction(row) if conditional else pair["alt"]
+        if alt is None:
+            counts["missing_conditional"] += 1
+            continue
+        stats = np.array([values(p, y, len(ids)) for p in (pair["pre"], alt)])
         days.setdefault(key[0], np.zeros_like(stats))[:] += stats
         counts["qualified"] += 1
     coverage = counts["qualified"] / max(1, counts["target"])
@@ -204,7 +228,7 @@ def evaluate(db, app, paths):
     if datetime.now(JST).date().isoformat() <= END:
         out["status"] = "collecting"
     elif len(days) >= 60 and coverage >= 0.95:
-        ok, out["metrics"] = summary(days)
+        ok, out["metrics"] = summary(days, conditional=conditional)
         if ok:
             out["status"] = "review_required"
     return out
@@ -215,6 +239,7 @@ if __name__ == "__main__":
     ap.add_argument("app", choices=PINS)
     ap.add_argument("db", type=Path)
     ap.add_argument("folder", type=Path)
+    ap.add_argument("--conditional", action="store_true", help="Evaluate B4 or J4 only")
     args = ap.parse_args()
     with sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True) as db:
         print(
@@ -225,6 +250,7 @@ if __name__ == "__main__":
                     itertools.chain(
                         args.folder.rglob("*.jsonl"), args.folder.rglob("*.jsonl.gz")
                     ),
+                    conditional=args.conditional,
                 ),
                 indent=2,
             )
