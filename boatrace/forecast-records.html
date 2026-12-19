@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>予想実績 | BOATRATE・TURFRATE</title>
+  <link rel="stylesheet" href="./style.css?v=20261219-4">
+  <script type="module" src="./forecast-records.mjs"></script>
+</head>
+<body>
+  <main class="page-wrap">
+    <nav class="meta-strip" aria-label="予想サイト">
+      <a class="chip-btn" href="./">競艇予想へ</a>
+      <a class="chip-btn" href="../jra/">競馬予想へ</a>
+    </nav>
+    <h1 id="records-title">予想実績</h1>
+    <nav class="meta-strip" aria-label="競技">
+      <a class="chip-btn" href="./forecast-records.html" id="records-boat">BOATRATE</a>
+      <a class="chip-btn" href="?app=jra" id="records-jra">TURFRATE</a>
+    </nav>
+    <p>予想確率の上位15通りに各100円、1レース1,500円を均等に配分した場合の仮想収支です。締切前に記録した標準予想を集計します。</p>
+    <section class="card card-pad" aria-labelledby="aggregate-heading">
+      <h2 id="aggregate-heading">期間別実績</h2>
+      <div class="meta-strip">
+        <label>期間 <select id="records-period" class="mini-select">
+          <option value="7">7日間</option><option value="30" selected>30日間</option>
+          <option value="90">90日間</option><option value="all">全期間</option>
+        </select></label>
+        <label id="records-mode-label" hidden>時刻の証跡 <select id="records-mode" class="mini-select">
+          <option value="official">公式締切を確認</option><option value="reference">発走15分前・参考</option>
+        </select></label>
+        <button type="button" id="records-retry" class="chip-btn" hidden>再読み込み</button>
+      </div>
+      <p id="records-status" role="status">集計を読み込んでいます。</p>
+      <div id="records-metrics" class="meta-strip num"></div>
+      <p class="section-sub" id="records-notes"></p>
+    </section>
+    <section class="card card-pad forecast-summary" aria-labelledby="detail-heading">
+      <h2 id="detail-heading">開催日の記録</h2>
+      <label>開催日 <select id="records-day" class="mini-select" disabled><option value="">選択</option></select></label>
+      <p id="records-detail-status" role="status"></p>
+      <div id="records-detail"></div>
+    </section>
+    <p><a href="https://github.com/imakurudev-eng/-/tree/race-records">予想の記録と公式結果の照合データ</a></p>
+  </main>
+</body>
+</html>

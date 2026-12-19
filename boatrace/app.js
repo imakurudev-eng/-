@@ -329,7 +329,7 @@ function buildVerdict(racer, stadium, course, res) {
   const parts = [];
 
   if (course === 1) {
-    if (w >= 78) parts.push(`<strong>鉄板クラスの逃げ信頼度</strong>です。${racer.name}の1コース地力が全国平均(${nat.toFixed(1)}%)を大きく引き上げています。`);
+    if (w >= 78) parts.push(`<strong>1コースの推定勝率が高い条件</strong>です。${racer.name}の1コース地力が全国平均(${nat.toFixed(1)}%)を大きく引き上げています。`);
     else if (w >= 62) parts.push(`<strong>軸として信頼できるイン水準</strong>です。選手力と水面のバランスが良好です。`);
     else if (w >= 46) parts.push(`<strong>標準〜やや警戒が必要なイン戦</strong>です。2・3コースの攻めや展示気配を合わせて確認したい水準です。`);
     else parts.push(`<strong>波乱含みのイン戦（逃げ苦戦傾向）</strong>です。差し・捲りの頭まで視野に入ります。`);
@@ -999,6 +999,7 @@ function renderRaceSimulation() {
     document.getElementById("ticket-coverage").hidden = true;
     triGrid.innerHTML = `<div class="section-sub" style="margin:0;">6艇揃いのレースのみ3連単を算出します。</div>`;
     exGrid.innerHTML = "";
+    document.getElementById("race-forecast-summary").hidden = true;
     const tacticsPanel = document.getElementById("race-tactics-panel");
     if (tacticsPanel) tacticsPanel.hidden = true;
     renderRaceResultReview(null, "欠場対象外");
@@ -1193,6 +1194,21 @@ function renderRaceSimulation() {
             ? `${modePrefix}出走表モード（公式番組表のみ）`
             : `${modePrefix}出走表モード（手入力）`;
   lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode };
+  const summary = document.getElementById("race-forecast-summary");
+  const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
+  const [lead, next] = ranked;
+  const mass = race.trifecta.slice(0, 15).reduce((sum, [, p]) => sum + p, 0);
+  const percent = p => (100 * p).toFixed(1) + "%";
+  summary.innerHTML = `
+    <div class="section-heading"><h2>予想の要点</h2></div>
+    <div class="meta-strip num">
+      <span class="meta-chip">${lead.i + 1}号艇 ${escapeHTML(racers[lead.i].name)} <strong>${percent(lead.p)}</strong></span>
+      <span class="meta-chip">2番手との差 <strong>${((lead.p - next.p) * 100).toFixed(1)}pt</strong></span>
+      <span class="meta-chip">標準 TOP15 <strong>${percent(mass)}</strong></span>
+      <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
+    </div>
+    <p class="section-sub">${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
+  summary.hidden = false;
   renderBoatTicketGrids(lastBoatSim, { exacta: true });
   renderRaceTactics(stadium, racers, slots, effCourses, weather ?? legacyWind, wave, upsetInfo);
   renderRaceResultReview(race, mode);
@@ -1386,7 +1402,7 @@ function renderRaceResultReview(simRace, modeLabel) {
       const [, pTri] = simRace.trifecta[triIdx];
       const fairOdds = 1 / Math.max(pTri, 1e-6);
       const actualOdds = triPay.amount != null ? triPay.amount / 100 : null;
-      const evStr = actualOdds != null ? ` ・ 実配当 ${actualOdds.toFixed(1)}倍（EV ${(pTri * actualOdds).toFixed(2)}）` : "";
+      const evStr = actualOdds != null ? ` ・ 実配当 ${actualOdds.toFixed(1)}倍` : "";
       checks.push(`<div>3連単 <strong class="mono">${escapeHTML(triPay.combination)}</strong>：モデル予測 <strong>${triIdx + 1}位</strong> / 120通り（確率 ${(pTri * 100).toFixed(2)}% / 理論 ${fairOdds.toFixed(1)}倍${evStr}）</div>`);
     }
   }
@@ -1394,10 +1410,11 @@ function renderRaceResultReview(simRace, modeLabel) {
   const venue = stadiumById.get(ACTIVE_RACE.jcd)?.name ?? ACTIVE_RACE.jcd;
   card.innerHTML = `
     <div class="section-heading" style="margin-bottom:8px;">
-      <h2>確定結果 ＆ AI予測の答え合わせ（${escapeHTML(venue)} ${ACTIVE_RACE.race.rno}R）</h2>
+      <h2>確定結果 ＆ 現在の条件での再計算（${escapeHTML(venue)} ${ACTIVE_RACE.race.rno}R）</h2>
       <span class="badge-soft">${res.technique ? `決まり手：${escapeHTML(res.technique)}` : "確定"} · ${escapeHTML(modeLabel)}</span>
     </div>
     <div class="result-podium">${podiumHtml}</div>
+    ${!triPay ? '<p class="section-sub">3連単の公式払戻は確認待ちです。</p>' : ""}
     ${payChips.length ? `<div class="result-payouts">${payChips.join("")}</div>` : ""}
     ${checks.length ? `<div class="result-model-check num">${checks.join("")}</div>` : ""}
   `;

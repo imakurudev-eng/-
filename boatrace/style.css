@@ -2393,6 +2393,10 @@ tr.is-refund-row td {
 
 /* Reserve result space during a venue change without showing stale values. */
 #view-predict.venue-pending > :is(.result-hero, .two-col),
-#view-race.venue-pending > :is(.race-results-grid, #race-tactics-panel, #race-result-review) {
+#view-race.venue-pending > :is(.race-results-grid, #race-tactics-panel, #race-result-review, #race-forecast-summary) {
   visibility: hidden;
 }
+
+.forecast-summary { margin-block: 12px; }
+.forecast-summary .section-sub { margin-top: 8px; margin-bottom: 0; }
+.forecast-summary .meta-strip { gap: 8px; }

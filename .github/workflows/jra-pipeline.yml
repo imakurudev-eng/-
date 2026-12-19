@@ -114,7 +114,7 @@ jobs:
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check jra/app.js
           node --check jra/race-model.mjs
-          python -m unittest discover -s scripts/jra -p test_training_inputs.py
+          python -m unittest discover -s scripts/jra
           if [[ "$PHASE" != racecard && "${{ steps.changes.outputs.train }}" != false ]]; then
             node scripts/jra/verify_parity.mjs .work/jra/parity.json .work/jra/model_params.json
           fi

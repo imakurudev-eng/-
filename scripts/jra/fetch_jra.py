@@ -258,33 +258,55 @@ def parse_jra_header(cname: str, page_html: str) -> dict | None:
 
 
 def parse_jra_payouts(page_html: str) -> dict:
-    payouts: dict[str, list[dict]] = {}
-    rm = re.search(r'<div class="refund_area[^"]*">(.*?)<div class="caution', page_html, re.S)
-    if not rm:
-        rm = re.search(r'<div class="refund_area[^"]*">(.*?)</section>', page_html, re.S)
-    if not rm:
-        return payouts
-    block = rm.group(1)
-    for dl in re.findall(r"<dl>(.*?)</dl>", block, re.S):
-        dtm = re.search(r"<dt>(.*?)</dt>", dl, re.S)
-        if not dtm:
+    """Read the visible fields in JRA's payout area, including aria-decorated rows."""
+    area = re.search(
+        r'<div class="refund_area(?: [^"]*)?"[^>]*>(.*?)(?=<div class="caution\b|</section>)',
+        page_html, re.S,
+    )
+    if not area:
+        return {}
+    legs = {"単勝": 1, "複勝": 1, "枠連": 2, "ワイド": 2, "馬連": 2,
+            "馬単": 2, "3連複": 3, "3連単": 3}
+    payouts = {}
+    for dl in re.findall(r"<dl(?:\s+[^>]*)?>(.*?)</dl>", area[1], re.S):
+        label = re.search(r"<dt(?:\s+[^>]*)?>(.*?)</dt>", dl, re.S)
+        kind = strip_tags(label[1]) if label else ""
+        if kind not in legs:
             continue
-        kind = strip_tags(dtm.group(1))
-        for line in re.findall(r'<div class="line">(.*?)</div>\s*(?=<div class="line">|</dd>)', dl, re.S):
-            nm = re.search(r'<div class="num">(.*?)</div>', line, re.S)
-            ym = re.search(r'<div class="yen">(.*?)</div>', line, re.S)
-            pm = re.search(r'<div class="pop">(.*?)</div>', line, re.S)
-            if not nm or not ym:
+        rows = re.split(r'<div class="line"[^>]*>', dl)[1:]
+        for row in rows:
+            def value(field):
+                cell = re.search(rf'<div class="{field}"[^>]*>(.*?)</div>', row, re.S)
+                return strip_tags(cell[1]) if cell else ""
+
+            combo = re.sub(r"\s*-\s*", "-", value("num"))
+            numbers = combo.split("-")
+            if len(numbers) != legs[kind] or any(not re.fullmatch(r"[1-9][0-9]?", n) for n in numbers):
                 continue
-            combo = strip_tags(nm.group(1))
-            pay_m = re.search(r"([\d,]+)", strip_tags(ym.group(1)))
-            if not combo or not pay_m:
+            limit = 8 if kind == "枠連" else 18
+            if any(int(n) > limit for n in numbers) or (kind != "枠連" and len(set(numbers)) != len(numbers)):
                 continue
-            pay = int(pay_m.group(1).replace(",", ""))
-            pop_m = re.search(r"(\d+)", strip_tags(pm.group(1))) if pm else None
-            pop = int(pop_m.group(1)) if pop_m else None
-            payouts.setdefault(kind, []).append({"c": combo, "p": pay, "pop": pop})
+            amount = re.fullmatch(r"([0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)\s*円?", value("yen"))
+            if not amount:
+                continue
+            pay = int(amount[1].replace(",", ""))
+            if pay <= 0:
+                continue
+            popularity = re.fullmatch(r"([0-9]+)\s*(?:番人気)?", value("pop"))
+            payouts.setdefault(kind, []).append({"c": combo, "p": pay, "pop": int(popularity[1]) if popularity else None})
     return payouts
+
+
+def keep_verified_payouts(result, previous):
+    """A partial refresh must not erase a payout for the same result."""
+    if not previous or not previous.get("payouts"):
+        return result
+    if result is None:
+        return previous
+    podium = lambda r: sorted((p["fin"], p["u"]) for p in r["podium"])
+    if podium(result) == podium(previous):
+        return {**result, "payouts": {**previous["payouts"], **result["payouts"]}}
+    return result
 
 
 def parse_jra_result(cname: str, page_html: str) -> tuple[dict, list[dict], list[tuple[str, str, str]], list[tuple[str, str, str]]] | None:
@@ -1405,6 +1427,10 @@ def cmd_racecard(args):
                             "first_3f": rhdr.get("first_3f"),
                             "last_3f": rhdr.get("last_3f"),
                             "result_cname": sde,
+                            "time": rhdr["start_time"],
+                            "starters": sorted([[e["umaban"], e["horse_id"]] for e in rents
+                                                if e["finish"] is not None or e["finish_status"] in ("中止", "失格")]),
+                            "exception": any(e["finish_status"] for e in rents),
                         }
                         w0 = finished[0]
                         n_f = max(5, len(finished))
@@ -1515,6 +1541,9 @@ def cmd_racecard(args):
                 "prize": hdr["prize1"],
                 "dcn": hdr["denma_cname"],
                 "fetched_at": fetched_at,
+                "deadline": hdr.get("deadline"),
+                "body_sha256": hdr["body_sha"],
+                "history_before": min(live_dates) if live_dates and hist_snap_fn else None,
                 "horses": horses_out,
             }
             if hdr.get("scratched"):
@@ -1609,6 +1638,24 @@ def cmd_racecard(args):
     total_r = sum(len(rs) for venues in days_out.values() for rs in venues.values())
     if total_r != len(ddes):
         raise RacecardsUnavailable(f"Retrieved {total_r}/{len(ddes)} advertised racecards.")
+    if args.output.is_file():
+        old = json.loads(args.output.read_text(encoding="utf-8"))
+        previous = {r["rid"]: r.get("result") for venues in old.get("days", {}).values()
+                    for races in venues.values() for r in races}
+        for venues in days_out.values():
+            for races in venues.values():
+                for race in races:
+                    before = previous.get(race["rid"])
+                    after = keep_verified_payouts(race.get("result"), before)
+                    if after is not None:
+                        race["result"] = after
+
+    results = [r["result"] for v in days_out.values() for rs in v.values() for r in rs if r.get("result")]
+    missing = sum(not r["payouts"].get("3連単") for r in results)
+    job_summary("JRA official payouts", f"Results: {len(results)}; trifecta payouts unconfirmed: {missing}")
+    if results and missing == len(results):
+        print("::warning::No official trifecta payouts could be confirmed; returns are pending.", flush=True)
+
     default_date = next((d for d in sorted_dates if d >= today_iso), sorted_dates[-1])
 
     payload = {

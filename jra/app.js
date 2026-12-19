@@ -1070,7 +1070,10 @@ function handleQuickWeightEvent(inp, isCommit) {
 function renderRaceSimulation() {
   debouncedRaceSim.cancel();
   const ar = appState.activeRace;
-  if (!ar || !MODEL) return;
+  if (!ar || !MODEL) {
+    document.getElementById("race-forecast-summary").hidden = true;
+    return;
+  }
   const { race, jyo } = ar;
   const surfCode = SURF_CODE[race.surf] ?? 0;
   const condCode = COND_CODE[appState.simCond] ?? 0;
@@ -1151,6 +1154,26 @@ function renderRaceSimulation() {
   const maxWin = Math.max(0.05, ...rows.map(r => r.winP));
   lastJraSim = { race, jyo, isPreset: ar.isPreset, biases, pred, rows, eliteEloCut, maxWin, hwCount, hwTotal };
   viewDirty.race = false;
+
+  const summary = document.getElementById("race-forecast-summary");
+  const [first, second] = rankedIdx;
+  if (second !== undefined && pred.trifecta.length >= 15) {
+    const mass = pred.trifecta.slice(0, 15).reduce((sum, [, , , p]) => sum + p, 0);
+    const percent = p => (100 * p).toFixed(1) + "%";
+    const manual = rows.some(r => r.hasManualWt) || appState.manualCond;
+    summary.innerHTML = `
+      <div class="section-heading"><h2>予想の要点</h2></div>
+      <div class="meta-strip num">
+        <span class="meta-chip">${race.horses[first].u}番 ${esc(race.horses[first].name)} <strong>${percent(pred.win[first])}</strong></span>
+        <span class="meta-chip">2番手との差 <strong>${((pred.win[first] - pred.win[second]) * 100).toFixed(1)}pt</strong></span>
+        <span class="meta-chip">標準 TOP15 <strong>${percent(mass)}</strong></span>
+        <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
+      </div>
+      <p class="section-sub">馬体重 ${hwCount}/${hwTotal}頭${manual ? " ／ 手入力あり" : ""}${race.result ? " ／ 確定後の再計算" : ""}${race.scratched?.length ? " ／ 取消・除外あり" : ""}。確率上位15点、表示フィルター適用前。</p>`;
+    summary.hidden = false;
+  } else {
+    summary.hidden = true;
+  }
 
   renderRaceTactics(race, jyo, rows, pred, biases, ar.isPreset);
   renderRaceResultReview(race, rows, pred);
@@ -1300,7 +1323,7 @@ function renderRaceResultReview(race, rows, pred) {
       if (nums && nums.length === 3) triKeys.push(nums);
     }
   }
-  if (!triKeys.length && podium.length >= 3) {
+  if (!triKeys.length && !isDeadHeat && podium.length === 3) {
     triKeys.push([podium[0].u, podium[1].u, podium[2].u]);
   }
   const triChecks = triKeys.map(([u1, u2, u3]) => {
@@ -1317,10 +1340,10 @@ function renderRaceResultReview(race, rows, pred) {
     )).join("");
 
   const hitBadge = bestRank === 1
-    ? `<span class="alert-pill is-up">AI本命 ◎ 的中！</span>`
+    ? `<span class="alert-pill is-up">再計算で1位</span>`
     : (bestRank <= 3
-      ? `<span class="alert-pill is-teal">AI上位3頭（${bestRank}位評価）的中</span>`
-      : `<span class="alert-pill is-warn">波乱決着（AI ${bestRank < 999 ? bestRank : "—"}位評価）</span>`);
+      ? `<span class="alert-pill is-teal">再計算で上位3頭（${bestRank}位）</span>`
+      : `<span class="alert-pill is-warn">再計算で${bestRank < 999 ? bestRank + "位" : "順位不明"}</span>`);
   const dhBadge = isDeadHeat ? `<span class="badge-soft is-warn">同着あり</span>` : "";
 
   card.innerHTML = `
@@ -1337,9 +1360,10 @@ function renderRaceResultReview(race, rows, pred) {
           <span style="color:var(--ink-2);font-size:12px;">(${esc(p.j)}${p.pop ? ` · ${p.pop}人気` : ""})</span>
         </span>`).join("")}
     </div>
+    ${!payouts?.["3連単"]?.length ? '<p class="section-sub">3連単の公式払戻は確認待ちです。</p>' : ""}
     <div class="result-payouts">${payChips}</div>
     <div class="result-model-check num">
-      ${wRows.map(({ w, row }) => `<div>1着馬 <strong>${w.u}番 ${esc(w.name)}</strong> の事前AI評価：<strong>${row?.rank ?? "—"}位</strong>（予測勝率 ${row ? (row.winP * 100).toFixed(1) : "—"}% / 複勝率 ${row ? (row.t3P * 100).toFixed(1) : "—"}%）</div>`).join("")}
+      ${wRows.map(({ w, row }) => `<div>1着馬 <strong>${w.u}番 ${esc(w.name)}</strong> の再計算順位：<strong>${row?.rank ?? "—"}位</strong>（予測勝率 ${row ? (row.winP * 100).toFixed(1) : "—"}% / 複勝率 ${row ? (row.t3P * 100).toFixed(1) : "—"}%）</div>`).join("")}
       <div>3連単AI順位（全${pred.trifecta.length.toLocaleString()}通り中）：${triChecks.join(" / ")}</div>
     </div>`;
   card.hidden = false;

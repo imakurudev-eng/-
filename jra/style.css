@@ -2582,3 +2582,7 @@ button, input, select {
 #weight-progress { font-size: 15px; font-weight: 800; }
 #weight-detail { font-size: 12px; color: var(--ink-2); }
 #weight-restore { background: var(--surface); }
+
+.forecast-summary { margin-block: 12px; }
+.forecast-summary .section-sub { margin-top: 8px; margin-bottom: 0; }
+.forecast-summary .meta-strip { gap: 8px; }

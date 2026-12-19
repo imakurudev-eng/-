@@ -1,0 +1,96 @@
+name: Standard race forecast records
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '13,43 0-12 * * *'
+    - cron: '15 14,23 * * *'
+  workflow_run:
+    workflows: ['BOAT RACE daily pipeline and Pages', 'JRA autonomous pipeline and Pages']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: standard-race-records
+  cancel-in-progress: false
+jobs:
+  record:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: race-records
+          path: .work/race-records
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify cutoff and settlement rules
+        run: python -m unittest discover -s scripts -p test_race_records.py
+      - name: Publish forecasts before scoring
+        run: |
+          ledger=.work/race-records
+          for app in boatrace jra; do
+            status=0
+            python scripts/race_records.py capture --app "$app" --ledger "$ledger" || status=$?
+            if [[ "$status" != 0 && "$status" != 75 ]]; then exit "$status"; fi
+          done
+          git -C "$ledger" config user.name 'github-actions[bot]'
+          git -C "$ledger" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$ledger" add .
+          if ! git -C "$ledger" diff --cached --quiet; then
+            git -C "$ledger" commit -m "Publish forecast observations from run $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+            git -C "$ledger" push origin HEAD:race-records
+          fi
+
+  settle:
+    needs: record
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '15 14,23 * * *'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: race-records
+          path: .work/race-records
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Load BOAT RACE official archives
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lhasa
+      - name: Grade published forecasts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ledger=.work/race-records
+          python scripts/race_records.py settle --ledger "$ledger"
+          git -C "$ledger" config user.name 'github-actions[bot]'
+          git -C "$ledger" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$ledger" add .
+          if ! git -C "$ledger" diff --cached --quiet; then
+            git -C "$ledger" commit -m "Reconcile official results from run $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+            git -C "$ledger" push origin HEAD:race-records
+          fi
