@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   # Use the actual JST time in the collector. Scheduled Actions can start late.
   schedule:
-    - cron: '23 18,20,22,0,2,4,6 * * *'
+    - cron: '23 18,20,22,23,0,2,4,6 * * *'
   workflow_run:
     workflows: ["JRA autonomous pipeline and Pages"]
     types: [completed]

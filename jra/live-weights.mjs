@@ -18,10 +18,13 @@ function validWeight(value) {
 // Treat an observation as one field. Never splice partial weights from different polls.
 export function withWeights(race, date, feed, now = Date.now()) {
   const row = feed?.date === date && feed.races?.[race.rid];
-  if (!row || !race.dcn || row.dcn !== race.dcn || row.time !== race.time || race.result ||
+  if (!row || !race.dcn || row.dcn !== race.dcn || race.result ||
       !Array.isArray(row.runners) || !Array.isArray(row.scratched) || row.runners.length < 2) return race;
   const at = Date.parse(row.fetched_at);
-  const start = raceStart(date, race);
+  // A time correction must refer to the original racecard we are displaying.
+  const programTime = race.programTime ?? race.time;
+  if (row.time !== race.time && row.time !== programTime && row.previous_time !== programTime) return race;
+  const start = raceStart(date, row);
   if (row.deadline && !(at < Date.parse(date + "T" + row.deadline + ":00+09:00"))) return race;
   if (!(at < start && at <= now) || jstDate(at) !== date || at <= Date.parse(race.fetched_at)) return race;
 
@@ -50,5 +53,56 @@ export function withWeights(race, date, feed, now = Date.now()) {
     validWeight(h.hw) && weights.get(h.u).hw === null)) return race;
 
   const horses = starters.map(h => ({ ...h, ...weights.get(h.u) }));
-  return { ...race, horses, scratched, fetched_at: row.fetched_at };
+  return { ...race, horses, scratched, time: row.time, programTime, fetched_at: row.fetched_at };
+}
+
+// Keep a single validated version of each race for the selector and the simulator.
+// Replace array entries, leaving any object currently being edited intact.
+export function updateWeights(program, feed, now = Date.now()) {
+  const date = jstDate(now);
+  if (feed?.date !== date || !feed.races) return;
+  for (const races of Object.values(program?.days?.[date] || {})) {
+    for (const [index, race] of races.entries()) {
+      races[index] = withWeights(race, date, feed, now);
+    }
+  }
+}
+
+export function cardWeights(program, date) {
+  const races = {};
+  for (const list of Object.values(program?.days?.[date] || {})) {
+    for (const r of list) {
+      if (!r.fetched_at || r.result) continue;
+      races[r.rid] = {
+        dcn: r.dcn, time: r.time, previous_time: r.programTime, fetched_at: r.fetched_at,
+        runners: r.horses.map(h => [h.u, h.hid, h.hw, h.hwd]),
+        scratched: (r.scratched || []).map(s => [s.u, s.reason]),
+      };
+    }
+  }
+  return { date, races };
+}
+
+// A full Pages reload can lag the dedicated feed or omit a previously confirmed value.
+export function keepConfirmedWeights(previous, current, now = Date.now()) {
+  const date = jstDate(now);
+  const saved = cardWeights(previous, date);
+  for (const list of Object.values(current?.days?.[date] || {})) {
+    for (const [index, race] of list.entries()) {
+      const old = saved.races[race.rid];
+      if (!old || race.result) continue;
+      const lost = old.scratched.length > (race.scratched?.length || 0) ||
+        old.runners.filter(r => validWeight(r[2])).length > officialCount(race);
+      const base = lost ? { ...race, fetched_at: null } : race;
+      const next = withWeights(base, date, saved, now);
+      if (next !== base) list[index] = next;
+    }
+  }
+}
+
+export function effectiveWeight(horse, override) {
+  const hw = override?.hw ?? horse.hw;
+  // The official delta refers to the official weight only.
+  const hwd = override?.hwd ?? (hw === horse.hw ? horse.hwd : null);
+  return { hw, hwd };
 }

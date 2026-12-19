@@ -3,6 +3,7 @@
 import argparse
 import gzip
 import json
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta
@@ -20,11 +21,24 @@ def scheduled(day, card):
     return datetime.fromisoformat(f"{day}T{card['time']}+09:00")
 
 
+def current_start(day, card, feed):
+    row = feed["races"].get(card["rid"])
+    if row and row.get("previous_time") == card["time"] and row["dcn"] == card["dcn"]:
+        return scheduled(day, row)
+    return scheduled(day, card)
+
+
+def watch_from(day, cards):
+    # The 07:23 JST job should cover the first 09:40 race even when it starts on time.
+    return scheduled(day, cards[0]) - LEAD - timedelta(minutes=90)
+
+
 def observation(day, card, parsed, fetched, body_sha):
     """Require the same race and the full set of runners or explicit withdrawals."""
     header, entries, _ = parsed
     if (header["race_date"] != day or header["race_id"] != card["rid"]
-            or header["denma_cname"] != card["dcn"] or header["start_time"] != card["time"]):
+            or header["denma_cname"] != card["dcn"]
+            or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", header["start_time"])):
         return None
     field = {h["u"]: h["hid"] for h in card["horses"]}
     scratches = [[h["u"], h["reason"]] for h in header.get("scratched", [])]
@@ -45,11 +59,14 @@ def observation(day, card, parsed, fetched, body_sha):
     expected = set(field) | {h["u"] for h in card.get("scratched", [])}
     if len(runners) < 2 or len(numbers) != len(expected) or set(numbers) != expected:
         return None
-    return {
-        "dcn": card["dcn"], "time": card["time"], "fetched_at": fetched,
+    row = {
+        "dcn": card["dcn"], "time": header["start_time"], "fetched_at": fetched,
         "deadline": header.get("deadline"), "body_sha256": body_sha,
         "runners": runners, "scratched": scratches,
     }
+    if row["time"] != card["time"]:
+        row["previous_time"] = card["time"]
+    return row
 
 
 def request_card(day, card):
@@ -70,22 +87,27 @@ def due(start, now, previous):
         return True
     # Check corrections and late withdrawals without requesting each race every cycle.
     last = datetime.fromisoformat(previous["fetched_at"])
-    return any(last < start - timedelta(minutes=m) <= now for m in (25, 8))
+    return any(last < start - timedelta(minutes=m) <= now for m in (25, 8, 3))
 
 
 def update(day, cards, feed):
     for card in cards:
-        start = scheduled(day, card)
+        start = current_start(day, card, feed)
         previous = feed["races"].get(card["rid"])
         if card.get("result") or not due(start, datetime.now(jra.JST), previous):
             continue
         try:
             row = request_card(day, card)
+            if row:
+                cutoff = scheduled(day, row)
+                if row["deadline"]:
+                    cutoff = min(cutoff, scheduled(day, {"time": row["deadline"]}))
+                if datetime.fromisoformat(row["fetched_at"]) >= cutoff:
+                    continue
         except (ValueError, KeyError, IndexError) as exc:
             print(f"::warning::Invalid JRA card {card['rid']}: {exc}")
             continue
-        cutoff = min(start, scheduled(day, {"time": row["deadline"]})) if row and row["deadline"] else start
-        if not row or datetime.fromisoformat(row["fetched_at"]) >= cutoff:
+        if not row:
             print(f"::warning::No matching pre-race card for {card['rid']}")
             continue
         if previous:
@@ -132,18 +154,26 @@ def main():
     if feed["date"] != day:
         feed = {"date": day, "races": {}}
     now = datetime.now(jra.JST)
-    if args.once and not any(due(scheduled(day, r), now, None) for r in cards):
+    if args.once and not any(due(current_start(day, r, feed), now, None) for r in cards):
         # A manually requested smoke check outside racing hours does not publish late data.
         row = request_card(day, cards[0])
         if not row:
             raise RuntimeError("JRA weight parser check failed")
         print("Official card check:", cards[0]["rid"], len(row["runners"]), "runners")
         return
-    if now < scheduled(day, cards[0]) - LEAD - timedelta(minutes=45):
+    if now < watch_from(day, cards):
         return
 
     stop = time.monotonic() + 3 * 3600
-    while datetime.now(jra.JST) < scheduled(day, cards[-1]) and time.monotonic() < stop:
+    while time.monotonic() < stop:
+        now = datetime.now(jra.JST)
+        remaining = [current_start(day, card, feed) for card in cards if not card.get("result")]
+        if not remaining or now >= max(remaining):
+            return
+        wait = (min(start for start in remaining if start > now) - LEAD - now).total_seconds()
+        if wait > 0 and not args.once:
+            time.sleep(max(0, min(wait, stop - time.monotonic())))
+            continue
         cycle = time.monotonic()
         before = feed["races"].copy()
         update(day, cards, feed)
@@ -151,7 +181,14 @@ def main():
             publish(path, feed)
         if args.once or jra._RATE_BLOCKED:
             return
-        time.sleep(max(1, cycle + INTERVAL - time.monotonic()))
+        # Align the last check with T-3 even when a five-minute cycle would miss it.
+        delay = cycle + INTERVAL - time.monotonic()
+        now = datetime.now(jra.JST)
+        for start in remaining:
+            until_last = (start - now).total_seconds() - 180
+            if 0 < until_last < delay:
+                delay = until_last
+        time.sleep(max(1, delay))
 
 
 if __name__ == "__main__":

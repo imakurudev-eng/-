@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta
 
-from live_weights import due, observation, scheduled
+from live_weights import current_start, due, observation, scheduled, watch_from
 
 
 DAY = "2026-12-20"
@@ -44,3 +44,19 @@ class TestWeightFeed(unittest.TestCase):
         self.assertTrue(due(start, start - timedelta(minutes=25), row))
         row["runners"][0][2] = None
         self.assertTrue(due(start, datetime.fromisoformat(AT) + timedelta(minutes=5), row))
+
+    def test_first_morning_job_covers_racing_start(self):
+        first = dict(CARD, time="09:40")
+        self.assertLessEqual(watch_from(DAY, [first]), datetime.fromisoformat(DAY + "T07:23+09:00"))
+        self.assertTrue(due(scheduled(DAY, first), datetime.fromisoformat(DAY + "T08:25+09:00"), None))
+
+    def test_revised_start_and_last_check(self):
+        header = dict(HEADER, start_time="15:25")
+        row = observation(DAY, CARD, (header, FIELD, []), AT, "digest")
+        self.assertEqual(row["previous_time"], "15:20")
+        start = current_start(DAY, CARD, {"races": {CARD["rid"]: row}})
+        self.assertEqual(start, datetime.fromisoformat(DAY + "T15:25+09:00"))
+        row["fetched_at"] = (start - timedelta(minutes=6)).isoformat()
+        self.assertFalse(due(start, start - timedelta(minutes=4), row))
+        self.assertTrue(due(start, start - timedelta(minutes=3), row))
+        self.assertFalse(due(start, start, row))
