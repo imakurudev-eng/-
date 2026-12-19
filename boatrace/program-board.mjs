@@ -276,19 +276,27 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
             <meter min="0" max="1" value="${row.mass}" aria-label="3連単上位${count}点の合計確率"></meter>
           </span>
           <span class="board-arrow" aria-hidden="true"></span>
-        </summary>
-        <div class="board-detail">
+        </summary>`;
+      // Most rows stay closed. Create their splits and 15 tickets on first use.
+      const showDetails = () => {
+        if (!item.open || item.childElementCount > 1) return;
+        const detail = document.createElement("div");
+        detail.className = "board-detail";
+        detail.innerHTML = `
           <div class="board-splits">${limits.map(n => `<span>上位${n}点 <b>${percent(coverage(row.top, n))}</b></span>`).join("")}</div>
-          <ol>${row.top.map(([code, p]) => `<li><b class="mono">${escapeHTML(code)}</b> ${(100 * p).toFixed(2)}%</li>`).join("")}</ol>
-        </div>`;
-      if (row.race && selected === program.date) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "chip-btn";
-        button.textContent = location + " の詳細を開く →";
-        button.onclick = () => openRace(row.venue, row.number, count);
-        item.lastElementChild.append(button);
-      }
+          <ol>${row.top.map(([code, p]) => `<li><b class="mono">${escapeHTML(code)}</b> ${(100 * p).toFixed(2)}%</li>`).join("")}</ol>`;
+        if (row.race && selected === program.date) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.className = "chip-btn";
+          button.textContent = location + " の詳細を開く →";
+          button.onclick = () => openRace(row.venue, row.number, count);
+          detail.append(button);
+        }
+        item.append(detail);
+      };
+      item.ontoggle = showDetails;
+      showDetails();
       fragment.append(item);
     }
     list.replaceChildren(fragment);

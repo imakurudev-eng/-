@@ -8,8 +8,8 @@ on:
     # Thu–Mon high-frequency racecard/weight/baba/result sync (off-peak :17, resilient to 10–14h GitHub cron delays)
     - cron: '17 0,2,4,6,8 * * 5,6,0,1'
     - cron: '17 14,18,20 * * 4,5,6,0'
-    # Sun–Tue 20:47 JST -> ingest weekend results, retrain, auto-promote, backup & deploy
-    - cron: '47 11 * * 0,1,2'
+    # Daily 20:47 JST. Check official results and refit only on changed training inputs.
+    - cron: '47 11 * * *'
   workflow_dispatch:
     inputs:
       phase:
@@ -35,7 +35,7 @@ jobs:
       publish: ${{ steps.commit.outputs.publish }}
     env:
       GH_TOKEN: ${{ github.token }}
-      PHASE: ${{ inputs.phase || (github.event.schedule == '47 11 * * 0,1,2' && 'evening' || 'racecard') }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '47 11 * * *' && 'evening' || 'racecard') }}
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
@@ -73,18 +73,26 @@ jobs:
         if: env.PHASE == 'backfill'
         run: |
           python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 backfill --months 24 --max-races 2200 --with-pedigrees --pedigree-limit 1600
-      - name: Ingest weekend JRA results & pedigrees
+      - name: Ingest daily JRA results & pedigrees
         if: env.PHASE == 'evening'
         run: |
           python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 daily --months 2 --pedigree-limit 600
+      - name: Check for training changes
+        id: changes
+        if: env.PHASE == 'evening' && github.event_name == 'schedule'
+        run: python scripts/jra/training_inputs.py .work/jra_history.sqlite >> "$GITHUB_OUTPUT"
       - name: Train, Champion/Challenger auto-promote, export & refresh racecards
-        if: env.PHASE == 'evening' || env.PHASE == 'backfill'
+        if: (env.PHASE == 'evening' && steps.changes.outputs.train != 'false') || env.PHASE == 'backfill'
         run: |
           python scripts/jra/train_jra.py --db .work/jra_history.sqlite --work .work/jra --champion-eval jra/data/model_eval.json
           python scripts/jra/export_jra_json.py --db .work/jra_history.sqlite --work .work/jra --output jra/data
           python scripts/jra/update_jra_history.py --work .work/jra --output jra/data
+          python scripts/jra/training_inputs.py .work/jra_history.sqlite --record
           python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --keep-existing --output jra/data/today_races.json
           bash scripts/jra/jra_history_cache.sh pack
+      - name: Preserve observations when the model inputs are unchanged
+        if: steps.changes.outputs.train == 'false'
+        run: bash scripts/jra/jra_history_cache.sh pack
       - name: Store rolling JRA SQLite cache
         if: env.PHASE == 'racecard' || env.PHASE == 'evening' || env.PHASE == 'backfill'
         uses: actions/cache/save@v4
@@ -96,7 +104,7 @@ jobs:
         run: |
           if [ -f .work/jra_history.sqlite.gz ]; then
             if ! gh release view jra-history-snapshot >/dev/null 2>&1; then
-              gh release create jra-history-snapshot --title "TURFRATE JRA rolling history snapshot" --notes "Automated weekly official JRA SQLite backup for zero-cost continuous learning." --latest=false
+              gh release create jra-history-snapshot --title "TURFRATE JRA rolling history snapshot" --notes "Automated daily official JRA SQLite backup for zero-cost continuous learning." --latest=false
             fi
             gh release upload jra-history-snapshot .work/jra_history.sqlite.gz --clobber || echo "::warning::JRA release upload skipped"
           fi
@@ -106,14 +114,12 @@ jobs:
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check jra/app.js
           node --check jra/race-model.mjs
-          if [ "$PHASE" = evening ] || [ "$PHASE" = backfill ]; then
+          python -m unittest discover -s scripts/jra -p test_training_inputs.py
+          if [[ "$PHASE" != racecard && "${{ steps.changes.outputs.train }}" != false ]]; then
             node scripts/jra/verify_parity.mjs .work/jra/parity.json .work/jra/model_params.json
-            python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
-            node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
-          else
-            python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
-            node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
           fi
+          python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
+          node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
       - run: python scripts/check_web_size.py
       - name: Commit verified JRA data
         id: commit
@@ -121,6 +127,11 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SCHEDULE_CRON: ${{ github.event.schedule }}
         run: |
+          if [ "${{ steps.changes.outputs.train }}" = false ]; then
+            echo "No changed training inputs. Existing verified publication retained."
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ "$PHASE" = racecard ]; then
@@ -156,7 +167,7 @@ jobs:
             fi
             git add jra/data/today_races.json
           else
-            git add jra/data/{jra_data,model_params,model_eval,eval_history,today_races}.json
+            git add jra/data/{jra_data,model_params,model_eval,eval_history,training_state,today_races}.json
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Update JRA ${PHASE} data [skip ci]"
@@ -210,6 +221,7 @@ jobs:
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
+          PUBLIC_SITE="$RUNNER_TEMP/public" node --test scripts/test_web_performance.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

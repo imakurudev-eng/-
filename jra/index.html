@@ -3,6 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="modulepreload" href="./race-model.mjs?v=20261210-1" />
+  <link rel="modulepreload" href="./live-weights.mjs?v=20261219-2" />
+  <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
+  <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
+  <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
+  <link rel="preload" href="./data/model_eval.json" as="fetch" crossorigin />
+  <link rel="preload" href="./data/eval_history.json" as="fetch" crossorigin />
   <title>TURFRATE｜JRA中央競馬 勝率即時予測 &amp; 全国10場データラボ</title>
   <meta name="description" content="JRA公式の競走成績・出馬表・血統・馬場実測から、全18頭の1着率・複勝率・3連単理論オッズ・期待値(EV)をゼロリーク機械学習で即算出。" />
   <meta property="og:title" content="TURFRATE｜JRA中央競馬 勝率即時予測 &amp; 全国10場データラボ" />
@@ -488,6 +495,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261219-2"></script>
+  <script type="module" src="./app.js?v=20261219-3"></script>
 </body>
 </html>

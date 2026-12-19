@@ -1,3 +1,4 @@
+import { quotedTickets } from "./ticket-index.mjs?v=20261219-3";
 import {
   cardWeights, effectiveWeight, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261219-2";
@@ -27,6 +28,25 @@ let EVALUATION = null;
 let EVAL_HISTORY = null;
 let TODAY = null;
 let todayLoaded = false;
+let pendingToday;
+
+function requestToday() {
+  pendingToday ??= fetchJsonPayload("today_races");
+  return pendingToday;
+}
+
+function ensureToday() {
+  if (todayLoaded) return;
+  requestToday().then(today => {
+    if (todayLoaded) return; // A manual refresh may have completed first.
+    TODAY = today;
+    pendingToday = null;
+    todayLoaded = true;
+    initTodayRaceSelector();
+    if (appState.view === "race") flushView("race");
+  });
+}
+
 let lastJraSim = null;
 const viewDirty = { predict: true, race: true, courses: true, analytics: true };
 
@@ -1332,47 +1352,7 @@ function updateJraEvFilterBadges(sim = lastJraSim) {
   let entered = ticketOdds.size;
   let plus = 0;
   if (entered > 0 && sim?.race && sim?.pred) {
-    const horses = sim.race.horses;
-    const pred = sim.pred;
-    const prefixes = new Set();
-    for (const k of ticketOdds.keys()) prefixes.add(k.split(":")[0]);
-    let found = 0;
-    const check = (key, p) => {
-      const odds = ticketOdds.get(key);
-      if (odds == null) return false;
-      if (p * odds * 100 >= 100) plus++;
-      found++;
-      return found >= entered;
-    };
-    if (prefixes.has("3t")) {
-      for (let i = 0; i < pred.trifecta.length; i++) {
-        const [a, b, c, p] = pred.trifecta[i];
-        if (check(`3t:${horses[a].u}-${horses[b].u}-${horses[c].u}`, p)) break;
-      }
-    }
-    if (found < entered && prefixes.has("q")) {
-      for (let i = 0; i < pred.quinella.length; i++) {
-        const [a, b, p] = pred.quinella[i];
-        const ua = horses[a].u, ub = horses[b].u;
-        if (check(`q:${ua < ub ? `${ua}-${ub}` : `${ub}-${ua}`}`, p)) break;
-      }
-    }
-    if (found < entered && prefixes.has("ex")) {
-      for (let i = 0; i < pred.exacta.length; i++) {
-        const [a, b, p] = pred.exacta[i];
-        if (check(`ex:${horses[a].u}→${horses[b].u}`, p)) break;
-      }
-    }
-    if (found < entered && prefixes.has("3f")) {
-      for (let i = 0; i < pred.trio.length; i++) {
-        const [a, b, c, p] = pred.trio[i];
-        let u1 = horses[a].u, u2 = horses[b].u, u3 = horses[c].u;
-        if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
-        if (u2 > u3) { const t = u2; u2 = u3; u3 = t; }
-        if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
-        if (check(`3f:${u1}-${u2}-${u3}`, p)) break;
-      }
-    }
+    plus = quotedTickets(sim.race.horses, sim.pred, ticketOdds).filter(x => x.ev * 100 >= 100).length;
   }
   const enteredBtn = document.querySelector('[data-jra-ev-filter="entered"]');
   if (enteredBtn) enteredBtn.textContent = entered > 0 ? `入力済 (${entered})` : "入力済";
@@ -1397,22 +1377,10 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
       }
       return out;
     }
-    if (ticketOdds.size === 0) return out;
-    for (let i = 0; i < source.length; i++) {
-      const entry = source[i];
-      if (match && !match(entry)) continue;
-      const item = makeItem(entry);
-      const odds = ticketOdds.get(item.key);
-      if (odds == null) continue;
-      if (evFilter === "plus" && item.prob * odds * 100 < 100) continue;
-      out.push(item);
-      if (evFilter === "entered" && out.length >= limit) break;
-    }
-    if (evFilter === "plus") {
-      out.sort((a, b) => (b.prob * ticketOdds.get(b.key)) - (a.prob * ticketOdds.get(a.key)));
-      if (out.length > limit) out.length = limit;
-    }
-    return out;
+    return quotedTickets(horses, pred, ticketOdds, source)
+      .filter(x => (!match || x.head === headNum) && (evFilter !== "plus" || x.ev * 100 >= 100))
+      .sort((a,b) => (evFilter === "plus" ? b.ev - a.ev : 0) || a.rank - b.rank)
+      .slice(0, limit);
   };
 
   const renderTicketItem = ({ code, prob, key }) => {
@@ -1839,7 +1807,7 @@ function renderAutoLoopDashboard() {
     <div class="section-heading">
       <div>
         <h2>自動データ収集・開催日別精度推移 ＆ 自己改善モニター</h2>
-        <div class="section-sub">毎週末GitHub ActionsでJRA公式データを自動蓄積・Champion/Challenger検証ゲートで劣化防止しながら自動再学習</div>
+        <div class="section-sub">毎日JRA公式データの更新を確認。学習データが変われば再学習し、検証基準を満たしたモデルを採用します。</div>
       </div>
       <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 1} · ${status}</span>
     </div>
@@ -1947,6 +1915,7 @@ function flushView(viewName) {
     renderSinglePrediction();
   } else if (viewName === "race") {
     if (!todayLoaded) {
+      ensureToday();
       const statusEl = document.getElementById("today-race-status");
       if (statusEl) statusEl.textContent = "JRA公式出馬表を読み込み中…";
       return;
@@ -2120,6 +2089,7 @@ async function refreshAllData() {
   const prevUpdated = TODAY?.updated_at || "";
   try {
     const { data, model, report, hist, today } = await fetchAllPayloads(true, { includeToday: true });
+    const wasLoaded = todayLoaded;
     const prevDate = appState.raceDate;
     const prevJyo = appState.raceJyo;
     const prevRno = appState.activeRace?.race?.rno;
@@ -2141,7 +2111,9 @@ async function refreshAllData() {
     viewDirty.race = true;
 
     // Restore selected racecard seamlessly after refreshing TODAY!
-    if (TODAY?.dates?.length) {
+    if (!wasLoaded) {
+      initTodayRaceSelector();
+    } else if (TODAY?.dates?.length) {
       const dateSel = document.getElementById("today-date");
       dateSel.innerHTML = TODAY.dates.slice().reverse().map(d => {
         const cnt = Object.values(TODAY.days[d] || {}).reduce((s, arr) => s + arr.length, 0);
@@ -2193,8 +2165,8 @@ async function init() {
   initTheme();
   initScrollTopButton();
   try {
-    // Start today_races fetch in parallel without blocking initial first-paint of the predict view.
-    const todayPromise = fetchJsonPayload("today_races", false);
+    // Direct race links still start the card download in parallel.
+    if (location.hash === "#race") requestToday();
     const { data, model, report, hist } = await fetchAllPayloads(false, { includeToday: false });
     DATA = data;
     MODEL = model;
@@ -2418,20 +2390,12 @@ async function init() {
 
     // Initial Render: only render the active tab (other 3 tabs render lazily on first open)
     refreshDataLabels();
-    flushView(appState.view);
+    if (location.hash !== "#race") flushView(appState.view);
 
     document.getElementById("loading-state").hidden = true;
     document.getElementById("app-root").hidden = false;
 
     if (location.hash === "#race") switchView("race");
-    // Populate today_races once the background fetch finishes (if not already populated by manual refresh)
-    todayPromise.then(today => {
-      if (todayLoaded) return;
-      TODAY = today;
-      todayLoaded = true;
-      initTodayRaceSelector();
-      if (appState.view === "race") flushView("race");
-    });
   } catch (err) {
     const el = document.getElementById("loading-state");
     el.hidden = false;

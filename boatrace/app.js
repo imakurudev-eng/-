@@ -1,4 +1,5 @@
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261218-2";
+import { venueData } from "./venue-data.mjs?v=20261219-3";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261219-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261210-1";
 
@@ -58,8 +59,9 @@ let userEditedRaceSlots = false;
 const RACE_DAY_CACHE = new Map();
 const RACE_DAY_CACHE_MAX = 5;
 let raceDayRequest = 0;
-let LOCAL_COURSES_STORE = null; // packed { keys: Int32Array, counts: Uint16Array|Uint32Array }
-let LOCAL_AFFINITY_STORE = null; // packed { keys: Int32Array, values: Float64Array, extras: Map|null }
+let venues;
+const waiting = new Map();
+let startProgram;
 let racerById = new Map();
 let stadiumById = new Map();
 let searchIndex = [];
@@ -69,7 +71,7 @@ let lastBoatSim = null;
 let programBoard;
 let lastBoatUpset = null;
 
-const yieldFrame = () => new Promise(r => setTimeout(r, 0));
+
 
 function debounce(fn, wait = 100) {
   let timer = null;
@@ -87,150 +89,50 @@ function debounce(fn, wait = 100) {
 }
 const debouncedRaceSim = debounce(() => renderRaceSimulation(), 100);
 
-function encodeLocalKey(reg, jcd) {
-  const r = Number(reg);
-  const j = Number(jcd);
-  if (!Number.isInteger(r) || r < 0 || !Number.isInteger(j) || j < 1 || j > 31) return -1;
-  return (r << 5) | j;
-}
-
-function binarySearchInt32(arr, target) {
-  let lo = 0;
-  let hi = arr.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >>> 1;
-    const v = arr[mid];
-    if (v === target) return mid;
-    if (v < target) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return -1;
-}
-
-async function packLocalAffinity(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const regKeys = Object.keys(raw)
-    .filter(k => !k.startsWith("_") && /^\d+$/.test(k))
-    .sort((a, b) => Number(a) - Number(b));
-  let total = 0;
-  for (let i = 0; i < regKeys.length; i++) {
-    const venues = raw[regKeys[i]];
-    if (venues && typeof venues === "object") {
-      for (const jcd in venues) {
-        if (encodeLocalKey(regKeys[i], jcd) >= 0 && Array.isArray(venues[jcd]) && venues[jcd].length >= 8) total++;
-      }
-    }
-    if ((i & 255) === 255) await yieldFrame();
-  }
-  if (!total) return null;
-  const keys = new Int32Array(total);
-  const values = new Float64Array(total * 8);
-  let extras = null;
-  let pos = 0;
-  for (let i = 0; i < regKeys.length; i++) {
-    const regKey = regKeys[i];
-    const venues = raw[regKey];
-    if (venues && typeof venues === "object") {
-      const jcdKeys = Object.keys(venues).sort((a, b) => Number(a) - Number(b));
-      for (let j = 0; j < jcdKeys.length; j++) {
-        const key = encodeLocalKey(regKey, jcdKeys[j]);
-        const arr = venues[jcdKeys[j]];
-        if (key < 0 || !Array.isArray(arr) || arr.length < 8) continue;
-        keys[pos] = key;
-        const off = pos * 8;
-        for (let k = 0; k < 8; k++) values[off + k] = Number(arr[k]);
-        if (arr.length > 8) {
-          if (!extras) extras = new Map();
-          extras.set(key, arr[8]);
-        }
-        pos++;
-      }
-    }
-    if ((i & 255) === 255) await yieldFrame();
-  }
-  return { keys, values, extras };
-}
-
 function getLocalAffinity(reg, jcd) {
-  if (!LOCAL_AFFINITY_STORE) return null;
-  const key = encodeLocalKey(reg, jcd);
-  if (key < 0) return null;
-  const idx = binarySearchInt32(LOCAL_AFFINITY_STORE.keys, key);
-  if (idx < 0) return null;
-  const off = idx * 8;
-  const v = LOCAL_AFFINITY_STORE.values;
-  const arr = [v[off], v[off + 1], v[off + 2], v[off + 3], v[off + 4], v[off + 5], v[off + 6], v[off + 7]];
-  if (LOCAL_AFFINITY_STORE.extras?.has(key)) arr.push(LOCAL_AFFINITY_STORE.extras.get(key));
-  return arr;
-}
-
-async function packLocalCourses(rawCounts) {
-  if (!rawCounts || typeof rawCounts !== "object") return null;
-  const regKeys = Object.keys(rawCounts)
-    .filter(k => /^\d+$/.test(k))
-    .sort((a, b) => Number(a) - Number(b));
-  let total = 0;
-  let maxVal = 0;
-  for (let i = 0; i < regKeys.length; i++) {
-    const venues = rawCounts[regKeys[i]];
-    if (venues && typeof venues === "object") {
-      for (const jcd in venues) {
-        const mat = venues[jcd];
-        if (encodeLocalKey(regKeys[i], jcd) < 0 || !Array.isArray(mat) || mat.length < 6) continue;
-        total++;
-        for (let c = 0; c < 6; c++) {
-          const row = mat[c];
-          if (!Array.isArray(row)) continue;
-          for (let k = 0; k < 4; k++) {
-            const v = row[k] | 0;
-            if (v > maxVal) maxVal = v;
-          }
-        }
-      }
-    }
-    if ((i & 255) === 255) await yieldFrame();
-  }
-  if (!total) return null;
-  const keys = new Int32Array(total);
-  const counts = maxVal <= 65535 ? new Uint16Array(total * 24) : new Uint32Array(total * 24);
-  let pos = 0;
-  for (let i = 0; i < regKeys.length; i++) {
-    const regKey = regKeys[i];
-    const venues = rawCounts[regKey];
-    if (venues && typeof venues === "object") {
-      const jcdKeys = Object.keys(venues).sort((a, b) => Number(a) - Number(b));
-      for (let j = 0; j < jcdKeys.length; j++) {
-        const key = encodeLocalKey(regKey, jcdKeys[j]);
-        const mat = venues[jcdKeys[j]];
-        if (key < 0 || !Array.isArray(mat) || mat.length < 6) continue;
-        keys[pos] = key;
-        const base = pos * 24;
-        for (let c = 0; c < 6; c++) {
-          const row = mat[c];
-          if (!Array.isArray(row)) continue;
-          const off = base + c * 4;
-          counts[off] = row[0] | 0;
-          counts[off + 1] = row[1] | 0;
-          counts[off + 2] = row[2] | 0;
-          counts[off + 3] = row[3] | 0;
-        }
-        pos++;
-      }
-    }
-    if ((i & 255) === 255) await yieldFrame();
-  }
-  return { keys, counts };
+  return venues.get(jcd)?.affinity[reg] ?? null;
 }
 
 function getLocalCourseCount(reg, jcd, course) {
-  if (!LOCAL_COURSES_STORE || course < 1 || course > 6) return null;
-  const key = encodeLocalKey(reg, jcd);
-  if (key < 0) return null;
-  const idx = binarySearchInt32(LOCAL_COURSES_STORE.keys, key);
-  if (idx < 0) return null;
-  const off = idx * 24 + (course - 1) * 4;
-  const c = LOCAL_COURSES_STORE.counts;
-  return [c[off], c[off + 1], c[off + 2], c[off + 3]];
+  return venues.get(jcd)?.courses[reg]?.[course - 1] ?? null;
+}
+
+// Never show the last venue's probabilities under a new selection. The callback
+// renders current inputs only, even when requests finish in the reverse order.
+function venueReady(view, jcd) {
+  const panel = document.getElementById("view-" + view);
+  const status = document.getElementById(view + "-venue-status");
+  const ready = venues.has(jcd);
+  panel.classList.toggle("venue-pending", !ready);
+  status.hidden = ready;
+  if (ready) {
+    waiting.delete(view);
+    return true;
+  }
+  if (waiting.get(view) === jcd) return false;
+  waiting.set(view, jcd);
+  status.textContent = stadiumById.get(jcd).name + "の当地成績を読み込んでいます…";
+  if (view === "race") {
+    lastBoatSim = null;
+    document.getElementById("race-model-mode").textContent = "計算準備中";
+  }
+  venues.ensure(jcd).then(() => {
+    if (waiting.get(view) !== jcd) return;
+    waiting.delete(view);
+    viewDirty[view] = true;
+    if (appState.view === view) flushView(view);
+  }, () => {
+    if (waiting.get(view) !== jcd) return;
+    waiting.delete(view);
+    status.textContent = "当地成績を取得できませんでした。";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "chip-btn";
+    retry.textContent = "再読み込み";
+    retry.onclick = () => { viewDirty[view] = true; flushView(view); };
+    status.append(retry);
+  });
+  return false;
 }
 
 const appState = {
@@ -610,7 +512,7 @@ function selectMainStadium(jcd) {
 function renderSinglePrediction() {
   const r = racerById.get(appState.racerId);
   const s = stadiumById.get(appState.jcd);
-  if (!r || !s) return;
+  if (!r || !s || !venueReady("predict", s.jcd)) return;
 
   const res = predictOne(r, appState.jcd, appState.course, {
     season: appState.season,
@@ -1079,6 +981,12 @@ function renderRaceSimulation() {
   const triGrid = document.getElementById("race-trifecta-grid");
   const exGrid = document.getElementById("race-exacta-grid");
 
+  if (activeR?.scratchedRace) {
+    waiting.delete("race");
+    document.getElementById("view-race").classList.remove("venue-pending");
+    document.getElementById("race-venue-status").hidden = true;
+  } else if (!venueReady("race", stadium.jcd)) return;
+
   // Guard: <6-boat scratched races are outside the 6-boat model domain
   if (activeR?.scratchedRace) {
     const miss = (activeR.missingFrames || []).map(f => `${f}枠`).join("・") || "一部枠";
@@ -1177,8 +1085,7 @@ function renderRaceSimulation() {
   };
   const beforeKey = JSON.stringify([
     MODEL?.model_id || MODEL?.version || 0,
-    LOCAL_AFFINITY_STORE?.keys.length || 0,
-    LOCAL_COURSES_STORE?.keys.length || 0,
+    venues.get(stadium.jcd)?.as_of,
     stadium.jcd, appState.raceSeason, appState.raceWind, grade, weather, wave, raceMeta,
     racers.map(r => r.reg), withoutExhibition,
   ]);
@@ -2702,6 +2609,7 @@ function switchView(viewName) {
   if (viewName !== "race" && location.hash === "#compare") {
     history.replaceState(null, "", location.pathname + location.search);
   }
+  if (viewName === "race") startProgram();
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
     p.classList.toggle("is-active", p.id === `view-${viewName}`);
@@ -2787,6 +2695,8 @@ async function init() {
     const resp = await fetch("./data/boatrace_data.json");
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     DATA = await resp.json();
+    venues = venueData(DATA.meta.features_as_of ?? DATA.meta.model_as_of,
+      document.querySelector('meta[name="venue-files"]')?.content ?? "");
 
     DATA.stadiums.forEach(s => stadiumById.set(s.jcd, s));
     const firstRacerReg = DATA.racers[0]?.[0];
@@ -3052,20 +2962,26 @@ async function init() {
         return null;
       }
     };
-    const program = optional("today_races");
-    program.then(officialData => {
-      if (!OFFICIAL_TODAY_RAW) OFFICIAL_TODAY_RAW = officialData;
-      if (!raceDayRequest) return fetchAndRenderRaceDay(getJstDate());
-    });
-    Promise.all([program, optional("program_scores")]).then(([raw, scores]) => {
-      if (raw === OFFICIAL_TODAY_RAW) {
-        programBoard.setProgram(raw, scores);
-        if (lastBoatSim && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
-      }
-    });
+    let started = false;
+    startProgram = () => {
+      if (started || raceDayRequest) return;
+      started = true;
+      const program = optional("today_races");
+      program.then(officialData => {
+        if (!OFFICIAL_TODAY_RAW) OFFICIAL_TODAY_RAW = officialData;
+        if (!raceDayRequest) return fetchAndRenderRaceDay(getJstDate());
+      });
+      Promise.all([program, optional("program_scores")]).then(([raw, scores]) => {
+        if (raw === OFFICIAL_TODAY_RAW) {
+          programBoard.setProgram(raw, scores);
+          if (lastBoatSim && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
+        }
+      });
+    };
+    if (appState.view === "race") startProgram();
     initScreenshot();
 
-    // Load model/features first, then fetch and chunk-pack local tables sequentially to avoid peak heap spikes and long tasks.
+    // Venue history is loaded separately for the active selection.
     (async () => {
       let [model, report, features, history] = await Promise.all([
         optional("model_params"),
@@ -3107,22 +3023,6 @@ async function init() {
       report = null;
       history = null;
 
-      await yieldFrame();
-      const fLatest = DATA.meta.features_as_of ?? DATA.meta.model_as_of;
-      let local = await optional("local_affinity");
-      LOCAL_AFFINITY_STORE = local && (!fLatest || local._as_of === fLatest) ? await packLocalAffinity(local) : null;
-      local = null;
-
-      await yieldFrame();
-      let courses = await optional("local_course_counts");
-      LOCAL_COURSES_STORE = courses?.as_of === fLatest && courses?.counts ? await packLocalCourses(courses.counts) : null;
-      courses = null;
-
-      lastBeforeCache = null;
-      lastBoatSim = null;
-      viewDirty.predict = true;
-      viewDirty.race = true;
-      flushView(appState.view);
     })();
   } catch (err) {
     const loadingEl = document.getElementById("loading-state");

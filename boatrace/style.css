@@ -2390,3 +2390,9 @@ tr.is-refund-row td {
   .board-splits span { display: flex; justify-content: space-between; padding: 0 8px; }
   .board-detail button { width: 100%; }
 }
+
+/* Reserve result space during a venue change without showing stale values. */
+#view-predict.venue-pending > :is(.result-hero, .two-col),
+#view-race.venue-pending > :is(.race-results-grid, #race-tactics-panel, #race-result-review) {
+  visibility: hidden;
+}

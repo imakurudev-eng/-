@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { venueData } from "../boatrace/venue-data.mjs";
+import { quotedTickets } from "../jra/ticket-index.mjs";
+
+const day = "2026-12-18";
+const stub = x => ({ ok: true, json: async () => x });
+
+test("venue requests share a flight, validate dates and never mix stale shards", async () => {
+  const calls = [];
+  const loader = venueData(day, "02-0123456789abcdef", async url => {
+    calls.push(url);
+    if (url.includes("venues")) return stub({ jcd: "02", as_of: "2026-12-17", courses: {}, affinity: {} });
+    if (url.includes("affinity")) return stub({ _as_of: day, 4000: { "02": [1], "03": [2] } });
+    return stub({ as_of: day, counts: { 4000: { "02": [[1]] } } });
+  });
+  const [a,b] = await Promise.all([loader.ensure("02"),loader.ensure("02")]);
+  assert.equal(a, b);
+  assert.deepEqual(a.affinity[4000], [1]);
+  assert.deepEqual((await loader.ensure("03")).affinity[4000], [2]);
+  assert.equal(calls.length, 3);
+});
+
+test("a failed venue is retryable", async () => {
+  let available = false;
+  const loader = venueData(day, "05-0123456789abcdef", async () => {
+    if (!available) throw Error("network");
+    return stub({ jcd: "05", as_of: day, courses: {}, affinity: {} });
+  });
+  await assert.rejects(loader.ensure("05"));
+  assert.equal(loader.has("05"), false);
+  available = true;
+  assert.equal((await loader.ensure("05")).jcd, "05");
+});
+
+test("ticket odds retain bet order, ties, non-contiguous horse numbers and withdrawals", () => {
+  const horses = [8,1,3,6].map(u => ({ u }));
+  const pred = { trifecta: [[0,1,2,.2],[1,0,2,.2]], quinella: [[0,1,.5]], exacta: [[1,2,.25]], trio: [[0,1,2,.8]] };
+  const odds = new Map([["3t:1-8-3",6],["q:1-8",2],["ex:1→3",8],["3f:1-3-8",3],["3t:8-1-3",4],["3t:9-1-3",10]]);
+  const all = quotedTickets(horses,pred,odds);
+  assert.deepEqual(all.map(x => x.prob), [.2,.5,.25,.8,.2]);
+  assert.deepEqual(quotedTickets(horses,pred,odds,pred.trifecta).map(x => x.rank), [1,0]);
+  assert.equal(all.filter(x => x.ev >= 1).length,4);
+  assert.equal(quotedTickets(horses.slice(1), { trifecta: [[0,1,2,1]] }, odds).length,0);
+});
+
+test("every venue has the same inputs as the original files", {skip: !process.env.PUBLIC_SITE}, async () => {
+  const dir=join(process.env.PUBLIC_SITE, "boatrace");
+  const read=async name => JSON.parse(await readFile(join(dir,name),"utf8"));
+  const page=await readFile(join(dir,"index.html"),"utf8");
+  const manifest=page.match(/name="venue-files" content="([^"]+)"/)[1];
+  const affinity=await read("data/local_affinity.json");
+  const courses=await read("data/local_course_counts.json");
+  const loader=venueData(affinity._as_of,manifest,async url => {
+    assert.match(url,/^\.\/data\/venues\//);
+    return stub(await read(url));
+  });
+  const ids=new Set([...Object.keys(affinity),...Object.keys(courses.counts)]);
+  for (let n=1;n<=24;n++) {
+    const jcd=String(n).padStart(2,"0");
+    const shard=await loader.ensure(jcd);
+    for (const id of ids) {
+      assert.deepEqual(shard.affinity[id],affinity[id]?.[jcd]);
+      assert.deepEqual(shard.courses[id],courses.counts[id]?.[jcd]);
+    }
+  }
+});
