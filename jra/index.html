@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261217-2" />
+  <link rel="stylesheet" href="./style.css?v=20261219-1" />
 </head>
 <body>
   <header class="site-header">
@@ -293,10 +293,14 @@
           <!-- Quick Race-Day Override Bar (Track Condition & Horse Weights!) -->
           <div id="quick-override-panel" class="quick-exh-panel" hidden>
             <div class="quick-exh-head">
-              <div class="quick-exh-title">
-                <span>直前条件の即時シミュレーション（馬場状態・馬体重増減）</span>
-                <span class="section-sub" style="margin:0;">当日の馬場悪化や馬体重発表を入力すると直前モードへ即再計算</span>
+              <div id="weight-status" role="status" hidden>
+                <div>
+                  <strong class="num" id="weight-progress"></strong>
+                  <span id="weight-detail"></span>
+                </div>
+                <button type="button" id="weight-restore" class="chip-btn" hidden>馬体重だけ公式値に戻す</button>
               </div>
+              <span class="quick-exh-title">全頭の馬体重が揃うと直前モードに自動切替</span>
               <div class="quick-exh-actions">
                 <label class="inline-cond-label">馬場
                   <select id="sim-cond-select" class="mini-select" style="min-height:32px;padding:3px 8px;">
@@ -484,6 +488,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261217-2"></script>
+  <script type="module" src="./app.js?v=20261219-1"></script>
 </body>
 </html>

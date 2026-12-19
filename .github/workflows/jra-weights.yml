@@ -1,0 +1,55 @@
+name: JRA race-day weights
+
+on:
+  workflow_dispatch:
+  # Use the actual JST time in the collector. Scheduled Actions can start late.
+  schedule:
+    - cron: '23 18,20,22,0,2,4,6 * * *'
+  workflow_run:
+    workflows: ["JRA autonomous pipeline and Pages"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jra-race-day-weights
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 195
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: jra-weights
+          path: .work/weights
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify race-day timing and matching
+        run: |
+          python -m unittest discover -s scripts/jra -p test_live_weights.py
+          node --test scripts/jra/test_live_weights.mjs
+      - name: Update only the static weight file
+        env:
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          git -C .work/weights config user.name 'github-actions[bot]'
+          git -C .work/weights config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          options=()
+          if [[ "$MANUAL" == true ]]; then options+=(--once); fi
+          python -u scripts/jra/live_weights.py --publish .work/weights "${options[@]}"

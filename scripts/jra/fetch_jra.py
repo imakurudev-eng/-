@@ -607,11 +607,13 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
         jtd_m = re.search(r'<td class="jockey[^"]*">(.*?)</td>', tr, re.S)
 
         # Explicitly detect scratches (出走取消) and exclusions (競走除外) before skipping rows
-        tr_plain = strip_tags(tr)
+        # A cancellation in a past-run cell does not scratch this starter.
+        current = tr.partition('<td class="past')[0]
+        tr_plain = strip_tags(current)
         cancel_reason = None
         if "競走除外" in tr_plain or "除外" in strip_tags(num_td):
             cancel_reason = "除外"
-        elif "出走取消" in tr_plain or "取消" in strip_tags(num_td) or re.search(r'class="[^"]*cancel', tr, re.I):
+        elif "出走取消" in tr_plain or "取消" in strip_tags(num_td) or re.search(r'class="[^"]*cancel', current, re.I):
             cancel_reason = "取消"
         if cancel_reason or not htd_m or not jtd_m:
             if htd_m:
@@ -1428,7 +1430,16 @@ def cmd_racecard(args):
     snap_rows: list[tuple] = []
 
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        for res in ex.map(_fetch_one, ddes):
+        results = list(ex.map(_fetch_one, ddes))
+        missing = [i for i, res in enumerate(results) if res is None]
+        # One unavailable page used to hold back every meeting until the next full run.
+        if 0 < len(missing) < len(ddes) and not _RATE_BLOCKED:
+            print(f"Retrying {len(missing)} missing official racecards.", flush=True)
+            for i in missing:
+                if _RATE_BLOCKED:
+                    break
+                results[i] = _fetch_one(ddes[i])
+        for res in results:
             if res is None:
                 continue
             hdr, ents, peds, res_info, winner_meta, fetched_at = res
@@ -1503,6 +1514,7 @@ def cmd_racecard(args):
                 "wtc": hdr["weight_cond"],
                 "prize": hdr["prize1"],
                 "dcn": hdr["denma_cname"],
+                "fetched_at": fetched_at,
                 "horses": horses_out,
             }
             if hdr.get("scratched"):

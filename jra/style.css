@@ -2563,3 +2563,22 @@ button, input, select {
     background: color-mix(in srgb, var(--teal) 7%, var(--surface));
   }
 }
+
+#weight-status {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--surface-subtle);
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin-bottom: 5px;
+}
+#weight-status.is-complete { background: var(--teal-soft); }
+#weight-status.is-complete strong { color: var(--teal); }
+#weight-status > div { display: flex; gap: 3px 16px; flex-wrap: wrap; align-items: baseline; }
+#weight-progress { font-size: 15px; font-weight: 800; }
+#weight-detail { font-size: 12px; color: var(--ink-2); }
+#weight-restore { background: var(--surface); }

@@ -139,8 +139,12 @@ jobs:
               prev = json.loads(subprocess.check_output(["git", "show", "HEAD:jra/data/today_races.json"], text=True))
           except Exception:
               sys.exit(1)
-          cur.pop("updated_at", None)
-          prev.pop("updated_at", None)
+          for data in (cur, prev):
+              data.pop("updated_at", None)
+              for venues in data["days"].values():
+                  for races in venues.values():
+                      for race in races:
+                          race.pop("fetched_at", None)
           sys.exit(0 if cur == prev else 1)
           PY
               then

@@ -1,3 +1,4 @@
+import { jstDate, officialCount, raceStart, withWeights } from "./live-weights.mjs?v=20261219-1";
 import {
   COND_CODE,
   GRADE_ORD,
@@ -417,7 +418,7 @@ function initTodayRaceSelector() {
     const cnt = Object.values(TODAY.days[d] || {}).reduce((s, arr) => s + arr.length, 0);
     return `<option value="${esc(d)}">${esc(d)}（${cnt}R）</option>`;
   }).join("");
-  appState.raceDate = TODAY.default_date || TODAY.dates[TODAY.dates.length - 1];
+  appState.raceDate = TODAY.dates.includes(jstDate()) ? jstDate() : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
   dateSel.value = appState.raceDate;
 
   dateSel.onchange = () => {
@@ -496,11 +497,120 @@ function renderTodayRaceButtons(autoSelect) {
   }
 }
 
+// Raw GitHub serves a small, independent static file between full Pages deployments.
+const weightURL = "https://raw.githubusercontent.com/imakurudev-eng/-/jra-weights/weights.json";
+let weightFeed = null;
+let checkingWeights = false;
+let lastWeightCheck = 0;
+let lastCardCheck = 0;
+let weightFetchFailed = false;
+
+function showWeightStatus() {
+  const ar = appState.activeRace;
+  const panel = document.getElementById("weight-status");
+  panel.hidden = !ar || ar.isPreset;
+  if (panel.hidden) return;
+  const { race, date } = ar;
+  const total = race.horses.length;
+  const count = officialCount(race);
+  const complete = count === total;
+  const ended = race.result || Date.now() >= raceStart(date, race);
+  const manual = appState.weightOverrides.size;
+  const parts = [];
+  if (race.fetched_at) {
+    const time = new Date(race.fetched_at).toLocaleTimeString("ja-JP", {
+      timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit",
+    });
+    const day = jstDate(Date.parse(race.fetched_at));
+    const dayLabel = day === date ? "" : day.slice(5).replace("-", "/") + " ";
+    parts.push("公式取得 " + dayLabel + time + " JST");
+  }
+  if (manual) parts.push("手入力 " + manual + "頭を優先");
+  if (ended) parts.push("発走後の参考表示");
+  else if (date !== jstDate()) parts.push("開催日に自動更新");
+  else if (weightFetchFailed) parts.push("通信エラー・自動で再試行");
+  else parts.push("自動更新中");
+  panel.classList.toggle("is-complete", complete);
+  document.getElementById("weight-progress").textContent = "JRA公式馬体重　" + count + " / " + total + "頭";
+  document.getElementById("weight-detail").textContent = parts.join("　·　");
+  document.getElementById("weight-restore").hidden = !manual;
+}
+
+function applyLatestWeights() {
+  const ar = appState.activeRace;
+  if (!ar || ar.isPreset || appState.view !== "race" || document.hidden) return;
+  // Wait for edits to finish before rebuilding any input or ticket table.
+  if (document.activeElement?.matches("#view-race input")) return;
+  const next = withWeights(ar.race, ar.date, weightFeed);
+  if (next === ar.race) return;
+  const changed = next.horses.length !== ar.race.horses.length ||
+    next.horses.some((h, i) => h.hw !== ar.race.horses[i].hw || h.hwd !== ar.race.horses[i].hwd);
+  if (!changed) {
+    ar.race.fetched_at = next.fetched_at;
+    showWeightStatus();
+    return;
+  }
+  loadRaceIntoSimulator(next, ar.date, ar.jyo, false, { preserveOverrides: true });
+  showToast(next.horses.length !== ar.race.horses.length
+    ? "取消・除外を反映し、再計算しました" : "JRA公式の馬体重を更新しました");
+}
+
+function rememberWeights(feed) {
+  if (feed?.date !== jstDate() || !feed.races) return;
+  if (weightFeed?.date !== feed.date) weightFeed = { date: feed.date, races: {} };
+  for (const [rid, row] of Object.entries(feed.races)) {
+    if (!/^\d{12}$/.test(rid) || !Number.isFinite(Date.parse(row?.fetched_at))) continue;
+    const old = weightFeed.races[rid];
+    if (!old || Date.parse(row.fetched_at) > Date.parse(old.fetched_at)) weightFeed.races[rid] = row;
+  }
+}
+
+async function checkWeights(force = false) {
+  const ar = appState.activeRace;
+  if (document.hidden || appState.view !== "race" || !ar || ar.isPreset || ar.date !== jstDate()) return;
+  showWeightStatus();
+  const now = Date.now();
+  if (checkingWeights || (!force && now - lastWeightCheck < 55000)) return;
+  if (ar.race.result || now >= raceStart(ar.date, ar.race)) return;
+  checkingWeights = true;
+  lastWeightCheck = now;
+  try {
+    const feed = await fetchJson(weightURL + "?t=" + (force ? now : Math.floor(now / 60000)), { cache: "no-store" });
+    weightFetchFailed = !feed?.races;
+    rememberWeights(feed);
+    // If the fast file is delayed, also check the ordinary Pages racecards.
+    const latest = weightFeed?.races[ar.race.rid];
+    const age = latest ? now - Date.parse(latest.fetched_at) : Infinity;
+    if (age > 10 * 60000 && now - lastCardCheck >= 5 * 60000 &&
+        raceStart(ar.date, ar.race) - now <= 90 * 60000) {
+      lastCardCheck = now;
+      const today = await fetchJsonPayload("today_races", true);
+      const races = {};
+      for (const list of Object.values(today?.days?.[ar.date] || {})) {
+        for (const r of list) {
+          if (!r.fetched_at || r.result) continue;
+          races[r.rid] = {
+            dcn: r.dcn, time: r.time, fetched_at: r.fetched_at,
+            runners: r.horses.map(h => [h.u, h.hid, h.hw, h.hwd]),
+            scratched: (r.scratched || []).map(s => [s.u, s.reason]),
+          };
+        }
+      }
+      rememberWeights({ date: ar.date, races });
+    }
+    applyLatestWeights();
+  } finally {
+    checkingWeights = false;
+    showWeightStatus();
+  }
+}
+
 function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverrides = false } = {}) {
+  if (!isPreset) race = withWeights(race, raceDate, weightFeed);
   const prev = appState.activeRace;
   const sameRace = preserveOverrides && prev &&
     prev.date === raceDate && prev.jyo === jyo &&
-    prev.race?.rno === race.rno && Boolean(prev.isPreset) === Boolean(isPreset);
+    prev.race?.rid === race.rid && prev.race?.rno === race.rno && Boolean(prev.isPreset) === Boolean(isPreset);
 
   appState.activeRace = { race, date: raceDate, jyo, isPreset };
   if (sameRace) {
@@ -628,10 +738,11 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
   const nextBtn = sumEl.querySelector("#jra-next-race-btn");
   if (nextBtn) nextBtn.onclick = () => stepTo(nextIdx);
 
+  showWeightStatus();
   const statusEl = document.getElementById("today-race-status");
   statusEl.textContent = isPreset
     ? `過去重賞プリセット表示中（${raceDate} ${jyoName}${race.rno}R）`
-    : `JRA公式データ更新：${TODAY?.updated_at || "—"} ｜ ${jyoName}${race.rno}R（${race.horses.length}頭）を予測中`;
+    : `出馬表更新：${TODAY?.updated_at || "—"} ｜ ${jyoName}${race.rno}R（${race.horses.length}頭）を予測中`;
 
   debouncedRaceSim.cancel();
   lastJraSim = null;
@@ -641,6 +752,7 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
   }
   renderQuickWeightGrid();
   renderRaceSimulation();
+  checkWeights();
 }
 
 function renderQuickWeightGrid() {
@@ -686,6 +798,7 @@ function horseStyleMeta(snap) {
 }
 
 function updateJraModeBadge(pred, hwCount, hwTotal) {
+  showWeightStatus();
   const modeBadge = document.getElementById("race-model-mode");
   if (!modeBadge) return;
   const ver = MODEL?.version ?? 3;
@@ -1877,6 +1990,7 @@ function initScrollTopButton() {
 }
 
 function switchView(viewName) {
+  if (viewName !== "race" && location.hash === "#race") history.replaceState(null, "", location.pathname + location.search);
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
     p.classList.toggle("is-active", p.id === `view-${viewName}`);
@@ -1887,6 +2001,10 @@ function switchView(viewName) {
     btn.setAttribute("aria-selected", String(active));
   });
   flushView(viewName);
+  if (viewName === "race") {
+    applyLatestWeights();
+    checkWeights();
+  }
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 
@@ -1948,10 +2066,14 @@ async function fetchJsonPayload(name, bustCache = false, nowTs = Date.now()) {
   const fresh = bustCache || name === "today_races";
   const qs = fresh ? `?t=${nowTs}` : "";
   const opts = fresh ? { cache: "no-store" } : undefined;
+  return fetchJson(`./data/${name}.json${qs}`, opts);
+}
+
+async function fetchJson(url, opts) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const r = await fetch(`./data/${name}.json${qs}`, { ...opts, signal: controller.signal });
+    const r = await fetch(url, { ...opts, signal: controller.signal });
     return r.ok ? await r.json() : null;
   } catch {
     return null;
@@ -2053,6 +2175,7 @@ async function refreshAllData() {
     }
     flushView(appState.view);
 
+    checkWeights(true);
     const keptNote = (appState.weightOverrides.size || appState.oddsOverrides.size || appState.ticketOdds.size || appState.manualCond)
       ? "・手入力保持"
       : "";
@@ -2161,6 +2284,22 @@ async function init() {
       } catch {
         showToast("URLをアドレスバーに反映しました");
       }
+    };
+
+    setInterval(() => checkWeights(), 60000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        applyLatestWeights();
+        checkWeights();
+      }
+    });
+    document.getElementById("view-race").addEventListener("focusout", event => {
+      if (event.target.matches("input, select")) setTimeout(applyLatestWeights, 0);
+    });
+    document.getElementById("weight-restore").onclick = () => {
+      appState.weightOverrides.clear();
+      renderQuickWeightGrid();
+      renderRaceSimulation();
     };
 
     // View 2 controls
@@ -2288,6 +2427,7 @@ async function init() {
     document.getElementById("loading-state").hidden = true;
     document.getElementById("app-root").hidden = false;
 
+    if (location.hash === "#race") switchView("race");
     // Populate today_races once the background fetch finishes (if not already populated by manual refresh)
     todayPromise.then(today => {
       if (todayLoaded) return;

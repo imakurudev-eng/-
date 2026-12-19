@@ -1,0 +1,158 @@
+"""Collect JRA race-day weights from official racecards, without any result requests."""
+
+import argparse
+import gzip
+import json
+import subprocess
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import fetch_jra as jra
+from official import write_json
+
+CARDS = Path("jra/data/today_races.json")
+INTERVAL = 300
+LEAD = timedelta(minutes=75)
+
+
+def scheduled(day, card):
+    return datetime.fromisoformat(f"{day}T{card['time']}+09:00")
+
+
+def observation(day, card, parsed, fetched, body_sha):
+    """Require the same race and the full set of runners or explicit withdrawals."""
+    header, entries, _ = parsed
+    if (header["race_date"] != day or header["race_id"] != card["rid"]
+            or header["denma_cname"] != card["dcn"] or header["start_time"] != card["time"]):
+        return None
+    field = {h["u"]: h["hid"] for h in card["horses"]}
+    scratches = [[h["u"], h["reason"]] for h in header.get("scratched", [])]
+    runners = []
+    for horse in entries:
+        u, hid = horse["umaban"], horse["horse_id"]
+        if not hid or field.get(u) != hid:
+            return None
+        hw = horse["horse_weight"]
+        diff = horse["weight_diff"]
+        if hw is not None and not 340 <= hw <= 640:
+            return None
+        if diff is not None and (hw is None or abs(diff) > 150):
+            return None
+        runners.append([u, hid, hw, diff])
+
+    numbers = [r[0] for r in runners + scratches]
+    expected = set(field) | {h["u"] for h in card.get("scratched", [])}
+    if len(runners) < 2 or len(numbers) != len(expected) or set(numbers) != expected:
+        return None
+    return {
+        "dcn": card["dcn"], "time": card["time"], "fetched_at": fetched,
+        "deadline": header.get("deadline"), "body_sha256": body_sha,
+        "runners": runners, "scratched": scratches,
+    }
+
+
+def request_card(day, card):
+    page = jra.jra_request("/JRADB/accessD.html", card["dcn"], retries=2, pause=0.8)
+    if not page:
+        return None
+    fetched = jra._utc_now_iso()
+    parsed = jra.parse_jra_denma(card["dcn"], page)
+    if not parsed:
+        return None
+    return observation(day, card, parsed, fetched, jra._TLS.denma_body_sha)
+
+
+def due(start, now, previous):
+    if not now < start <= now + LEAD:
+        return False
+    if not previous or any(row[2] is None for row in previous["runners"]):
+        return True
+    # Check corrections and late withdrawals without requesting each race every cycle.
+    last = datetime.fromisoformat(previous["fetched_at"])
+    return any(last < start - timedelta(minutes=m) <= now for m in (25, 8))
+
+
+def update(day, cards, feed):
+    for card in cards:
+        start = scheduled(day, card)
+        previous = feed["races"].get(card["rid"])
+        if card.get("result") or not due(start, datetime.now(jra.JST), previous):
+            continue
+        try:
+            row = request_card(day, card)
+        except (ValueError, KeyError, IndexError) as exc:
+            print(f"::warning::Invalid JRA card {card['rid']}: {exc}")
+            continue
+        cutoff = min(start, scheduled(day, {"time": row["deadline"]})) if row and row["deadline"] else start
+        if not row or datetime.fromisoformat(row["fetched_at"]) >= cutoff:
+            print(f"::warning::No matching pre-race card for {card['rid']}")
+            continue
+        if previous:
+            # Never resurrect a withdrawn runner or replace known weights with blanks.
+            if not {r[0] for r in row["runners"]} <= {r[0] for r in previous["runners"]}:
+                continue
+            known = {r[0] for r in previous["runners"] if r[2] is not None}
+            if row["scratched"] == previous["scratched"] and any(
+                u in known and hw is None for u, _, hw, _ in row["runners"]
+            ):
+                continue
+        feed["races"][card["rid"]] = row
+        print(card["rid"], row["fetched_at"], sum(r[2] is not None for r in row["runners"]),
+              "/", len(row["runners"]), flush=True)
+
+
+def publish(path, feed):
+    if len(gzip.compress(json.dumps(feed).encode())) >= 500 * 1024:
+        raise ValueError("Weight file exceeds the publication budget")
+    write_json(path, feed)
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(path.parent), *args], check=True)
+
+    git("add", "weights.json")
+    git("commit", "-m", f"JRA racecard weights {feed['date']} [skip ci]")
+    git("push", "origin", "HEAD:refs/heads/jra-weights")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--publish", type=Path, required=True, help="Dedicated jra-weights checkout")
+    parser.add_argument("--once", action="store_true")
+    args = parser.parse_args()
+    path = args.publish / "weights.json"
+    feed = json.loads(path.read_bytes())
+    day = datetime.now(jra.JST).date().isoformat()
+    program = json.loads(CARDS.read_bytes())["days"].get(day, {})
+    cards = sorted((r for races in program.values() for r in races if r.get("time") and r.get("dcn")),
+                   key=lambda r: r["time"])
+    if not cards:
+        print("No JRA races published for today.")
+        return
+    if feed["date"] != day:
+        feed = {"date": day, "races": {}}
+    now = datetime.now(jra.JST)
+    if args.once and not any(due(scheduled(day, r), now, None) for r in cards):
+        # A manually requested smoke check outside racing hours does not publish late data.
+        row = request_card(day, cards[0])
+        if not row:
+            raise RuntimeError("JRA weight parser check failed")
+        print("Official card check:", cards[0]["rid"], len(row["runners"]), "runners")
+        return
+    if now < scheduled(day, cards[0]) - LEAD - timedelta(minutes=45):
+        return
+
+    stop = time.monotonic() + 3 * 3600
+    while datetime.now(jra.JST) < scheduled(day, cards[-1]) and time.monotonic() < stop:
+        cycle = time.monotonic()
+        before = feed["races"].copy()
+        update(day, cards, feed)
+        if feed["races"] != before:
+            publish(path, feed)
+        if args.once or jra._RATE_BLOCKED:
+            return
+        time.sleep(max(1, cycle + INTERVAL - time.monotonic()))
+
+
+if __name__ == "__main__":
+    main()
