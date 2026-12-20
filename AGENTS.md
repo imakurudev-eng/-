@@ -1,0 +1,45 @@
+# Agent Collaboration Guide (Codex / Gemini Shared)
+
+作業開始前に必ず以下を確認し、完了後に `docs/WORKLOG.md` を更新してください。
+
+## 1. 開始前チェック
+1. `git fetch origin main` で最新 `main` を確認し、並行作業のコミットを取り込んでから編集する。
+2. `docs/WORKLOG.md` の先頭（現在の本番状態・固定ピン・保留事項・直近ログ）を確認し、既に修正・実装済みの項目を再実装したり上書きしない。
+3. 特に `boatrace/app.js` / `boatrace/forecast-records.mjs` は競合しやすいため、ファイル全体を上書きせず差分統合する。
+
+## 2. 絶対に守る制約
+- 無料運用・登録不要・静的 GitHub Pages を維持（有料API・外部サーバー不可）。
+- ルートの `index.html`、`eva/`、および `race-records` ブランチの過去予測記録を破壊・遡及変更しない。
+- 公開 JSON は各 gzip 500 KiB 未満（`boatrace/data/racer_features.json` は 320 KiB 未満）。
+- Python ↔ JavaScript の確率差は `< 1e-9` を厳守（許容誤差やテスト閾値の緩和禁止）。
+- モデル精度・数値精度・既存機能を犠牲にした軽量化を禁止。
+- 未検証候補（例: BOATRATE v7）を昇格条件達成前に本番昇格させない（現行本番: BOATRATE v6 / TURFRATE v3）。
+- 固定ピンや凍結済みプロトコルを変更しない:
+  - `scripts/shadow/capture.py` (`PINS`、`boatrace/frozen/race-model-v6.mjs`、`jra/frozen/race-model-v3.mjs`)
+  - `scripts/shadow/v7-protocol.json`（試験期間 `2026-12-22`〜`2027-01-20` JST 開始後は変更禁止）
+
+## 3. 最低限の回帰確認コマンド
+変更領域に応じて以下を実行し、結果を `docs/WORKLOG.md` に記録する。
+
+```bash
+# 構文・配信サイズ・単体テスト
+for f in boatrace/*.js boatrace/*.mjs jra/*.js jra/*.mjs; do node --check "$f"; done
+python3 scripts/check_web_size.py
+PUBLIC_SITE=.work/pages-check node --test scripts/test_*.mjs scripts/jra/test_*.mjs
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 -m unittest discover -s scripts/jra -p 'test_*.py'
+python3 -m unittest discover -s scripts/shadow -p 'test_*.py'
+
+# 実データパリティ・モバイルUI/障害注入・メモリ回帰
+python3 scripts/verify_boat_real_parity.py --work .work/real-parity --model boatrace/data/model_params.json
+python3 scripts/verify_boat_real_parity.py --work .work/real-parity --model scripts/shadow/v7-model.json
+python3 scripts/check_boat_browser.py --site .work/pages-check --race-json .work/real-parity/20261220.json --width 390
+python3 scripts/check_mobile_memory.py --site .work/pages-check --records .work/race-records-check --day 2026-12-20
+```
+
+## 4. 主要ドキュメント
+- `docs/WORKLOG.md` — 最新の稼働状態・共同作業ログ・引き継ぎメモ
+- `docs/audit-fixes-2026-12-21.md` — P0-1〜P1-2監査修正の実測値と再現手順
+- `docs/mobile-memory-2026-12-21.md` — モバイルメモリ最適化（`11f7ea34`）の実測値と再現手順
+- `docs/boatrate-phases.md` — フェーズ実装・検証・ロールバック手順
+- `docs/race-shadow.md` / `docs/race-records.md` — シャドウ検証・公開予想実績の仕様
