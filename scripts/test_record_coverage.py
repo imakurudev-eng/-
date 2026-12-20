@@ -13,6 +13,8 @@ class CoverageTest(unittest.TestCase):
     day = "2026-12-20"
 
     def setUp(self):
+        # GitHub interprets ::warning:: on stdout as a real production incident.
+        self.log = self.enterContext(patch("race_records.print"))
         self.ledger = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.folder = self.ledger / "observations" / "jra" / self.day
         self.folder.mkdir(parents=True)
@@ -80,6 +82,7 @@ class CoverageTest(unittest.TestCase):
         with patch("race_records.matching_pages", side_effect=error(503)):
             self.assertEqual(verified_files("jra", [], reasons), {})
         self.assertEqual(reasons["06-2"], "capture_failed")
+        self.assertIn("Pages verification deferred", self.log.call_args.args[0])
 
     @patch("race_records.time.sleep")
     def test_outage_and_normal_day_change(self, _sleep):
