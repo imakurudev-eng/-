@@ -1,4 +1,5 @@
 """Regression tests for refreshing and archiving official result evidence."""
+from datetime import datetime
 import json
 from pathlib import Path
 import tempfile
@@ -104,3 +105,17 @@ class OutcomeRetentionTest(unittest.TestCase):
         self.assertEqual(merge_outcomes(before, partial), before)
         refund = {"01-2": {**partial["01-2"], "special": True}}
         self.assertEqual(merge_outcomes(before, refund)["01-2"]["pays"], {})
+
+    def test_result_feed_is_only_for_settlement_and_checks_runner_ids(self):
+        from race_records import verified_live_results
+        races = self.racecard["days"][self.day]
+        card = races["06"][0]
+        card["horses"] = [{"u": n, "hid": hid} for n, hid in self.result["starters"]]
+        row = {"result": self.result, "venue": "06", "number": 1,
+               "fetched_at": self.day + "T03:00:00Z", "body_sha256": "a"*64}
+        feed = {"date": self.day, "races": {card["rid"]: row}}
+        with patch("race_records.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat("2026-12-20T04:00Z")
+            self.assertEqual(verified_live_results(self.day, races, feed)[self.key]["pays"], {"14-9-6": 13300})
+            card["horses"][0]["hid"] = "other"
+            self.assertEqual(verified_live_results(self.day, races, feed), {})

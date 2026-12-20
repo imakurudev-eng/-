@@ -7,7 +7,10 @@ from pathlib import Path
 import subprocess
 import time
 
-import fetch_jra as jra
+if __package__:
+    from . import fetch_jra as jra
+else:
+    import fetch_jra as jra
 from official import write_json
 
 CARDS = Path("jra/data/today_races.json")

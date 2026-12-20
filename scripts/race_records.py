@@ -360,7 +360,8 @@ def jra_outcomes(day, races=None):
                 "rid": card["rid"], "ids": sorted(result["starters"]), "special": result["exception"],
                 "start": at(day, result["time"]).isoformat(),
                 "podium": sorted([p["fin"], p["u"]] for p in result["podium"]),
-                "pays": pays, "source": source, "result_sha256": sha(canonical(result)), "seen_at": iso_now(),
+                "pays": pays, "source": source, "result_sha256": sha(canonical(result)),
+                "seen_at": card.get("result_fetched_at") or card.get("fetched_at") or iso_now(),
             }
     return outcomes
 
@@ -408,11 +409,41 @@ def merge_outcomes(previous, incoming):
     return merged
 
 
-def cache_jra_outcomes(ledger):
+def verified_live_results(day, venues, feed):
+    """Read the post-race channel only in the settlement process."""
+    from jra.live_results import valid_result
+
+    verified = {}
+    if feed.get("date") != day or not isinstance(feed.get("races"), dict):
+        return {}
+    for venue, cards in venues.items():
+        for card in cards:
+            row = feed["races"].get(card["rid"])
+            if not row:
+                continue
+            try:
+                result = row["result"]
+                stamp = row["fetched_at"]
+                if (row["venue"] != venue or row["number"] != card["rno"]
+                        or not valid_result(day, venue, card, result)
+                        or not at(day, result["time"]) <= instant(stamp) <= datetime.now(UTC)
+                        or not re.fullmatch(r"[a-f0-9]{64}", row["body_sha256"])):
+                    continue
+                fresh = jra_outcomes(day, {venue: [{**card, "result": result, "result_fetched_at": stamp}]})
+                for key, data in fresh.items():
+                    verified[key] = {**data, "body_sha256": row["body_sha256"]}
+            except (KeyError, AttributeError, TypeError, ValueError, IndexError):
+                print("::warning::Ignoring invalid result for", card["rid"])
+    return verified
+
+
+def cache_jra_outcomes(ledger, feed=None):
     """Retain official results even after a date rolls off the public racecard."""
     for day, venues in read_app("jra", "today_races").get("days", {}).items():
         day = date.fromisoformat(day).isoformat()
         fresh = jra_outcomes(day, venues)
+        if feed:
+            fresh = merge_outcomes(fresh, verified_live_results(day, venues, feed))
         if not fresh:
             continue
         path = ledger / "results" / "jra" / f"{day}.json"
@@ -614,12 +645,15 @@ def main():
     parser.add_argument("mode", choices=["capture", "settle", "outcomes"])
     parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--app", choices=APPS)
+    parser.add_argument("--results", type=Path, help="Official JRA feed, only used during settlement")
     extra = parser.add_mutually_exclusive_group()
     extra.add_argument("--quick", action="store_true", help="Today only, reuse any archived BOAT results")
     extra.add_argument("--retry-day", type=date.fromisoformat, help="Also reconcile an older observation date")
     args = parser.parse_args()
     day = datetime.now(JST).date().isoformat()
     if args.mode == "settle":
+        if args.results:
+            cache_jra_outcomes(args.ledger, json.loads(args.results.read_bytes()))
         settle(args.ledger, day, quick=args.quick, retry_day=str(args.retry_day) if args.retry_day else None)
     elif args.mode == "outcomes":
         cache_jra_outcomes(args.ledger)

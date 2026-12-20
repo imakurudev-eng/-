@@ -121,6 +121,12 @@ jobs:
         run: |
           ledger=.work/race-records
           options=()
+          if gh api -H "Accept: application/vnd.github.raw+json" \
+            "repos/$GITHUB_REPOSITORY/contents/results.json?ref=jra-results" > "$RUNNER_TEMP/finish.json"; then
+            options+=(--results "$RUNNER_TEMP/finish.json")
+          else
+            echo "::warning::Result feed unavailable. Using stored JRA results."
+          fi
           if [[ "$FULL" != true ]]; then options+=(--quick); fi
           if [[ -n "$RETRY_DAY" ]]; then options+=(--retry-day "$RETRY_DAY"); fi
           python scripts/race_records.py settle --ledger "$ledger" "${options[@]}"
