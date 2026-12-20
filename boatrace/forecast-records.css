@@ -1,0 +1,124 @@
+/* Keep statistics readable with both the marine and the turf palettes. */
+body[data-app="jra"] {
+  --bg: #f5f8f6;
+  --navy: #0d4f35;
+  --teal: #116b55;
+  --teal-soft: #e6f4ef;
+}
+[data-theme="dark"] body[data-app="jra"] {
+  --bg: #141e1b;
+  --navy: #4bcc9b;
+  --teal: #5ad9b9;
+  --teal-soft: #183e34;
+}
+[data-theme="dark"] { color-scheme: dark; }
+.records-wrap { width: min(960px, 100% - 32px); margin-inline: auto; overflow-wrap: anywhere; }
+.records-header { background: var(--surface); border-bottom: 1px solid var(--border); padding-block: 12px; }
+.records-row, .filters, .sports, .evidence, .value-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.records-row, .value-row { justify-content: space-between; }
+.records-wrap a:not(.brand) { color: var(--teal); text-underline-offset: 3px; font-size: 14px; font-weight: 600; }
+.heading { margin: 24px 0 18px; }
+h1, h2, h3 { margin: 0; line-height: 1.4; }
+h1 { font-size: 26px; }
+h2 { font-size: 17px; }
+h3 { font-size: 14px; margin: 0 0 10px; }
+p, .records-row > span, #records-updated, .filters label, .value-row span, #records-rates span {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+p { margin: 10px 0 0; }
+p:empty { margin: 0; }
+#records-status { margin: 6px 0 15px; }
+.sports { gap: 0; padding: 3px; border-radius: 10px; background: var(--surface-subtle); }
+.sports a { min-width: 74px; padding: 9px; text-align: center; text-decoration: none; border-radius: 8px; }
+.records-wrap .sports [aria-current="page"] { background: var(--navy); color: var(--navy-ink); }
+.filters label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+#records-updated { margin-inline-start: auto; }
+.records-wrap .mini-select, .records-wrap .chip-btn { min-height: 42px; font-size: 14px; color: var(--ink); }
+#records-metrics { display: grid; gap: 16px; }
+#records-counts, #records-rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 12px;
+}
+#records-counts .value-row { gap: 8px; }
+#records-counts .chosen span, #records-counts .chosen strong { color: var(--teal); font-weight: 700; }
+#records-counts .chosen { border-bottom: 2px solid var(--teal); }
+#records-reasons button { margin-top: 8px; }
+.score { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
+#records-rates > div { flex: 1; }
+#records-rates strong, .roi strong { display: block; color: var(--navy); font-size: clamp(22px, 3.5vw, 28px); }
+#records-calibration, #records-returns .value-row:last-child {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.comparison {
+  display: grid;
+  grid-template-columns: 6em 1fr 5em;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  margin-top: 6px;
+}
+.comparison strong { text-align: right; }
+.bar, .bar div { height: 9px; background: var(--surface-hover); border-radius: 6px; }
+.bar div { background: var(--ink-3); }
+.comparison + .comparison .bar div { background: var(--teal); }
+#records-returns .value-row { margin-top: 12px; }
+#records-returns .roi { margin-bottom: 16px; }
+#records-returns .value-row:not(.roi) { min-height: 28px; }
+#records-modes table { border-collapse: collapse; width: 100%; font-size: 14px; margin-top: 12px; }
+#records-modes :is(th, td) { text-align: right; padding: 8px 4px; }
+#records-modes th:first-child { text-align: left; }
+#records-modes tr { border-bottom: 1px solid var(--border); }
+#records-modes thead { color: var(--ink-2); }
+#records-detail details { border-top: 1px solid var(--border); }
+#records-detail details:first-child { margin-top: 12px; }
+#records-detail summary { cursor: pointer; padding: 13px 0; font-size: 14px; }
+.race summary span { float: right; color: var(--ink-2); }
+.race summary span.hit { color: var(--up); font-weight: 700; }
+.race-info { padding-bottom: 16px; }
+.race-info p:first-child { margin-top: 0; }
+.race-info p { margin-top: 5px; }
+.tickets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(158px, 100%), 1fr));
+  gap: 4px 8px;
+  padding: 0;
+  margin-block: 12px;
+  list-style-position: inside;
+  font-size: 13px;
+}
+.tickets li { padding: 5px 8px; background: var(--bg); border-radius: 5px; }
+.tickets li::marker, .tickets li span { color: var(--ink-2); }
+.tickets li span { float: right; }
+.tickets .ticket-hit { background: var(--teal-soft); outline: 1px solid var(--teal); }
+.evidence { margin-top: 10px; }
+.missing .value-row { padding: 6px 0; font-size: 13px; }
+footer { padding: 22px 0 48px; }
+@media (max-width: 720px) {
+  .score { grid-template-columns: 1fr; }
+  .filters { align-items: start; gap: 7px 12px; }
+  #records-updated { width: 100%; }
+  .filters label { align-items: start; flex-direction: column; gap: 4px; }
+  #records-modes table { font-size: 12px; }
+  #records-modes :is(th, td) { padding-inline: 2px; }
+  .records-wrap .card-pad { padding: 16px; }
+}
+@media (max-width: 420px) {
+  .records-wrap { width: calc(100% - 24px); }
+  .heading { margin-top: 16px; }
+  h1 { font-size: 22px; }
+  h2 { font-size: 16px; }
+  .sports a { min-width: 64px; }
+  .records-wrap .mini-select { padding-inline: 5px; font-size: 13px; }
+  #records-modes tbody th { white-space: nowrap; }
+  #records-counts .value-row { width: 100%; justify-content: space-between; }
+}

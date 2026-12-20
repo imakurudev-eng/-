@@ -1,6 +1,16 @@
 name: Standard race forecast records
 on:
   workflow_dispatch:
+    inputs:
+      trigger:
+        type: choice
+        description: Capture both sports or a timely weight update
+        options: [all, weights]
+        default: all
+      retry_day:
+        type: string
+        description: Optional additional result date (YYYY-MM-DD)
+        required: false
   schedule:
     - cron: '13,43 0-12 * * *'
     - cron: '15 14,23 * * *'
@@ -42,11 +52,21 @@ jobs:
         with:
           node-version: '22'
       - name: Verify cutoff and settlement rules
-        run: python -m unittest discover -s scripts -p test_race_records.py
+        run: |
+          python -m unittest discover -s scripts -p test_race_records.py
+          python -m unittest discover -s scripts -p test_record_coverage.py
+          python -m unittest discover -s scripts -p test_outcome_retention.py
       - name: Publish forecasts before scoring
+        env:
+          TRIGGER: ${{ inputs.trigger }}
         run: |
           ledger=.work/race-records
-          for app in boatrace jra; do
+          apps=(jra)
+          if [[ "$TRIGGER" != weights ]]; then
+            apps+=(boatrace)
+            python scripts/race_records.py outcomes --ledger "$ledger"
+          fi
+          for app in "${apps[@]}"; do
             status=0
             python scripts/race_records.py capture --app "$app" --ledger "$ledger" || status=$?
             if [[ "$status" != 0 && "$status" != 75 ]]; then exit "$status"; fi
@@ -61,7 +81,10 @@ jobs:
 
   settle:
     needs: record
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '15 14,23 * * *'
+    if: inputs.trigger != 'weights'
+    env:
+      FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '15 14,23 * * *' }}
+      RETRY_DAY: ${{ inputs.retry_day }}
     permissions:
       contents: write
       actions: read
@@ -80,13 +103,17 @@ jobs:
         with:
           python-version: '3.12'
       - name: Load BOAT RACE official archives
+        if: env.FULL == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lhasa
       - name: Grade published forecasts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ledger=.work/race-records
-          python scripts/race_records.py settle --ledger "$ledger"
+          options=()
+          if [[ "$FULL" != true ]]; then options+=(--quick); fi
+          if [[ -n "$RETRY_DAY" ]]; then options+=(--retry-day "$RETRY_DAY"); fi
+          python scripts/race_records.py settle --ledger "$ledger" "${options[@]}"
           git -C "$ledger" config user.name 'github-actions[bot]'
           git -C "$ledger" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git -C "$ledger" add .

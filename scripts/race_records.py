@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from official import JST, write_json
@@ -49,7 +49,8 @@ def canonical(value):
 
 
 def checked_write(path, value):
-    if len(gzip.compress(canonical(value) + b"\n", mtime=0)) >= 500 * 1024:
+    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    if len(gzip.compress(raw, mtime=0)) >= 500 * 1024:
         raise ValueError(f"Publication exceeds gzip limit: {path}")
     write_json(path, value)
 
@@ -65,9 +66,10 @@ def matching_pages(app, names):
     hashes = {}
     for name in names:
         local = (ROOT / app / name).read_bytes()
-        if url_bytes(PAGES + app + "/" + name) != local:
+        version = sha(local)
+        if url_bytes(PAGES + app + "/" + name + "?v=" + version[:16]) != local:
             raise ValueError(f"{app}/{name}: waiting for matching Pages publication")
-        hashes[name] = sha(local)
+        hashes[name] = version
     return hashes
 
 
@@ -84,7 +86,7 @@ def number_one(win, top, ids):
     last = 1.0
     for code, p in top:
         legs = set(code.split("-"))
-        if len(legs) != 3 or not legs <= numbers or code in seen or not 0 <= p <= last:
+        if code.count("-") != 2 or len(legs) != 3 or not legs <= numbers or code in seen or not 0 <= p <= last:
             raise ValueError("Invalid forecast tickets")
         seen.add(code)
         last = p
@@ -97,108 +99,187 @@ def number_one(win, top, ids):
 def make_forecast(day, venue, number, ids, rid, data, evidence, seen, official):
     scheduled = at(day, data["time"])
     limit = scheduled - timedelta(minutes=10 if rid is None else 15)
-    if data.get("deadline"):
-        deadline = at(day, data["deadline"])
-        if limit >= deadline:
-            return None
-    if not instant(data["stamp"]) <= instant(seen) <= instant(iso_now()) <= limit:
+    deadline = at(day, data["deadline"]) if data.get("deadline") else None
+    predicted = iso_now()
+    if deadline and limit >= deadline:
         return None
-    return {
+    if not instant(data["stamp"]) <= instant(seen) <= instant(predicted) <= limit:
+        return None
+
+    def summary(scores):
+        return {"top1": number_one(scores["win"], scores["top"], ids),
+                "top15": scores["top"], "mass": sum(p for _, p in scores["top"])}
+
+    forecast = {
         "venue": venue, "number": number, "rid": rid, "ids": ids,
-        "start": scheduled.isoformat(), "deadline": at(day, data["deadline"]).isoformat() if data.get("deadline") else None,
-        "cutoff": limit.isoformat(), "fetched": data["stamp"], "predicted": iso_now(), "mode": data["mode"],
+        "start": scheduled.isoformat(), "deadline": deadline.isoformat() if deadline else None,
+        "cutoff": limit.isoformat(), "fetched": data["stamp"], "predicted": predicted, "mode": data["mode"],
         "weights": data.get("weights"), "official": official, "body_sha": data.get("body"),
-        "input_sha": sha(canonical(evidence)), "top1": number_one(data["win"], data["top"], ids),
-        "top15": data["top"], "mass": sum(p for _, p in data["top"]),
+        "input_sha": sha(canonical(evidence)), **summary(data),
     }
+    if data.get("missing_history"):
+        forecast["missing_history"] = data["missing_history"]
+    if rid:
+        forecast["weight_source"] = data["weight_source"]
+        forecast["feed_unavailable"] = data["feed_unavailable"]
+        if data["mode"] == "live" and data["weights"] == len(ids) and data.get("pre") and data.get("body"):
+            forecast["pre"] = summary(data["pre"])
+    return forecast
 
 
-def capture_boat(day):
+def verified_files(app, names, reasons):
+    """Preserve the published target list on a temporary Pages failure, never score mixed versions."""
+    try:
+        return matching_pages(app, names)
+    except (OSError, ValueError) as exc:
+        print(f"::warning::Pages verification deferred: {exc}", flush=True)
+        for key in reasons:
+            reasons[key] = "version_mismatch"
+        return {}
+
+
+def capture_boat(day, reasons=None):
+    if reasons is None:
+        reasons = {}
     program = read_app("boatrace", "today_races")
     if program["date"] != day:
         return None
-    board = read_app("boatrace", "program_scores")
+    cards = {(v, r[0]): r for v, rows in program["venues"].items() for r in rows}
+    for v, n in sorted(cards):
+        reasons[f"{v}-{n}"] = "no_score"
+    targets = list(reasons)
     names = ["data/today_races.json", "data/program_scores.json", "data/model_params.json",
              "data/boatrace_data.json", "data/local_affinity.json", "data/local_course_counts.json",
              "data/racer_features.json", "race-model.mjs"]
-    hashes = matching_pages("boatrace", names)
+    hashes = verified_files("boatrace", names, reasons)
     seen = iso_now()
-    history = max(read_app("boatrace", "boatrace_data")["meta"]["to"], read_app("boatrace", "local_affinity")["_as_of"],
+    if not hashes:
+        return seen, None, hashes, {}, targets
+    board = read_app("boatrace", "program_scores")
+    base = read_app("boatrace", "boatrace_data")
+    history = max(base["meta"]["to"], read_app("boatrace", "local_affinity")["_as_of"],
                   read_app("boatrace", "local_course_counts")["as_of"], read_app("boatrace", "racer_features")["as_of"])
-    cards = {(v, r[0]): r for v, rows in program["venues"].items() for r in rows}
+    if (board["date"] != day or program["fetched_at"] != board["fetched_at"]
+        or board["model_sha256"] != hashes["data/model_params.json"]
+        or history != board["features_as_of"] or history >= day or board["model_as_of"] >= day
+        or not instant(program["fetched_at"]) <= instant(board["generated_at"]) <= instant(seen)):
+        reasons.update(dict.fromkeys(targets, "version_mismatch"))
+        return seen, history, hashes, {}, targets
+
+    known = {r[0] for r in base["racers"]}
+    scores = {(r["venue"], r["number"]): r for r in board["races"]}
     forecasts = {}
-    if (board["date"] == day and program["fetched_at"] == board["fetched_at"]
-        and board["model_sha256"] == hashes["data/model_params.json"]
-        and history == board["features_as_of"] and history < day and board["model_as_of"] < day
-        and instant(program["fetched_at"]) <= instant(board["generated_at"]) <= instant(seen)):
-        for row in board["races"]:
-            venue, number = row["venue"], row["number"]
-            card = cards.get((venue, number))
-            if not card or not card[1] or [e[1] for e in card[3]] != row["ids"]:
-                continue
-            ids = [[e[0], e[1]] for e in card[3]]
-            data = {**row, "time": card[1], "deadline": card[1], "stamp": program["fetched_at"], "mode": "pre"}
-            forecast = make_forecast(day, venue, number, ids, None, data, card, seen, True)
-            if forecast:
-                forecasts[f"{venue}-{number}"] = forecast
-    return seen, history, hashes, forecasts, [f"{v}-{n}" for v, n in sorted(cards)]
+    for (venue, number), card in cards.items():
+        key = f"{venue}-{number}"
+        row = scores.get((venue, number))
+        if not row:
+            if any(e[1] not in known for e in card[3]):
+                reasons[key] = "no_history"
+            continue
+        ids = [[e[0], e[1]] for e in card[3]]
+        if (not card[1] or [u for u, _ in ids] != list(range(1, 7))
+            or len(set(row["ids"])) != 6 or [i for _, i in ids] != row["ids"]):
+            reasons[key] = "invalid_card"
+            continue
+        data = {**row, "time": card[1], "deadline": card[1], "stamp": program["fetched_at"], "mode": "pre"}
+        forecast = make_forecast(day, venue, number, ids, None, data, card, seen, True)
+        if forecast:
+            forecasts[key] = forecast
+            del reasons[key]
+        else:
+            reasons[key] = "late"
+    return seen, history, hashes, forecasts, targets
 
 
-def capture_jra(day):
+def jra_exclusion(card, day, now, latest_history):
+    if card.get("scratched"):
+        return "scratched"
+    if card.get("result"):
+        return "already_finished"
+    if latest_history >= day or not card.get("history_before") or card["history_before"] > day:
+        return "history"
+    if not card.get("time") or not card.get("fetched_at") or not card.get("biases"):
+        return "invalid_card"
+    horses = card["horses"]
+    if (not all(h.get("snap") and h.get("hid") for h in horses)
+        or len({h["hid"] for h in horses}) != len(horses)
+        or len({h["u"] for h in horses}) != len(horses)):
+        return "invalid_card"
+    if now > at(day, card["time"]) - timedelta(minutes=15):
+        return "late"
+    return None
+
+
+def weight_feed(day, hashes):
+    # Same public feed as the browser. A fresh URL avoids missing a just-pushed observation.
+    try:
+        raw = url_bytes(f"{WEIGHTS}?t={int(datetime.now(UTC).timestamp() * 1000)}")
+        feed = json.loads(raw)
+        if (not isinstance(feed, dict) or not isinstance(feed.get("date"), str)
+                or date.fromisoformat(feed["date"]) > date.fromisoformat(day)
+                or not isinstance(feed.get("races"), dict)):
+            return None
+        hashes["weights.json"] = sha(raw)
+        return feed if feed["date"] == day else {"date": day, "races": {}}
+    except (OSError, ValueError) as exc:
+        print(f"::warning::JRA weight feed unavailable, scoring published cards: {exc}", flush=True)
+        return None
+
+
+def capture_jra(day, reasons=None):
+    if reasons is None:
+        reasons = {}
     raw_cards = read_app("jra", "today_races").get("days", {}).get(day)
     if not raw_cards:
         return None
-    hashes = matching_pages("jra", ["data/today_races.json", "data/model_params.json", "data/jra_data.json",
-                                   "race-model.mjs", "live-weights.mjs"])
+    targets = {f"{v}-{card['rno']}": (v, card) for v, rows in sorted(raw_cards.items()) for card in rows
+               if card["surf"] in ("芝", "ダート") and 5 <= len(card["horses"]) <= 18}
+    reasons.update(dict.fromkeys(targets, "invalid_card"))
+    hashes = verified_files("jra", ["data/today_races.json", "data/model_params.json", "data/jra_data.json",
+                                    "race-model.mjs", "live-weights.mjs"], reasons)
+    if not hashes:
+        return iso_now(), None, hashes, {}, list(targets)
     history = read_app("jra", "jra_data")["meta"]["to"]
     model_end = read_app("jra", "model_params")["as_of"]
-    targets, work = [], []
+    work = []
     now = datetime.now(UTC)
-    for venue, rows in sorted(raw_cards.items()):
-        for card in rows:
-            if card["surf"] not in ("芝", "ダート") or not 5 <= len(card["horses"]) <= 18:
-                continue
-            key = f"{venue}-{card['rno']}"
-            targets.append(key)
-            if (history >= day or model_end >= day or card.get("scratched")
-                or card.get("result") or not card.get("time") or not card.get("fetched_at")
-                or not card.get("biases") or not card.get("history_before") or card["history_before"] > day
-                or not all(h.get("snap") and h.get("hid") for h in card["horses"])
-                or now > at(day, card["time"]) - timedelta(minutes=15)):
-                continue
-            if len({h["hid"] for h in card["horses"]}) == len(card["horses"]):
-                work.append((key, venue, card))
-    seen = iso_now()
+    for key, (venue, card) in targets.items():
+        reason = jra_exclusion(card, day, now, max(history, model_end))
+        if reason:
+            reasons[key] = reason
+        else:
+            work.append((key, venue, card))
     if not work:
-        return seen, history, hashes, {}, targets
+        return iso_now(), history, hashes, {}, list(targets)
 
-    try:
-        feed_bytes = url_bytes(WEIGHTS)
-        feed = json.loads(feed_bytes)
-        hashes["weights.json"] = sha(feed_bytes)
-    except (OSError, ValueError) as exc:
-        print(f"::warning::JRA weight feed unavailable: {exc}", flush=True)
-        return seen, history, hashes, {}, targets
+    feed = weight_feed(day, hashes)
     seen = iso_now()
-    cards = [card for _, _, card in work]
-    payload = {"cards": cards, "feed": feed, "day": day, "now": seen}
+    payload = {"cards": [card for _, _, card in work], "feed": feed, "day": day, "now": seen}
     out = subprocess.check_output(["node", "scripts/forecast_jra.mjs"], input=canonical(payload), cwd=ROOT)
     forecasts = {}
     for (key, venue, card), data in zip(work, json.loads(out), strict=True):
         if data is None:
+            source = feed["races"].get(card["rid"]) if feed else None
+            reasons[key] = "scratched" if isinstance(source, dict) and source.get("scratched") else "invalid_card"
             continue
         ids = [[h["u"], h["hid"]] for h in card["horses"]]
-        proof = bool(data["deadline"] and data["body"])
-        evidence = [card["rid"], hashes, data["stamp"], data["body"]]
+        proof = bool(data.get("deadline") and data.get("body"))
+        data["feed_unavailable"] = feed is None
+        evidence = [card["rid"], hashes, data["stamp"], data.get("body")]
         forecast = make_forecast(day, venue, card["rno"], ids, card["rid"], data, evidence, seen, proof)
         if forecast:
             forecasts[key] = forecast
-    return seen, history, hashes, forecasts, targets
+            del reasons[key]
+        else:
+            reasons[key] = "late"
+    return seen, history, hashes, forecasts, list(targets)
 
 
 def capture(ledger, day, app, run_id, attempt):
-    result = capture_boat(day) if app == "boatrace" else capture_jra(day)
+    reasons = {}
+    result = capture_boat(day, reasons) if app == "boatrace" else capture_jra(day, reasons)
     if result is None:
+        print(f"{app}: no published racecard for {day}")
         return
     seen, history, hashes, forecasts, targets = result
     rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -206,9 +287,10 @@ def capture(ledger, day, app, run_id, attempt):
     if path.exists():
         raise ValueError("Observation already exists")
     checked_write(path, {"day": day, "app": app, "commit": rev, "run": run_id, "attempt": attempt,
-                         "seen": seen, "hashes": hashes, "history": history,
+                         "seen": seen, "hashes": hashes, "history": history, "reasons": reasons,
                          "targets": sorted(set(targets)), "forecasts": forecasts})
-    print(f"{app}: {len(forecasts)}/{len(targets)} observed in time")
+    live = sum(f["mode"] == "live" for f in forecasts.values())
+    print(f"{app}: {len(forecasts)}/{len(targets)} candidates, {live} LIVE, skipped={dict(Counter(reasons.values()))}")
 
 
 def boat_outcomes(day):
@@ -232,23 +314,95 @@ def boat_outcomes(day):
     return outcomes
 
 
-def jra_outcomes(day):
+def jra_outcomes(day, races=None):
+    from jra.fetch_jra import cname_to_race_id
+
     outcomes = {}
-    races = read_app("jra", "today_races").get("days", {}).get(day, {})
+    if races is None:
+        races = read_app("jra", "today_races").get("days", {}).get(day, {})
     for venue, rows in races.items():
         for card in rows:
             result = card.get("result")
-            if not result or "starters" not in result:
+            if not result or not result.get("starters") or not result.get("time"):
                 continue
-            payouts = result["payouts"].get("3連単", [])
+            source = result.get("result_cname") or ""
+            identity = cname_to_race_id(source)
+            if (not source.startswith("pw01sde") or not identity or
+                    identity[:3] != (card["rid"], day, venue) or identity[-1] != card["rno"]):
+                print(f"::warning::JRA result identity mismatch: {day} {venue}-{card['rno']}")
+                continue
+            payouts = (result.get("payouts") or {}).get("3連単") or []
+            # Normal settlements require a unique amount. A dict alone would hide duplicates.
+            pays = {}
+            if len(payouts) == 1:
+                payout = payouts[0]
+                if payout.get("c") and type(payout.get("p")) is int and payout["p"] > 0:
+                    pays[payout["c"]] = payout["p"]
             outcomes[f"{venue}-{card['rno']}"] = {
-                "rid": card["rid"], "ids": result["starters"], "special": result["exception"],
-                "start": at(day, result["time"]).isoformat() if result.get("time") else None,
+                "rid": card["rid"], "ids": sorted(result["starters"]), "special": result["exception"],
+                "start": at(day, result["time"]).isoformat(),
                 "podium": sorted([p["fin"], p["u"]] for p in result["podium"]),
-                "pays": {p["c"]: p["p"] for p in payouts if type(p["p"]) is int and p["p"] > 0},
-                "source": result["result_cname"],
+                "pays": pays, "source": source, "result_sha256": sha(canonical(result)), "seen_at": iso_now(),
             }
     return outcomes
+
+
+def verified_payout(outcome):
+    """A unique positive 100-yen trifecta payout for the official podium."""
+    podium = outcome["podium"]
+    if outcome["special"] or [p for p, _ in podium] != [1, 2, 3]:
+        return None
+    numbers = {u for _, u in podium}
+    if len(numbers) != 3 or not numbers <= {u for u, _ in outcome["ids"]}:
+        return None
+    actual = "-".join(str(u) for _, u in podium)
+    pays = outcome.get("pays") or {}
+    amount = pays.get(actual)
+    return amount if len(pays) == 1 and type(amount) is int and amount > 0 else None
+
+
+def merge_outcomes(previous, incoming):
+    """Keep older evidence through partial refreshes and record official changes."""
+    merged = dict(previous)
+    for key, new in incoming.items():
+        old = previous.get(key)
+        if not old:
+            merged[key] = new
+            continue
+        if old.get("seen_at") and new.get("seen_at") and instant(new["seen_at"]) < instant(old["seen_at"]):
+            continue  # A cached observation cannot roll back a newer correction.
+        same_result = all(old.get(k) == new.get(k) for k in ("rid", "ids", "start", "podium", "special"))
+        if same_result and (old.get("pays") == new.get("pays") or
+                            (verified_payout(old) is not None and verified_payout(new) is None)):
+            continue
+        if same_result and verified_payout(old) is None:
+            # First confirmation of a previously unknown payout.
+            merged[key] = {**old, **new}
+            continue
+        changes = list(old.get("changes", []))
+        if new.get("changes") and new["changes"][:len(changes)] == changes and len(new["changes"]) > len(changes):
+            # An archived correction already includes its evidence and time.
+            merged[key] = new
+            continue
+        changes.append({"at": iso_now(), "reason": "payout_corrected" if same_result else "result_changed",
+                        "previous": {k: v for k, v in old.items() if k != "changes"}})
+        merged[key] = {**new, "changes": changes}
+    return merged
+
+
+def cache_jra_outcomes(ledger):
+    """Retain official results even after a date rolls off the public racecard."""
+    for day, venues in read_app("jra", "today_races").get("days", {}).items():
+        day = date.fromisoformat(day).isoformat()
+        fresh = jra_outcomes(day, venues)
+        if not fresh:
+            continue
+        path = ledger / "results" / "jra" / f"{day}.json"
+        old = json.loads(path.read_bytes())["outcomes"] if path.is_file() else {}
+        outcomes = merge_outcomes(old, fresh)
+        if outcomes != old:
+            checked_write(path, {"day": day, "updated_at": iso_now(), "outcomes": outcomes})
+            print(f"Stored JRA results: {day}, {len(outcomes)} races")
 
 
 def grade(forecast, outcome):
@@ -265,7 +419,7 @@ def grade(forecast, outcome):
     actual = "-".join(str(u) for _, u in podium)
     tickets = [code for code, _ in forecast["top15"]]
     rank = tickets.index(actual) + 1 if actual in tickets else None
-    verified = outcome["pays"].get(actual) if len(outcome["pays"]) == 1 else None
+    verified = verified_payout(outcome)
     return {"status": "graded", "source": outcome["source"], "actual": actual,
             "win": forecast["top1"][0] == podium[0][1], "rank": rank,
             "official_pay": verified, "return": (verified if rank else 0) if verified is not None else None}
@@ -301,61 +455,121 @@ def proof_time(meta, cache):
 
 def tally(rows):
     states = Counter(row["result"]["status"] for row in rows)
-    graded = [row["result"] for row in rows if row["result"]["status"] == "graded"]
+    scored = [row for row in rows if row["result"]["status"] == "graded"]
+    graded = [row["result"] for row in scored]
     returns = sum(r["return"] or 0 for r in graded)
     return {"recorded": len(rows), "graded": len(graded), "win": sum(r["win"] for r in graded),
             "top15": sum(r["rank"] is not None for r in graded), "stake": 1500 * len(graded),
+            "predicted_mass": math.fsum(row.get("forecast", {}).get("mass", 0) for row in scored),
             "confirmed_return": returns, "missing_pay": sum(r["return"] is None for r in graded),
             "pending": states["pending"], "field_changed": states["field_changed"],
             "special_result": states["special_result"]}
 
 
-def settle_day(ledger, app, path, cache):
-    targets, selected = set(), {}
-    day = path.name
-    for file in sorted(path.glob("*.json")):
-        meta = json.loads(file.read_bytes())
-        targets.update(meta["targets"])
-        if not meta["forecasts"]:
-            continue
+def receipt(file, raw, meta, receipts, cache):
+    if file.stem != f"{meta['run']}-{meta['attempt']}":
+        raise ValueError(f"Run identity mismatch: {file}")
+    digest = sha(raw)
+    verified = receipts.get(file.stem)
+    if verified:
+        if verified["sha256"] != digest:
+            raise ValueError(f"Published observation changed: {file}")
+        return verified["completed_at"]
+    try:
         completed = proof_time(meta, cache)
+    except (OSError, ValueError) as exc:
+        print(f"::warning::Cannot confirm server time for {file.stem}: {exc}")
+        return None
+    if completed:
+        receipts[file.stem] = {"sha256": digest, "completed_at": completed}
+    return completed
+
+
+def settle_day(ledger, app, path, cache, *, quick=False):
+    targets, selected, failures = set(), {}, {}
+    day = path.name
+    latest = None
+    proofs = ledger / "proofs" / app / f"{day}.json"
+    receipts = json.loads(proofs.read_bytes()) if proofs.is_file() else {}
+    old_count = len(receipts)
+    for file in sorted(path.glob("*.json")):
+        raw = file.read_bytes()
+        meta = json.loads(raw)
+        if meta.get("day", day) != day or meta.get("app", app) != app:
+            raise ValueError(f"Observation identity mismatch: {file}")
+        seen = instant(meta["seen"])
+        latest = max(latest or seen, seen)
+        targets.update(meta["targets"])
+        completed = receipt(file, raw, meta, receipts, cache) if meta["forecasts"] else None
+        reasons = meta.get("reasons", {}).copy()
         for key, forecast in meta["forecasts"].items():
             if not qualifies(meta, forecast, completed):
+                reasons[key] = "record_late" if completed else "proof_missing"
                 continue
             group = "official" if forecast["official"] else "reference"
             prev = selected.get(key)
-            # Prefer verifiable official timing. Within it use the latest completed record.
+            # For the same field do not regress from a complete LIVE observation to missing weights.
             choice = (group == "official", instant(completed), meta["run"], meta["attempt"])
-            if not prev or choice > prev[0]:
+            if (prev and choice[0] == prev[0][0] and forecast["ids"] == prev[2]["ids"]
+                    and forecast["start"] == prev[2]["start"] and forecast["mode"] != prev[2]["mode"]):
+                prefer = forecast["mode"] == "live"
+            else:
+                prefer = not prev or choice > prev[0]
+            if prefer:
                 selected[key] = (choice, group, forecast, meta, completed)
+        for key, reason in reasons.items():
+            # Later polls often see a finished race. Keep the specific earlier failure.
+            priority = 3 if reason in ("record_late", "proof_missing") else (
+                1 if reason in ("late", "already_finished") else 2)
+            failures[key] = max(failures.get(key, (0,)), (priority, seen, reason))
+    if old_count != len(receipts):
+        checked_write(proofs, receipts)
     outcomes = {}
     closed = datetime.now(JST).hour >= 22 or day < datetime.now(JST).date().isoformat()
-    if selected and app == "boatrace" and closed:
+    if selected and app == "boatrace" and closed and not quick:
         outcomes = boat_outcomes(day)
     elif selected and app == "jra":
         outcomes = jra_outcomes(day)
+        archive = ledger / "results" / "jra" / f"{day}.json"
+        if archive.is_file():
+            cached = json.loads(archive.read_bytes())
+            if cached["day"] != day:
+                raise ValueError(f"JRA result archive date mismatch: {day}")
+            outcomes = merge_outcomes(cached["outcomes"], outcomes)
     daily_path = ledger / app / f"{day}.json"
     if daily_path.is_file():
-        # Later racecards may no longer include a settled race. Preserve its official outcome.
         old = json.loads(daily_path.read_bytes())
-        outcomes = {**old["outcomes"], **outcomes}
+        outcomes = merge_outcomes(old["outcomes"], outcomes)
     rows = []
     for key, (_, group, forecast, meta, completed) in sorted(selected.items()):
         rows.append({"group": group, "forecast": forecast, "source_commit": meta["commit"],
                      "history": meta["history"], "model": meta["hashes"]["data/model_params.json"],
                      "run": meta["run"], "attempt": meta["attempt"], "proof_time": completed,
                      "result": grade(forecast, outcomes.get(key))})
-    index = {"day": day, "target": len(targets)}
+    missing = []
+    for key in sorted(targets - selected.keys()):
+        venue, number = key.rsplit("-", 1)
+        # First production run at 22:47 JST was after both last starts (20:40 & 16:20).
+        default = "before_launch" if day == "2026-12-19" else "unknown"
+        reason = failures[key][-1] if key in failures else default
+        missing.append({"venue": venue, "number": int(number), "reason": reason})
+    index = {"day": day, "target": len(targets), "latest_observation": latest.isoformat() if latest else None,
+             "reasons": dict(Counter(r["reason"] for r in missing)),
+             "weight_feed_unavailable": sum(bool(r["forecast"].get("feed_unavailable")) for r in rows),
+             "deadline_unconfirmed": sum(r["group"] == "reference" for r in rows)}
     for group in ("official", "reference"):
         grouped = [r for r in rows if r["group"] == group]
         index[group] = tally(grouped)
-        index[group]["pre"] = sum(r["forecast"]["mode"] == "pre" for r in grouped)
-        index[group]["live"] = sum(r["forecast"]["mode"] == "live" for r in grouped)
-    checked_write(daily_path, {**index, "races": rows, "outcomes": {k: v for k, v in outcomes.items() if k in selected}})
+        modes = {m: tally([r for r in grouped if r["forecast"]["mode"] == m]) for m in ("pre", "live")}
+        index[group]["modes"] = modes
+        for mode in modes:
+            index[group][mode] = modes[mode]["recorded"]
+    checked_write(daily_path, {**index, "races": rows, "missing": missing,
+                               "outcomes": {k: v for k, v in outcomes.items() if k in selected}})
     return index
 
 
-def settle(ledger, day):
+def settle(ledger, day, *, quick=False, retry_day=None):
     cache = {}
     recent = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
     for app in APPS:
@@ -363,23 +577,36 @@ def settle(ledger, day):
         if not folder.is_dir():
             continue
         index_path = ledger / app / "index.json"
-        prior = json.loads(index_path.read_bytes())["days"] if index_path.is_file() else []
+        index = json.loads(index_path.read_bytes()) if index_path.is_file() else {}
+        prior = index.get("days", [])
         summaries = {row["day"]: row for row in prior}
         for path in sorted(folder.iterdir()):
-            if recent <= path.name <= day and path.is_dir():
-                summaries[path.name] = settle_day(ledger, app, path, cache)
-        checked_write(index_path, {"days": [summaries[d] for d in sorted(summaries, reverse=True)]})
+            if not path.is_dir() or path.name > day:
+                continue
+            if path.name == day or (not quick and (
+                    path.name >= recent or path.name == retry_day or path.name not in summaries)):
+                summaries[path.name] = settle_day(ledger, app, path, cache, quick=quick)
+        days = [summaries[d] for d in sorted(summaries, reverse=True)]
+        if days != prior or not index.get("updated_at"):
+            checked_write(index_path, {"updated_at": iso_now(), "days": days})
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["capture", "settle"])
+    parser.add_argument("mode", choices=["capture", "settle", "outcomes"])
     parser.add_argument("--ledger", type=Path, required=True)
     parser.add_argument("--app", choices=APPS)
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument("--quick", action="store_true", help="Today only, reuse any archived BOAT results")
+    extra.add_argument("--retry-day", type=date.fromisoformat, help="Also reconcile an older observation date")
     args = parser.parse_args()
     day = datetime.now(JST).date().isoformat()
     if args.mode == "settle":
-        settle(args.ledger, day)
+        settle(args.ledger, day, quick=args.quick, retry_day=str(args.retry_day) if args.retry_day else None)
+    elif args.mode == "outcomes":
+        cache_jra_outcomes(args.ledger)
+    elif not args.app:
+        parser.error("capture requires --app")
     else:
         try:
             capture(args.ledger, day, args.app, int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]))

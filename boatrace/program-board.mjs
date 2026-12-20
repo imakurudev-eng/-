@@ -152,6 +152,8 @@ export function analyzeProgramRows(program, scores, live, now) {
     const first = win.indexOf(Math.max(...win));
     rows.push({
       venue, number, ids, top, time, deadline, race, first,
+      missingHistory: Array.isArray(row.missing_history)
+        ? entries.map(e => e[0]).filter(frame => row.missing_history.includes(frame)) : [],
       name: entries[first][2].replace(/[\s　]+/g, ""),
       winner: win[first], coverage: coverage(top),
       closed: Boolean(race?.finished) || deadline <= now,
@@ -173,7 +175,7 @@ export function formatExclusionSummary(counts) {
     ["展示欠測", counts.previewMissing],
     ["中止・未配信", counts.missingLive],
     ["出走変更", counts.changed],
-    ["未収録選手", counts.unscored],
+    ["算出不可", counts.unscored],
   ].filter(([, n]) => n > 0);
   if (!items.length) return "";
   const total = items.reduce((sum, [, n]) => sum + n, 0);
@@ -268,7 +270,8 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
       const frame = row.first + 1;
       item.innerHTML = `
         <summary>
-          <span class="board-place"><b>${escapeHTML(location)}</b><small>${row.closed ? "締切済" : "締切"} ${escapeHTML(row.time)}</small></span>
+          <span class="board-place"><b>${escapeHTML(location)}</b><small>${row.closed ? "締切済" : "締切"} ${escapeHTML(row.time)}</small>
+            ${row.missingHistory.length ? "<small>選手履歴なし</small>" : ""}</span>
           <span class="board-fav"><span class="boat-pill b${frame}">${frame}</span>
             <span>${escapeHTML(row.name)}<small>1着 ${percent(row.winner)}</small></span>
           </span>
@@ -283,6 +286,7 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
         const detail = document.createElement("div");
         detail.className = "board-detail";
         detail.innerHTML = `
+          ${row.missingHistory.length ? `<p class="board-note">${row.missingHistory.join("・")}号艇は選手履歴なし。履歴を標準値で補った参考予想です。</p>` : ""}
           <div class="board-splits">${limits.map(n => `<span>上位${n}点 <b>${percent(coverage(row.top, n))}</b></span>`).join("")}</div>
           <ol>${row.top.map(([code, p]) => `<li><b class="mono">${escapeHTML(code)}</b> ${(100 * p).toFixed(2)}%</li>`).join("")}</ol>`;
         if (row.race && selected === program.date) {

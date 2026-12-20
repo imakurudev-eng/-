@@ -7,6 +7,7 @@ from datetime import date
 import hashlib
 from itertools import permutations
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -52,6 +53,23 @@ def official_payouts(raw: bytes, cname: str, day: str, race_id: str, podium: lis
     return pays
 
 
+def verify_trifectas(db, dates, expected):
+    """Check all races on the requested dates, including previously populated rows."""
+    records = []
+    for day in sorted(dates):
+        rows = db.execute("SELECT race_id,payload FROM races WHERE race_date=? ORDER BY race_id", (day,))
+        for rid, payload in rows:
+            tickets = json.loads(payload).get("payouts", {}).get("3連単")
+            if not tickets:
+                raise RuntimeError(f"Missing trifecta for {rid}")
+            records.append([day, rid, tickets])
+    encoded = json.dumps(records, sort_keys=True, separators=(",", ":")).encode()
+    actual = hashlib.sha256(encoded).hexdigest()
+    if not records or actual != expected:
+        raise RuntimeError(f"Official trifecta digest mismatch: {len(records)} races, sha256={actual}")
+    print(f"Verified {len(records)} races, trifectas sha256={actual}", flush=True)
+
+
 def repair(args, db):
     cards = json.loads(args.cards.read_bytes()) if args.cards else None
     targets = []
@@ -74,12 +92,13 @@ def repair(args, db):
 
     if args.race_id:
         targets = [t for t in targets if t[1] in args.race_id]
-    # Both stores can be repaired, without requesting the same official page twice.
+    if args.expected_trifectas_sha256 and len(targets) > args.limit:
+        raise RuntimeError("Missing races exceed the approved repair limit.")
     distinct = sorted({(t[0], t[1]) for t in targets})[:args.limit]
     db_updates = []
     cards_changed = 0
     unresolved = 0
-    for day, rid in distinct:
+    for index, (day, rid) in enumerate(distinct):
         found = [t for t in targets if t[:2] == (day, rid)]
         cname = next((r.get("result_cname") for _, _, r, _, _ in found if r.get("result_cname")), "")
         try:
@@ -108,22 +127,29 @@ def repair(args, db):
                               "fetched_at": _utc_now_iso(), "sha256": hashlib.sha256(raw).hexdigest(),
                               "trifecta": pays["3連単"]}, ensure_ascii=False), flush=True)
         except OSError as exc:
+            unresolved += len(distinct) - index
             print(f"Stopped after request failure for {rid}: {exc}", flush=True)
             break
         except (ValueError, KeyError) as exc:
             unresolved += 1
             print(f"Unresolved {rid}: {exc}", flush=True)
-    if args.apply and db_updates:
+    if args.apply and db is not None:
+        if args.expected_trifectas_sha256 and len(db_updates) != len(targets):
+            raise RuntimeError("Incomplete official responses. No history changes applied.")
         with db:
             for update in db_updates:
                 if db.execute("UPDATE races SET payload=? WHERE race_id=? AND payload=?", update).rowcount != 1:
                     raise RuntimeError("History changed concurrently. No history changes applied.")
+            # Verify before committing; a missing row or a changed payout rolls back the entire batch.
+            if args.expected_trifectas_sha256:
+                verify_trifectas(db, args.date, args.expected_trifectas_sha256)
     if args.apply and cards_changed:
         if args.cards.read_bytes() != args.initial_cards:
             raise RuntimeError("Racecard changed concurrently. No racecard changes applied.")
         write_json(args.cards, cards)
     print(f"{'Applied' if args.apply else 'Dry run'}: cards={cards_changed}; history={len(db_updates)}; "
           f"unresolved={unresolved}; targeted_races={len(distinct)}", flush=True)
+    return len(db_updates)
 
 
 def main():
@@ -136,12 +162,22 @@ def main():
     parser.add_argument("--limit", type=int, default=36)
     parser.add_argument("--pause", type=float, default=1.0)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--expected-trifectas-sha256",
+                        help="Require all official trifectas on the specified dates to match before committing")
     args = parser.parse_args()
+    args.date = sorted(set(args.date))
     if not 1 <= args.limit <= 120 or args.pause < 1:
         parser.error("limit must be 1–120 and pause at least one second")
+    if args.expected_trifectas_sha256 is not None and (
+        not args.db or not args.apply or args.race_id or not re.fullmatch("[0-9a-f]{64}", args.expected_trifectas_sha256)
+    ):
+        parser.error("expected digest requires --db --apply, whole dates and 64 lowercase hex characters")
     if args.db:
         with closing(sqlite3.connect(args.db.resolve().as_uri() + ("?mode=rw" if args.apply else "?mode=ro"), uri=True)) as db:
-            repair(args, db)
+            changed = repair(args, db)
+        if args.expected_trifectas_sha256 and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print(f"updated={changed}", file=output)
     else:
         args.initial_cards = args.cards.read_bytes()
         repair(args, None)

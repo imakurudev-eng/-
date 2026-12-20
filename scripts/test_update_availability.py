@@ -59,6 +59,15 @@ class JraRacecardTests(unittest.TestCase):
         self.summary.assert_called_once()
         self.assertEqual(self.args.output.read_bytes(), self.published)
 
+    def test_reuse_only_verified_race_links_from_the_same_day(self):
+        day = "2026-12-20"
+        card = {"rid": "202606050611", "dcn": "pw01dde0106202605061120261220/00", "rno": 11}
+        cached = {"days": {day: {"06": [card]}}}
+        self.assertEqual(jra.same_day_links(cached, day), [card["dcn"]])
+        self.assertEqual(jra.same_day_links(cached, "2026-12-21"), [])
+        card["rno"] = 10
+        self.assertEqual(jra.same_day_links(cached, day), [])
+
     def test_missing_racecard_keeps_published_racecards(self):
         with patch.object(jra, "jra_request", side_effect=["pw01drl123/F0", "pw01dde123/F1", "", None]), \
              patch.object(jra, "cname_to_race_id", return_value=("123", "2026-12-17")), \

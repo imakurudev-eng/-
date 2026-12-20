@@ -5,43 +5,86 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>予想実績 | BOATRATE・TURFRATE</title>
   <link rel="stylesheet" href="./style.css?v=20261219-4">
-  <script type="module" src="./forecast-records.mjs"></script>
+  <link rel="stylesheet" href="./forecast-records.css?v=20261220-1">
+  <script type="module" src="./forecast-records.mjs?v=20261220-1"></script>
 </head>
 <body>
-  <main class="page-wrap">
-    <nav class="meta-strip" aria-label="予想サイト">
-      <a class="chip-btn" href="./">競艇予想へ</a>
-      <a class="chip-btn" href="../jra/">競馬予想へ</a>
-    </nav>
-    <h1 id="records-title">予想実績</h1>
-    <nav class="meta-strip" aria-label="競技">
-      <a class="chip-btn" href="./forecast-records.html" id="records-boat">BOATRATE</a>
-      <a class="chip-btn" href="?app=jra" id="records-jra">TURFRATE</a>
-    </nav>
-    <p>予想確率の上位15通りに各100円、1レース1,500円を均等に配分した場合の仮想収支です。締切前に記録した標準予想を集計します。</p>
-    <section class="card card-pad" aria-labelledby="aggregate-heading">
-      <h2 id="aggregate-heading">期間別実績</h2>
-      <div class="meta-strip">
-        <label>期間 <select id="records-period" class="mini-select">
+  <header class="records-header">
+    <div class="records-wrap records-row">
+      <a class="brand" id="records-home" href="./">
+        <span class="brand-mark" aria-hidden="true" id="records-logo">BR</span>
+        <span class="brand-name" id="records-name">BOATRATE</span>
+      </a>
+      <a id="records-back" href="./">競艇予想に戻る</a>
+    </div>
+  </header>
+  <main class="records-wrap num">
+    <div class="records-row heading">
+      <h1 id="records-title">予想実績</h1>
+      <nav class="sports" aria-label="競技別の予想実績">
+        <a href="./forecast-records.html" id="records-boat">競艇</a>
+        <a href="?app=jra" id="records-jra">JRA</a>
+      </nav>
+    </div>
+    <div class="filters">
+      <label>期間
+        <select id="records-period" class="mini-select" disabled>
           <option value="7">7日間</option><option value="30" selected>30日間</option>
           <option value="90">90日間</option><option value="all">全期間</option>
-        </select></label>
-        <label id="records-mode-label" hidden>時刻の証跡 <select id="records-mode" class="mini-select">
+        </select>
+      </label>
+      <label id="records-mode-label" hidden>集計区分
+        <select id="records-mode" class="mini-select" disabled>
           <option value="official">公式締切を確認</option><option value="reference">発走15分前・参考</option>
-        </select></label>
-        <button type="button" id="records-retry" class="chip-btn" hidden>再読み込み</button>
+        </select>
+      </label>
+      <span id="records-updated"></span>
+    </div>
+    <p id="records-basis"></p>
+    <p id="records-status" role="status">実績を読み込んでいます。</p>
+    <button type="button" id="records-retry" class="chip-btn" hidden>再読み込み</button>
+    <div id="records-metrics" hidden>
+      <section class="card card-pad" aria-labelledby="coverage-heading">
+        <div class="records-row">
+          <h2 id="coverage-heading">予想の記録状況</h2>
+          <span id="records-coverage"></span>
+        </div>
+        <div id="records-counts"></div>
+        <div id="records-reasons"></div>
+      </section>
+      <div id="records-score" class="score">
+        <section class="card card-pad" aria-labelledby="accuracy-heading">
+          <div class="records-row">
+            <h2 id="accuracy-heading">的中率</h2>
+            <span id="records-sample"></span>
+          </div>
+          <div id="records-rates"></div>
+          <div id="records-calibration"></div>
+        </section>
+        <section class="card card-pad" aria-labelledby="money-heading">
+          <h2 id="money-heading">3連単の仮想収支</h2>
+          <div id="records-returns"></div>
+          <p>予測確率上位15通りに各100円を配分し、1レース1,500円で計算します。</p>
+        </section>
       </div>
-      <p id="records-status" role="status">集計を読み込んでいます。</p>
-      <div id="records-metrics" class="meta-strip num"></div>
-      <p class="section-sub" id="records-notes"></p>
-    </section>
-    <section class="card card-pad forecast-summary" aria-labelledby="detail-heading">
-      <h2 id="detail-heading">開催日の記録</h2>
-      <label>開催日 <select id="records-day" class="mini-select" disabled><option value="">選択</option></select></label>
-      <p id="records-detail-status" role="status"></p>
-      <div id="records-detail"></div>
-    </section>
-    <p><a href="https://github.com/imakurudev-eng/-/tree/race-records">予想の記録と公式結果の照合データ</a></p>
+      <section id="records-breakdown" class="card card-pad" aria-labelledby="breakdown-heading" hidden>
+        <h2 id="breakdown-heading">馬体重の反映状況別</h2>
+        <div id="records-modes"></div>
+      </section>
+      <section class="card card-pad" aria-labelledby="detail-heading">
+        <div class="records-row">
+          <h2 id="detail-heading">レースごとの記録</h2>
+          <select id="records-day" aria-label="開催日" class="mini-select" disabled><option value="">開催日を選択</option></select>
+        </div>
+        <p id="records-detail-status" role="status"></p>
+        <button type="button" id="records-day-retry" class="chip-btn" hidden>この日を再読み込み</button>
+        <div id="records-detail"></div>
+      </section>
+    </div>
+    <footer class="records-row">
+      <a href="https://github.com/imakurudev-eng/-/blob/main/docs/race-records.md">集計方法</a>
+      <a href="https://github.com/imakurudev-eng/-/tree/race-records">予想記録と照合データ</a>
+    </footer>
   </main>
 </body>
 </html>

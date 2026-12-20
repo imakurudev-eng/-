@@ -16,14 +16,90 @@ on:
         description: JRA pipeline phase
         required: true
         type: choice
-        options: [racecard, evening, backfill]
+        options: [racecard, evening, backfill, repair]
 
 permissions:
   contents: read
 
 jobs:
+  repair-payouts:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.phase == 'repair'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: jra-history-and-data
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s scripts/jra -p 'test_*payouts.py'
+      # Never seed a repair from the older Release; it may lack newer observations.
+      - name: Require the current rolling cache
+        id: source
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/jra_history.sqlite.gz
+          key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: jra-history-v1-
+          fail-on-cache-miss: true
+      - name: Verify and repair only the missing official payouts for Dec 12–13
+        id: repair
+        shell: bash
+        env:
+          SOURCE_KEY: ${{ steps.source.outputs.cache-matched-key }}
+        run: |
+          test -n "$SOURCE_KEY"
+          bash scripts/jra/jra_history_cache.sh unpack
+          mkdir recovery
+          echo "$SOURCE_KEY" > recovery/source-key.txt
+          cp .work/jra_history.sqlite.gz recovery/before.sqlite.gz
+          # Independent JRA retrieval on 2026-12-19: sorted [date, race_id, trifecta] for 72 races.
+          python scripts/jra/repair_payouts.py --db .work/jra_history.sqlite --apply \
+            --date 2026-12-12 --date 2026-12-13 --limit 72 \
+            --expected-trifectas-sha256 a0ee4aa95590fd0a5a4b7bd8e210dc8cbdcae2f929bc6a56e23b103ff2348793 \
+            | tee recovery/official.log
+      - name: Verify packed SQLite and record rollback checksums
+        if: steps.repair.outputs.updated > 0
+        shell: bash
+        run: |
+          bash scripts/jra/jra_history_cache.sh pack
+          mv .work/jra_history.sqlite recovery/verified.sqlite
+          bash scripts/jra/jra_history_cache.sh unpack
+          cmp recovery/verified.sqlite .work/jra_history.sqlite
+          rm recovery/verified.sqlite
+          cp .work/jra_history.sqlite.gz recovery/after.sqlite.gz
+          (cd recovery && sha256sum *.gz official.log source-key.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: steps.repair.outputs.updated > 0
+        with:
+          name: jra-payout-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: recovery/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Add the verified cache without overwriting the Release
+        if: steps.repair.outputs.updated > 0
+        uses: actions/cache/save@v4
+        with:
+          path: .work/jra_history.sqlite.gz
+          key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - if: steps.repair.outputs.updated > 0
+        run: rm .work/jra_history.sqlite.gz
+      - name: Read back the exact new cache key
+        if: steps.repair.outputs.updated > 0
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/jra_history.sqlite.gz
+          key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - if: steps.repair.outputs.updated > 0
+        run: cmp recovery/after.sqlite.gz .work/jra_history.sqlite.gz
+
   jra-pipeline:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.phase != 'repair'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:

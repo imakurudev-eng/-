@@ -32,6 +32,12 @@ on:
       - 'scripts/shadow/predict.mjs'
       - 'scripts/official.py'
       - 'scripts/test_boat_board.mjs'
+      - 'scripts/test_forecast_records.mjs'
+      - 'scripts/forecast_jra.mjs'
+      - 'scripts/race_records.py'
+      - 'scripts/test_record_coverage.py'
+      - 'scripts/test_outcome_retention.py'
+      - 'scripts/test_race_records.py'
       - 'scripts/push_data.sh'
       - 'scripts/ocr/**'
       - 'scripts/race_snapshots.py'
@@ -233,7 +239,12 @@ jobs:
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
-          node --test scripts/test_boat_board.mjs
+          node --test scripts/test_boat_board.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          python -m unittest discover -s scripts -p test_race_records.py
+          python -m unittest discover -s scripts -p test_record_coverage.py
+          python -m unittest discover -s scripts -p test_outcome_retention.py
+          python -m unittest discover -s scripts/jra -p test_weight_pairs.py
+          python -m unittest discover -s scripts/jra -p test_live_weights.py
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
@@ -315,7 +326,12 @@ jobs:
           python -m unittest discover -s scripts -p test_update_availability.py
           python -m unittest discover -s scripts/shadow -p test_board.py
           node --check boatrace/app.js
-          node --test scripts/test_boat_board.mjs
+          node --test scripts/test_boat_board.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          python -m unittest discover -s scripts -p test_race_records.py
+          python -m unittest discover -s scripts -p test_record_coverage.py
+          python -m unittest discover -s scripts -p test_outcome_retention.py
+          python -m unittest discover -s scripts/jra -p test_weight_pairs.py
+          python -m unittest discover -s scripts/jra -p test_live_weights.py
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs

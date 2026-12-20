@@ -15,25 +15,43 @@ const local = isBoat && read('local_affinity')
 const direct = isBoat && read('local_course_counts')
 const racers = isBoat && new Map(data.racers.map(r=>[r[0],r]))
 
-function boatPre({day,venue,number,entries,grade,clock}) {
+// Only the public board opts in. The frozen B1 trial still requires all six histories.
+function validFallback(entries) {
+  return entries.every(e => e.length >= 13 &&
+      Number.isInteger(e[1]) && e[1] >= 1000 && e[1] <= 9999 &&
+      typeof e[2] === 'string' && e[2].trim() && typeof e[3] === 'string' && Object.hasOwn(CLASS_MAP,e[3]) &&
+      typeof e[8] === 'string' &&
+      [4,6].every(k=>Number.isInteger(e[k]) && e[k] > 0) &&
+      [5,7,9,10,11,12].every(k=>Number.isFinite(e[k]) && e[k] >= 0 &&
+        e[k] <= (k === 9 || k === 11 ? 12 : 100)))
+}
+
+function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false}) {
   const stadium = data.stadiums.find(s=>s.jcd===venue)
+  if (!stadium) return null
+  if (board_only && (entries.length !== 6 || ids.length !== 6 || new Set(ids).size !== 6 ||
+      entries.some((e,i)=>!Array.isArray(e) || e[0] !== i+1 || e[1] !== ids[i]))) return null
+  const fallback = board_only && ids.some(id=>!racers.has(id))
+  if (fallback && !validFallback(entries)) return null
   const season = ['winter','spring','summer','autumn'][Math.floor(Number(day.slice(5,7))%12/3)]
   const hour = Number(clock.slice(0,2))
   const meta = [0,null,null,null,null,0,0,+(hour>=18),+(hour<=11),(number-6.5)/5.5,+['SG','G1'].includes(grade)]
-  const slots = [], ctx = []
+  const slots = [], ctx = [], missing = []
   for (const e of entries) {
     const [frame,id] = e
     const a = racers.get(id)
-    if (!a || !stadium) return null
-    const r = {reg:id,ability:a[7],eff_wr:a[9],courses:a[11],entryChanges:a[15],
-      features:features.racers[id],recent:features.recent[id],tactical:features.tactical[id]}
-    const ext = [...Array(8).fill(null), a[6], CLASS_MAP[a[4]]??-.33]
+    if (!a && !board_only) return null
+    if (!a) missing.push(frame)
+    // Match app.js getSlotRacer: B-card grade, no inferred age or racer history.
+    const r = a ? {reg:id,ability:a[7],eff_wr:a[9],courses:a[11],entryChanges:a[15],
+      features:features.racers[id],recent:features.recent[id],tactical:features.tactical[id]} : {reg:id}
+    const ext = [...Array(8).fill(null), a?.[6]??null, CLASS_MAP[fallback?e[3]:a[4]]??-.33]
     slots.push([frame,frame,e[5],null,e[7],e[9],e[10],e[11],e[12],e[8],ext,null])
     ctx.push(assembleModelContext(r,stadium,frame,frame,season,grade,null,null,
-      local[id]?.[venue],a[3]===branches[Number(venue)-1],direct.counts[id]?.[venue]?.[frame-1],meta))
+      local[id]?.[venue],a?.[3]===branches[Number(venue)-1],direct.counts[id]?.[venue]?.[frame-1],meta))
   }
   const tickets = boat(model,slots,ctx).trifecta.map(([code,p])=>[...code.split('-').map(x=>Number(x)-1),p])
-  return {mode:'pre',trifecta:tickets}
+  return {mode:'pre',trifecta:tickets,missing}
 }
 
 function turfCard({card:r}) {
@@ -51,6 +69,8 @@ function score(r) {
   const n = r.ids.length
   const ordered = result.trifecta.sort((a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2])
   const pre = ordered.map(t=>t[3])
+  if (isBoat && r.board_only) return result.missing.length ?
+    {mode:result.mode,pre,missing_history:result.missing} : {mode:result.mode,pre}
   const sum = Array(n).fill(0), old = Array(n).fill(0)
   let total = 0
   const alt = ordered.map(([i,j,k,p],a)=>{

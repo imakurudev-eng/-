@@ -106,3 +106,14 @@ export function effectiveWeight(horse, override) {
   const hwd = override?.hwd ?? (hw === horse.hw ? horse.hwd : null);
   return { hw, hwd };
 }
+
+// A successful HTTP response does not necessarily contain new predictions.
+export function refreshMessage(previous, current, cardsChanged, feedOK) {
+  if (!current) return cardsChanged ? "出馬表を更新" : "出馬表に変更なし";
+  const changed = previous?.rid === current.rid && (
+    current.time !== previous.time || current.horses.length !== previous.horses.length ||
+    current.horses.some((h, i) => ["u", "hid", "hw", "hwd"].some(k => h[k] !== previous.horses[i][k])));
+  const label = changed ? "出走情報・馬体重を反映" : cardsChanged ? "出馬表を更新" : "出馬表・馬体重に変更なし";
+  if (!feedOK) return (changed || cardsChanged ? label + "・" : "") + "馬体重の配信未確認";
+  return label + "（" + officialCount(current) + "/" + current.horses.length + "頭）";
+}

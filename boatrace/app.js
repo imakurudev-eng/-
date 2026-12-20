@@ -1,5 +1,5 @@
 import { venueData } from "./venue-data.mjs?v=20261219-3";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261219-3";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-1";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261210-1";
 
@@ -1195,6 +1195,7 @@ function renderRaceSimulation() {
             : `${modePrefix}出走表モード（手入力）`;
   lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode };
   const summary = document.getElementById("race-forecast-summary");
+  const missingHistory = racers.flatMap((r, i) => r.reg && !racerById.has(r.reg) ? [i + 1] : []);
   const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
   const [lead, next] = ranked;
   const mass = race.trifecta.slice(0, 15).reduce((sum, [, p]) => sum + p, 0);
@@ -1206,6 +1207,7 @@ function renderRaceSimulation() {
       <span class="meta-chip">2番手との差 <strong>${((lead.p - next.p) * 100).toFixed(1)}pt</strong></span>
       <span class="meta-chip">標準 TOP15 <strong>${percent(mass)}</strong></span>
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
+      ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
     <p class="section-sub">${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
   summary.hidden = false;

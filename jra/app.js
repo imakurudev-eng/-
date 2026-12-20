@@ -1,7 +1,7 @@
 import { quotedTickets } from "./ticket-index.mjs?v=20261219-3";
 import {
-  cardWeights, effectiveWeight, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
-} from "./live-weights.mjs?v=20261219-2";
+  cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
+} from "./live-weights.mjs?v=20261220-2";
 import {
   COND_CODE,
   GRADE_ORD,
@@ -521,7 +521,32 @@ function renderTodayRaceButtons(autoSelect) {
 
 // Raw GitHub serves a small, independent static file between full Pages deployments.
 const weightURL = "https://raw.githubusercontent.com/imakurudev-eng/-/jra-weights/weights.json";
+let refreshing = false;
 let checkingWeights = false;
+let lastManualCheck = "";
+const jstClock = ms => new Date(ms).toLocaleTimeString("ja-JP", {
+  timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit",
+});
+
+function showRaceTimes(ar) {
+  const {race, jyo, date, isPreset} = ar;
+  const name = (JYO_NAMES[jyo] || jyo) + race.rno + "R";
+  const status = document.getElementById("today-race-status");
+  if (isPreset) {
+    status.textContent = "過去重賞プリセット表示中（" + date + " " + name + "）";
+    return;
+  }
+  const stamp = Date.parse(race.fetched_at);
+  const info = [name + "（" + race.horses.length + "頭）", "出馬表 " + (TODAY?.updated_at || "—")];
+  if (Number.isFinite(stamp)) {
+    const day = jstDate(stamp);
+    const prefix = day === jstDate() ? "" : day.slice(5).replace("-", "/") + " ";
+    info.push("馬体重 " + officialCount(race) + "/" + race.horses.length + "頭・" + prefix + jstClock(stamp) + " 取得");
+  }
+  if (TODAY?.index_source === "cached_links") info.push("登録済みの公式リンクから再取得");
+  if (lastManualCheck) info.push(lastManualCheck);
+  status.textContent = info.join(" ｜ ");
+}
 let lastWeightCheck = 0;
 let lastCardCheck = 0;
 let weightFetchFailed = false;
@@ -533,6 +558,7 @@ function currentRacecard(ar) {
 function showWeightStatus() {
   const ar = appState.activeRace;
   const panel = document.getElementById("weight-status");
+  if (ar) showRaceTimes(ar);
   panel.hidden = !ar || ar.isPreset;
   if (panel.hidden) return;
   const { race, date } = ar;
@@ -591,7 +617,7 @@ function applyLatestWeights() {
 
 async function checkWeights(force = false) {
   const ar = appState.activeRace;
-  if (document.hidden || appState.view !== "race" || !ar || ar.isPreset || ar.date !== jstDate()) return;
+  if (refreshing || document.hidden || appState.view !== "race" || !ar || ar.isPreset || ar.date !== jstDate()) return;
   showWeightStatus();
   const now = Date.now();
   if (checkingWeights || (!force && now - lastWeightCheck < 55000)) return;
@@ -753,11 +779,6 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
   if (nextBtn) nextBtn.onclick = () => stepTo(nextIdx);
 
   showWeightStatus();
-  const statusEl = document.getElementById("today-race-status");
-  statusEl.textContent = isPreset
-    ? `過去重賞プリセット表示中（${raceDate} ${jyoName}${race.rno}R）`
-    : `出馬表更新：${TODAY?.updated_at || "—"} ｜ ${jyoName}${race.rno}R（${race.horses.length}頭）を予測中`;
-
   debouncedRaceSim.cancel();
   lastJraSim = null;
   if (appState.view !== "race") {
@@ -2104,6 +2125,8 @@ function hydrateCatalogMaps(data) {
 }
 
 async function refreshAllData() {
+  if (refreshing) return;
+  refreshing = true;
   const btns = [
     document.getElementById("header-refresh-btn"),
     document.getElementById("race-refresh-btn"),
@@ -2112,7 +2135,29 @@ async function refreshAllData() {
 
   const prevUpdated = TODAY?.updated_at || "";
   try {
-    const { data, model, report, hist, today } = await fetchAllPayloads(true, { includeToday: true });
+    // Always wait for the independent weight feed, even when automatic polling is busy,
+    // or a previously selected race has ended. Never replace the model with a partial set.
+    const [bundle, feed] = await Promise.all([
+      fetchAllPayloads(true).catch(error => ({ error })),
+      fetchJson(weightURL + "?refresh=" + Date.now(), { cache: "no-store" }),
+    ]);
+    const feedOK = feed?.date === jstDate() && feed.races && typeof feed.races === "object" && !Array.isArray(feed.races);
+    const prev = appState.activeRace;
+    const oldRace = prev?.race;
+    if (bundle.error) {
+      if (feedOK && TODAY) {
+        updateWeights(TODAY, feed);
+        applyLatestWeights();
+        showWeightStatus();
+      }
+      throw bundle.error;
+    }
+    const { data, model, report, hist, today } = bundle;
+    if (prevUpdated && today?.updated_at < prevUpdated) throw new Error("配信が古いため現在の出馬表を保持");
+    const checked = jstClock(Date.now());
+    lastManualCheck = checked + " 配信確認";
+    weightFetchFailed = !feedOK;
+    if (feedOK) lastWeightCheck = Date.now();
     const wasLoaded = todayLoaded;
     const prevDate = appState.raceDate;
     const prevJyo = appState.raceJyo;
@@ -2122,6 +2167,7 @@ async function refreshAllData() {
     MODEL = model;
     EVALUATION = report;
     EVAL_HISTORY = hist;
+    if (feedOK) updateWeights(today, feed);
     keepConfirmedWeights(TODAY, today);
     TODAY = today;
     todayLoaded = true;
@@ -2167,19 +2213,21 @@ async function refreshAllData() {
     }
     flushView(appState.view);
 
-    checkWeights(true);
     const keptNote = (appState.weightOverrides.size || appState.oddsOverrides.size || appState.ticketOdds.size || appState.manualCond)
       ? "・手入力保持"
       : "";
-    const newUpdated = TODAY?.updated_at || "—";
-    if (newUpdated !== prevUpdated) {
-      showToast(`最新データに更新しました（${newUpdated}${keptNote}）`);
-    } else {
-      showToast(`最新データを再読込しました（取得済：${newUpdated}${keptNote}）`);
-    }
+    const ar = appState.activeRace;
+    const active = !ar?.isPreset && ar?.date === jstDate() ? ar.race : null;
+    const message = refreshMessage(oldRace, active, TODAY?.updated_at !== prevUpdated, !!feedOK);
+    if (active && !feedOK) lastManualCheck = checked + " 馬体重の配信未確認";
+    showWeightStatus();
+    showToast(checked + " 確認・" + message + keptNote);
   } catch (err) {
-    showToast(`データ更新に失敗しました（${err.message}）`);
+    lastManualCheck = jstClock(Date.now()) + " 出馬表の更新失敗";
+    showWeightStatus();
+    showToast("出馬表更新に失敗しました（" + err.message + "）");
   } finally {
+    refreshing = false;
     btns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
   }
 }

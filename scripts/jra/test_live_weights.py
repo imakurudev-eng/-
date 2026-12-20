@@ -1,7 +1,10 @@
+import subprocess
 import unittest
 from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
 
-from live_weights import current_start, due, observation, scheduled, watch_from
+from live_weights import current_start, due, needs_record, observation, publish, scheduled, watch_from
 
 
 DAY = "2026-12-20"
@@ -60,3 +63,63 @@ class TestWeightFeed(unittest.TestCase):
         self.assertFalse(due(start, start - timedelta(minutes=4), row))
         self.assertTrue(due(start, start - timedelta(minutes=3), row))
         self.assertFalse(due(start, start, row))
+
+
+class TestRecordDispatch(unittest.TestCase):
+    def setUp(self):
+        self.row = {
+            "runners": [[u, f"horse{u}", 480, None] for u in range(1, 6)],
+            "scratched": [], "time": "15:20", "deadline": "15:18", "fetched_at": AT,
+        }
+        self.now = datetime.fromisoformat(AT) + timedelta(seconds=1)
+
+    def test_only_material_changes(self):
+        self.assertTrue(needs_record(DAY, None, self.row, self.now))
+        refresh = dict(self.row, fetched_at=self.now.isoformat(), body_sha256="new hash")
+        self.assertFalse(needs_record(DAY, self.row, refresh, self.now))
+        changed = [[1, "horse1", 484, 4], *self.row["runners"][1:]]
+        for row in (dict(self.row, runners=changed), dict(self.row, time="15:21"),
+                    dict(self.row, deadline=None), dict(self.row, deadline="15:19")):
+            self.assertTrue(needs_record(DAY, self.row, row, self.now))
+
+    def test_only_eligible_fields_before_cutoff(self):
+        runners = self.row["runners"]
+        for row in (dict(self.row, scratched=[[6, "除外"]]), dict(self.row, runners=runners[:4]),
+                    dict(self.row, runners=[[u, str(u), 480, 2] for u in range(1, 20)]),
+                    dict(self.row, runners=[[1, "horse1", None, None], *runners[1:]]),
+                    dict(self.row, deadline="15:05")):
+            self.assertFalse(needs_record(DAY, None, row, self.now))
+        cutoff = scheduled(DAY, self.row) - timedelta(minutes=15)
+        self.assertTrue(needs_record(DAY, None, self.row, cutoff - timedelta(seconds=1)))
+        self.assertFalse(needs_record(DAY, None, self.row, cutoff))
+        self.assertFalse(needs_record(DAY, None, self.row, cutoff + timedelta(seconds=1)))
+
+    def publish_mock(self, run, notify=True):
+        feed = {"date": DAY, "races": {"one": self.row, "two": self.row}}
+        with patch("live_weights.datetime", wraps=datetime) as clock, patch("live_weights.write_json"):
+            clock.now.return_value = self.now
+            publish(Path("unused/weights.json"), feed, {}, notify)
+        return [call.args[0] for call in run.call_args_list]
+
+    @patch("live_weights.subprocess.run")
+    def test_dispatch_once_after_successful_push_only(self, run):
+        with patch("builtins.print"):
+            commands = self.publish_mock(run)
+        self.assertEqual([cmd[3] for cmd in commands[:-1]], ["add", "commit", "push"])
+        self.assertEqual(commands[-1], ["gh", "workflow", "run", "race-records.yml", "--ref", "main",
+                                        "-f", "trigger=weights"])
+        run.reset_mock()
+        self.assertEqual(len(self.publish_mock(run, notify=False)), 3)
+        run.reset_mock()
+        run.side_effect = [None, None, subprocess.CalledProcessError(1, "git push")]
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.publish_mock(run)
+        self.assertEqual(run.call_count, 3)
+
+    @patch("live_weights.subprocess.run")
+    def test_dispatch_error_does_not_stop_collection(self, run):
+        for exc in (subprocess.CalledProcessError(1, "gh"), FileNotFoundError(), subprocess.TimeoutExpired("gh", 20)):
+            run.side_effect = [None, None, None, exc]
+            with patch("builtins.print") as log:
+                self.publish_mock(run)
+            self.assertIn("::warning::", log.call_args.args[0])

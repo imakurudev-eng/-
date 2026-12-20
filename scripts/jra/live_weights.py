@@ -124,7 +124,20 @@ def update(day, cards, feed):
               "/", len(row["runners"]), flush=True)
 
 
-def publish(path, feed):
+def needs_record(day, previous, row, now):
+    # A refresh of the same observation (including a new page hash) is not a new prediction.
+    if previous and all(row.get(k) == previous.get(k) for k in ("runners", "time", "deadline")):
+        return False
+    runners = row["runners"]
+    if row["scratched"] or not 5 <= len(runners) <= 18 or any(r[2] is None for r in runners):
+        return False
+    cutoff = scheduled(day, row) - timedelta(minutes=15)
+    if row.get("deadline") and scheduled(day, {"time": row["deadline"]}) <= cutoff:
+        return False
+    return datetime.fromisoformat(row["fetched_at"]) <= now < cutoff
+
+
+def publish(path, feed, before, notify):
     if len(gzip.compress(json.dumps(feed).encode())) >= 500 * 1024:
         raise ValueError("Weight file exceeds the publication budget")
     write_json(path, feed)
@@ -136,11 +149,23 @@ def publish(path, feed):
     git("commit", "-m", f"JRA racecard weights {feed['date']} [skip ci]")
     git("push", "origin", "HEAD:refs/heads/jra-weights")
 
+    # Check the clock after the push. A single capture covers every race in this batch.
+    now = datetime.now(jra.JST)
+    if notify and any(needs_record(feed["date"], before.get(rid), row, now)
+                      for rid, row in feed["races"].items()):
+        try:
+            subprocess.run(["gh", "workflow", "run", "race-records.yml", "--ref", "main",
+                            "-f", "trigger=weights"], check=True, timeout=20)
+            print("Requested race records for updated JRA weights.", flush=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"::warning::JRA weights published but race-records dispatch failed: {exc}", flush=True)
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish", type=Path, required=True, help="Dedicated jra-weights checkout")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--notify", action="store_true", help="Dispatch race records after timely full-field changes")
     args = parser.parse_args()
     path = args.publish / "weights.json"
     feed = json.loads(path.read_bytes())
@@ -178,7 +203,7 @@ def main():
         before = feed["races"].copy()
         update(day, cards, feed)
         if feed["races"] != before:
-            publish(path, feed)
+            publish(path, feed, before, args.notify)
         if args.once or jra._RATE_BLOCKED:
             return
         # Align the last check with T-3 even when a five-minute cycle would miss it.

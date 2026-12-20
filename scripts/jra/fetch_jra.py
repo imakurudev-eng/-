@@ -303,10 +303,24 @@ def keep_verified_payouts(result, previous):
         return result
     if result is None:
         return previous
-    podium = lambda r: sorted((p["fin"], p["u"]) for p in r["podium"])
-    if podium(result) == podium(previous):
-        return {**result, "payouts": {**previous["payouts"], **result["payouts"]}}
-    return result
+
+    def identity(row):
+        # The same result may be served under different JRA reference strings.
+        race = cname_to_race_id(row.get("result_cname") or "")
+        return (race, row.get("time"), sorted(row.get("starters") or []), row.get("exception"),
+                sorted((p["fin"], p["u"]) for p in row["podium"]))
+
+    if identity(result) != identity(previous):
+        return result
+    fresh = {kind: rows for kind, rows in (result.get("payouts") or {}).items() if rows}
+    places = sorted((p["fin"], p["u"]) for p in result["podium"])
+    if [rank for rank, _ in places] == [1, 2, 3] and "3連単" in fresh:
+        winning = "-".join(str(u) for _, u in places)
+        tickets = fresh["3連単"]
+        if (len(tickets) != 1 or tickets[0].get("c") != winning
+                or type(tickets[0].get("p")) is not int or tickets[0]["p"] <= 0):
+            del fresh["3連単"]
+    return {**result, "payouts": {**previous["payouts"], **fresh}}
 
 
 def parse_jra_result(cname: str, page_html: str) -> tuple[dict, list[dict], list[tuple[str, str, str]], list[tuple[str, str, str]]] | None:
@@ -1315,11 +1329,22 @@ class RacecardsUnavailable(RuntimeError):
     """The official site has not supplied a complete racecard set."""
 
 
-def cmd_racecard(args):
-    """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
-    now_jst = datetime.now(JST)
-    today_iso = now_jst.date().isoformat()
+def same_day_links(previous, day):
+    """Reuse only the official locators. Every race must still be freshly retrieved."""
+    links = {}
+    for venue, races in previous.get("days", {}).get(day, {}).items():
+        for card in races:
+            link = card.get("dcn") or ""
+            identity = cname_to_race_id(link)
+            if (not link.startswith("pw01dde") or not identity or identity[1:3] != (day, venue)
+                    or identity[0] != card.get("rid") or identity[-1] != card.get("rno")
+                    or identity[0] in links):
+                return []
+            links[identity[0]] = link
+    return sorted(links.values())
 
+
+def official_card_links(args):
     d_idx = jra_request("/JRADB/accessD.html", "pw01dli00/F3")
     if not d_idx:
         raise RacecardsUnavailable("Could not retrieve the official racecard index.")
@@ -1340,6 +1365,26 @@ def cmd_racecard(args):
                 raise RacecardsUnavailable(f"Official venue index {drl} has no available race links.")
             ddes.extend(lst)
     ddes = sorted(set(ddes))
+    return ddes
+
+
+def cmd_racecard(args):
+    """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
+    now_jst = datetime.now(JST)
+    today_iso = now_jst.date().isoformat()
+
+    try:
+        ddes = official_card_links(args)
+        reused_index = False
+    except RacecardsUnavailable:
+        if not args.keep_existing or _RATE_BLOCKED or not args.output.is_file():
+            raise
+        cached = json.loads(args.output.read_bytes())
+        ddes = same_day_links(cached, today_iso)
+        if not ddes:
+            raise
+        reused_index = True
+        print("::warning::JRA index unavailable. Rechecking known official race links for today.", flush=True)
     print(f"Found {len(ddes)} official live racecards.", flush=True)
 
     s_idx = jra_request("/JRADB/accessS.html", "pw01sli00/AF")
@@ -1640,6 +1685,11 @@ def cmd_racecard(args):
         raise RacecardsUnavailable(f"Retrieved {total_r}/{len(ddes)} advertised racecards.")
     if args.output.is_file():
         old = json.loads(args.output.read_text(encoding="utf-8"))
+        if reused_index:
+            for other, venues in old["days"].items():
+                if other != today_iso:
+                    days_out[other] = venues
+            sorted_dates = sorted(days_out)
         previous = {r["rid"]: r.get("result") for venues in old.get("days", {}).values()
                     for races in venues.values() for r in races}
         for venues in days_out.values():
@@ -1666,6 +1716,8 @@ def cmd_racecard(args):
         "baba": baba_info,
         "days": {d: dict(sorted(days_out[d].items())) for d in sorted_dates},
     }
+    if reused_index:
+        payload["index_source"] = "cached_links"
     write_json(args.output, payload)
     gz = len(gzip.compress(args.output.read_bytes(), mtime=0))
     print(f"Wrote {args.output} ({total_r} races across {len(days_out)} days, gzip {gz:,} bytes)", flush=True)

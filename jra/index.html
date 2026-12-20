@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="modulepreload" href="./race-model.mjs?v=20261210-1" />
-  <link rel="modulepreload" href="./live-weights.mjs?v=20261219-2" />
+  <link rel="modulepreload" href="./live-weights.mjs?v=20261220-2" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
   <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
   <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
@@ -281,7 +281,7 @@
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <button type="button" id="race-refresh-btn" class="chip-btn refresh-btn" title="最新公開の出馬表・馬場・馬体重・結果・オッズを再読込">
-                <span class="refresh-ico" aria-hidden="true">↻</span><span>最新データに更新</span>
+                <span class="refresh-ico" aria-hidden="true">↻</span><span>出馬表・馬体重を更新</span>
               </button>
               <span id="race-model-mode" class="badge-soft"></span>
             </div>
@@ -497,6 +497,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261219-4"></script>
+  <script type="module" src="./app.js?v=20261220-2"></script>
 </body>
 </html>

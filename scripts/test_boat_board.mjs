@@ -31,6 +31,12 @@ test("close on the exact JST deadline, use live time when available", () => {
   assert.equal(programRows(program, scores, live({ finished: true }), now)[0].closed, true);
 });
 
+test("show missing history for valid frames only, including on a live match", () => {
+  const partial = { ...scores, races: [{ ...row, missing_history: [6, 6, 5, -1, "4", "<b>"] }] };
+  assert.deepEqual(programRows(program, scores, null, now)[0].missingHistory, []);
+  assert.deepEqual(programRows(program, partial, live({}), now)[0].missingHistory, [5, 6]);
+});
+
 test("never attach estimates to an incompatible program, scratch, refund, or preview-missing race", () => {
   for (const change of [{ date: "2026-12-17" }, { fetched_at: "old" },
     { races: [{ ...row, ids: [...ids].reverse() }] }]) {
@@ -56,7 +62,7 @@ test("exclude cancelled/missing races when Open API has the same-day payload and
     venues: {
       "01": [
         [1, "09:15", "", entries],
-        [2, "09:45", "", entries], // unscored (e.g. rookie absent from boatrace_data)
+        [2, "09:45", "", entries], // unscored (e.g. incomplete program data)
       ],
       "02": [
         [1, "10:00", "", entries],
@@ -101,7 +107,7 @@ test("exclude cancelled/missing races when Open API has the same-day payload and
   });
   assert.equal(
     formatExclusionSummary(counts),
-    "除外 4R（返還 1・展示欠測 1・中止・未配信 1・未収録選手 1）",
+    "除外 4R（返還 1・展示欠測 1・中止・未配信 1・算出不可 1）",
   );
 
   // Official fallback should NOT mark races missingLive when venues differ

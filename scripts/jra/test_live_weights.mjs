@@ -90,3 +90,12 @@ test("a manual weight never inherits the delta of a different official weight", 
   assert.deepEqual(effectiveWeight(h, { hw: 511, hwd: 0 }), { hw: 511, hwd: 0 });
   assert.deepEqual(effectiveWeight(h), h);
 });
+
+test("manual refresh distinguishes newer weights, unchanged weights and unavailable feed", async () => {
+  const { refreshMessage } = await import("../../jra/live-weights.mjs");
+  const live = withWeights(race, date, feed(row), now);
+  assert.match(refreshMessage(race, live, false, true), /反映.*3\/3頭/);
+  assert.match(refreshMessage(live, { ...live, fetched_at: "later" }, false, true), /変更なし/);
+  assert.match(refreshMessage(live, live, false, false), /配信未確認/);
+  assert.match(refreshMessage(live, live, true, true), /出馬表を更新/);
+});

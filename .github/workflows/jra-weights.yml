@@ -2,6 +2,12 @@ name: JRA race-day weights
 
 on:
   workflow_dispatch:
+    inputs:
+      watch:
+        description: "Watch for up to three hours instead of checking once"
+        type: boolean
+        default: false
+        required: false
   # Use the actual JST time in the collector. Scheduled Actions can start late.
   schedule:
     - cron: '23 18,20,22,23,0,2,4,6 * * *'
@@ -23,11 +29,13 @@ jobs:
       github.ref == 'refs/heads/main' && github.event.repository.private == false &&
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 195
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,12 +52,13 @@ jobs:
         run: |
           python -m unittest discover -s scripts/jra -p test_live_weights.py
           node --test scripts/jra/test_live_weights.mjs
-      - name: Update only the static weight file
+      - name: Publish race-day weights and request timely forecasts
         env:
-          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          GH_TOKEN: ${{ github.token }}
+          ONCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.watch }}
         run: |
           git -C .work/weights config user.name 'github-actions[bot]'
           git -C .work/weights config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           options=()
-          if [[ "$MANUAL" == true ]]; then options+=(--once); fi
-          python -u scripts/jra/live_weights.py --publish .work/weights "${options[@]}"
+          if [[ "$ONCE" == true ]]; then options+=(--once); fi
+          python -u scripts/jra/live_weights.py --publish .work/weights --notify "${options[@]}"

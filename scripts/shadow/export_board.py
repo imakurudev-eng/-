@@ -38,7 +38,7 @@ def export(directory):
     if not cards or model_meta["as_of"] >= day:
         raise ValueError("A program and history ending before race day are required")
     rows = []
-    pairs = predict("boatrace", cards)
+    pairs = predict("boatrace", [dict(card, board_only=True) for card in cards])
     for card, pair in zip(cards, pairs, strict=True):
         if not pair:
             continue
@@ -50,6 +50,8 @@ def export(directory):
             "win": win,
             "top": top,
         })
+        if pair.get("missing_history"):
+            rows[-1]["missing_history"] = pair["missing_history"]
     if not rows:
         raise ValueError("No valid six-boat forecasts")
     write_json(directory / "program_scores.json", {
