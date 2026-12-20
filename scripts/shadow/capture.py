@@ -75,11 +75,15 @@ def check_pages(app):
         with urllib.request.urlopen(page, timeout=15) as res:
             partitioned = f'name="boat-history-receipt" content="{receipt}"'.encode() in res.read()
     for name in files:
-        raw = (ROOT / app / name).read_bytes()
+        if app == "boatrace" and name == "race-model.mjs":
+            path = "frozen/race-model-v6.mjs"
+        else:
+            path = name
+        raw = (ROOT / app / path).read_bytes()
         if partitioned and name in ("data/local_affinity.json", "data/local_course_counts.json"):
             hashes[name] = digest(raw)
             continue
-        url = f"https://imakurudev-eng.github.io/-/{app}/{name}"
+        url = f"https://imakurudev-eng.github.io/-/{app}/{path}"
         with urllib.request.urlopen(url, timeout=15) as res:
             if res.url != url or res.read(len(raw) + 1) != raw:
                 raise RuntimeError(f"Pages version mismatch: {name}")

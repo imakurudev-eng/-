@@ -1,3 +1,5 @@
+import { neutralRatings } from "./ratings.mjs";
+
 const clamp = (value) => Math.max(0.0001, Math.min(0.9999, value));
 const logit = (p) => Math.log(clamp(p) / (1 - clamp(p)));
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
@@ -461,6 +463,7 @@ function raceFeatures(model, slots, contexts, live) {
         ...pvTail,
         ...v6PreTail,
         ...v6PvTail,
+        ...(model.version === 7 ? slot[12] ?? neutralRatings : []),
       ];
     });
   });

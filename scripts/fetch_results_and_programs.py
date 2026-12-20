@@ -69,7 +69,8 @@ def program_boat(line, match):
     motor, hull = number(line[46:49]), number(line[55:58])
     return [int(frame), int(reg), name, grade.decode(), int(motor) if motor is not None else None, number(line[49:55]),
             int(hull) if hull is not None else None, number(line[58:64]), line[65:77].decode("cp932").strip(),
-            number(line[24:29]), number(line[29:35]), number(line[35:40]), number(line[40:46])]
+            number(line[24:29]), number(line[29:35]), number(line[35:40]), number(line[40:46]),
+            number(line[14:16]), number(line[20:22])]
 
 
 def number(value):
@@ -210,14 +211,16 @@ def export_today(day, path):
     if races is None:
         raise SourceUnavailable(f"Official program unavailable for {iso}")
     venues = {}
+    headers = {}
     for (jcd, rno), race in sorted(races.items()):
         boats = sorted(race["boats"])
         if [b[0] for b in boats] != list(range(1, 7)) or len({b[1] for b in boats}) != 6:
             continue
         venues.setdefault(jcd, []).append([rno, race["deadline"], race["title"], boats])
+        headers.setdefault(jcd, {})[str(rno)] = race["header"].split("H", 1)[0].strip()
     if not venues:
         raise RuntimeError(f"No six-boat programs for {iso}")
-    write_json(path, {"date": iso, "fetched_at": utc_now_iso(), "venues": venues})
+    write_json(path, {"date": iso, "fetched_at": utc_now_iso(), "venues": venues, "headers": headers})
 
 
 def daily_archive_end(target, now):

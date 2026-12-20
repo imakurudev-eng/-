@@ -1,5 +1,7 @@
 // Both experiments run outside the Pages bundle. No current race result fields.
 import fs from 'node:fs'
+import {predictRace as frozenBoat} from '../../boatrace/frozen/race-model-v6.mjs'
+import {ratingFeatures} from '../../boatrace/ratings.mjs'
 import {CLASS_MAP, assembleModelContext, predictRace as boat} from '../../boatrace/race-model.mjs'
 import {COND_CODE, GRADE_ORD, SEX_CODE, SURF_CODE, logPrizeVal, predictRace as turf} from '../../jra/race-model.mjs'
 
@@ -26,7 +28,7 @@ function validFallback(entries) {
         e[k] <= (k === 9 || k === 11 ? 12 : 100)))
 }
 
-function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,frozen_grade=false}) {
+function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,frozen_grade=false,header=""}) {
   const stadium = data.stadiums.find(s=>s.jcd===venue)
   if (!stadium) return null
   if (board_only && (entries.length !== 6 || ids.length !== 6 || new Set(ids).size !== 6 ||
@@ -36,6 +38,8 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,froz
   const season = ['winter','spring','summer','autumn'][Math.floor(Number(day.slice(5,7))%12/3)]
   const hour = Number(clock.slice(0,2))
   const meta = [0,null,null,null,null,0,0,+(hour>=18),+(hour<=11),(number-6.5)/5.5,+['SG','G1'].includes(grade)]
+  const ratings = model.version === 7 ?
+    ratingFeatures(entries, header, id => racers.get(id)?.[5], features, venue) : null
   const slots = [], ctx = [], missing = []
   for (const e of entries) {
     const [frame,id] = e
@@ -46,11 +50,16 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,froz
     const r = a ? {reg:id,ability:a[7],eff_wr:a[9],courses:a[11],entryChanges:a[15],
       features:features.racers[id],recent:features.recent[id],tactical:features.tactical[id]} : {reg:id}
     const ext = [...Array(8).fill(null), a?.[6]??null, (frozen_grade ? CLASS_MAP[a?.[4]] : CLASS_MAP[e[3]] ?? CLASS_MAP[a?.[4]]) ?? -.33]
-    slots.push([frame,frame,e[5],null,e[7],e[9],e[10],e[11],e[12],e[8],ext,null])
+    if (model.version === 7 && e.length >= 15) {
+      ext[7] = e[14]
+      ext[8] = e[13]
+    }
+    slots.push([frame,frame,e[5],null,e[7],e[9],e[10],e[11],e[12],e[8],ext,null,
+      ...(ratings ? [ratings[frame - 1]] : [])])
     ctx.push(assembleModelContext(r,stadium,frame,frame,season,grade,null,null,
       local[id]?.[venue],a?.[3]===branches[Number(venue)-1],direct.counts[id]?.[venue]?.[frame-1],meta))
   }
-  const tickets = boat(model,slots,ctx).trifecta.map(([code,p])=>[...code.split('-').map(x=>Number(x)-1),p])
+  const tickets = (frozen_grade ? frozenBoat : boat)(model,slots,ctx).trifecta.map(([code,p])=>[...code.split('-').map(x=>Number(x)-1),p])
   return {mode:'pre',trifecta:tickets,missing}
 }
 

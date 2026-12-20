@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { ratingFeatures } from "../boatrace/ratings.mjs";
 import { normalizeOpenApiDay } from "../boatrace/live-race.mjs";
 import { assembleModelContext, CLASS_MAP } from "../boatrace/race-model.mjs";
 
@@ -26,6 +27,9 @@ for (const venue of day.venueCodes) {
       b.locWr, b.locTop2, b.series, [b.flying, b.late, b.avgSt, b.natTop3, b.locTop3, b.motorTop3, b.hullTop3,
         b.weight, b.age, CLASS_MAP[b.grade] ?? -.33], [b.previewCourse, b.previewStVal, b.tilt, b.weightAdj,
         b.propeller ? 1 : 0, b.parts.length]]);
+    const entries = race.boats.map(b => [b.frame, b.reg, b.name, b.grade, b.motorNo, null, null, null, b.series]);
+    const ratings = ratingFeatures(entries, race.subtitle, id => histories.get(id)?.[5], extra, venue);
+    slots.forEach((slot, i) => slot.push(ratings[i]));
     const contexts = race.boats.map(b => {
       const h = histories.get(b.reg);
       const r = { reg: b.reg, ability: h?.[7], eff_wr: h?.[9], courses: h?.[11], entryChanges: h?.[15],

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fetch_results_and_programs import connect
 from official import today, write_json
+from ratings_state import DisentangledRatingTracker
 from train_models import FanHistory, History, ZERO, season
 
 TARGETS = ("win", "top2", "top3")
@@ -243,13 +244,20 @@ def export(db, work, output, as_of):
     y = as_of or date.fromisoformat(end) + timedelta(days=1)
     fan = FanHistory(db)
     history, statistics = History(), Aggregates()
+    tracker = DisentangledRatingTracker()
     for iso, jcd, raw, b in db.execute("""
       SELECT k.race_date,k.jcd,k.payload,b.payload FROM archive k
       LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
       WHERE k.kind='K' ORDER BY k.race_date,k.jcd,k.rno"""):
         result = json.loads(raw)
         history.add(fan, date.fromisoformat(iso), jcd, result)
-        statistics.add(jcd, result, json.loads(b) if b else None)
+        program = json.loads(b) if b else None
+        statistics.add(jcd, result, program)
+        if program:
+            entries = sorted(program["boats"])
+            finish = {row[1]: row for row in result["boats"]}
+            if len(entries) == len(finish) == 6 and iso < y.isoformat():
+                tracker.update(jcd, date.fromisoformat(iso), entries, finish)
 
     period, racers, model_features, recent_features, tactical_features = racer_rows(fan, history, y)
     local, direct = local_rows(history, {r[0] for r in racers})
@@ -264,7 +272,12 @@ def export(db, work, output, as_of):
     write_json(output / "boatrace_data.json", data)
     write_json(output / "local_affinity.json", {"_as_of": end, **local})
     write_json(output / "local_course_counts.json", {"as_of": end, "counts": direct})
+    rated_racers, rated_motors = tracker.export(y)
+    rated_racers = {str(r[0]): rated_racers[str(r[0])] for r in racers if str(r[0]) in rated_racers}
+    def compact(mapping):
+        return {k: [round(v, 6) for v in values] for k, values in mapping.items()}
     write_json(output / "racer_features.json", {
+        "ratings": compact(rated_racers), "motors": compact(rated_motors),
         "as_of": end,
         "racers": model_features,
         "recent": recent_features,

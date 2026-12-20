@@ -17,6 +17,7 @@ from scipy.stats import rankdata
 from fetch_results_and_programs import connect, jst_deadline_utc
 from race_snapshots import job_summary, observations, observed_before
 import rank_model as rank
+import ratings_state as ratings
 
 TARGETS = ("win", "top2", "top3")
 SEASONS = ("winter", "spring", "summer", "autumn")
@@ -607,6 +608,7 @@ def race_features(slots, contexts, use_exhibition=True, *, priors=PRIOR):
                 *pv_tail,
                 *v6_pre_tail,
                 *v6_pv_tail,
+                *(slots[i][12] if len(slots[i]) > 12 else ()),
             ])
         out.append(boat_rows)
     return out
@@ -885,13 +887,14 @@ def unpack_enrichment(entries, p_rec, rno=6, t_arr=None):
     return exts, pvs, race_meta
 
 
-def dataset(db, fan, cutoff, base_end, promotion_start=None):
+def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
     tides = load_tides(db)
     verified = []
-    snapshots = {source: observations(db, f"boat_{source}", promotion_start, cutoff)
+    pre_alternatives = {}
+    snapshots = {source: observations(db, f"boat_{source}", promotion_start, "9999-12-31")
                  for source in ("B", "P", "T")} if promotion_start else {}
     max_races = int(db.execute("SELECT COUNT(*) FROM archive WHERE kind='K'").fetchone()[0])
-    n_feat = len(FEATURES)
+    n_feat = len(FEATURES) + (len(ratings.FEATURES) if version == 7 else 0)
     n_tv = len(TARGET_VARYING_COLS)
     x0 = np.empty((max_races, 6, n_feat), dtype=np.float32)
     x_t = np.empty((max_races, 6, 2, n_tv), dtype=np.float32)
@@ -903,12 +906,14 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                LEFT JOIN archive p ON p.kind='P' AND (p.race_date,p.jcd,p.rno)=(k.race_date,k.jcd,k.rno)
                WHERE k.kind='K' ORDER BY k.race_date,k.jcd,k.rno"""
     history = History()
+    tracker = ratings.DisentangledRatingTracker() if version == 7 else None
     dates = []
     examples = {}
     counters = defaultdict(int)
     for iso, group in groupby(db.execute(query), lambda r: r[0]):
         day = date.fromisoformat(iso)
         results = []
+        rating_updates = []
         for _, jcd, rno, raw, b, p_raw in group:
             result = json.loads(raw)
             results.append((jcd, result))
@@ -917,6 +922,8 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
             if not join:
                 continue
             entries, finish = join
+            if tracker:
+                rating_updates.append((jcd, entries, finish))
             if sum(f[4] is not None for f in finish.values()) < 2:
                 counters["without_exhibition"] += 1
             grade = meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries])
@@ -935,6 +942,24 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
             # K exhibition times and P beforeinfo are observations made before the start.
             # Deterministically mask partial exhibition / beforeinfo / ext-program in training
             # so manual browser inputs stay accurately calibrated.
+            if tracker:
+                supplemental = ratings.race_features(entries, program.get("header", ""),
+                    lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day))
+                for i, slot in enumerate(slots):
+                    entry = entries[i]
+                    if len(entry) >= 15:
+                        slot[10][7:9] = [entry[14], entry[13]]
+                    slot.append(supplemental[i])
+                if iso < base_end and n_valid % 2 == 0:
+                    # Train on the same B-only context available before any preview publication.
+                    ext_b, _, meta_b = unpack_enrichment(entries, {"cl": program.get("deadline")}, rno)
+                    for i, slot in enumerate(slots):
+                        ext_b[i][7:9] = slot[10][7:9] if len(entries[i]) >= 15 else [None, fan.age_at(entries[i][1], iso)]
+                    only_b = [[*slot[:3], None, *slot[4:10], ext_b[i], None, slot[12]]
+                              for i, slot in enumerate(slots)]
+                    context_b = [history.context(fan, day, jcd, r[1], grade, r[0], r[0], meta_b) for r in entries]
+                    alternate = np.asarray(race_features(only_b, context_b, use_exhibition=False), dtype=np.float32)
+                    pre_alternatives[n_valid] = (alternate[:, 0, :], alternate[:, 1:, TARGET_VARYING_COLS])
             if iso < base_end:
                 idx = n_valid
                 if idx % 8 == 0:
@@ -943,7 +968,7 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                     slots = [s if (i - start) % 6 < count else [*s[:3], None, *s[4:]] for i, s in enumerate(slots)]
                 elif idx % 8 == 4:
                     # Simulate manual exhibition-only input (beforeinfo unavailable; keep pre-race tide/time/rno)
-                    slots = [[*s[:11], None] for s in slots]
+                    slots = [[*s[:11], None, *s[12:]] for s in slots]
                     race_meta = [race_meta[0], None, None, None, None, *race_meta[5:]]
                 elif idx % 12 == 6:
                     # Simulate manual lineup without extended program stats
@@ -986,6 +1011,15 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                     for i, entry in enumerate(card):
                         pre_ext[i][8] = fan.age_at(entry[1], iso)
                     pre_state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], pre_meta) for r in card]
+                    if tracker:
+                        supplemental = ratings.race_features(card, before.get("header", program.get("header", "")),
+                            lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day))
+                        for i, (entry, pre_slot, live_slot) in enumerate(zip(card, pre_slots, captured)):
+                            if len(entry) >= 15:
+                                pre_slot[10][7:9] = [entry[14], entry[13]]
+                                live_slot[10][7:9] = pre_slot[10][7:9]
+                            pre_slot.append(supplemental[i])
+                            live_slot.append(supplemental[i])
                     pre_rows = np.asarray(race_features(pre_slots, pre_state, use_exhibition=False), dtype=np.float64)
                     live_rows = (np.asarray(race_features(captured, state, use_exhibition=True), dtype=np.float64)
                                  if sum(slot[3] is not None for slot in captured) >= 3 else None)
@@ -999,7 +1033,11 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
         # Evaluation reproduces production: freeze within the race day and roll only afterward.
         for jcd, result in results:
             history.add(fan, day, jcd, result)
+        if tracker:
+            for jcd, entries, finish in rating_updates:
+                tracker.update(jcd, day, entries, finish)
     x_compact = CompactFeatureTensor(x0[:n_valid], x_t[:n_valid])
+    x_compact.pre_alternatives = pre_alternatives
     labels_out = labels[:n_valid]
     pv_out = pv_courses[:n_valid]
     dates_out = np.array(dates)
@@ -1270,7 +1308,11 @@ def race_prediction(model, slots, contexts):
         ("pre", "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_cols", "pre_gbdt"),
         ("live", "live_weights", "live_win_weights", "live_win_temp", "live_cols", "live_gbdt"),
     ):
-        feats = race_features(slots, contexts, use_exhibition=(mode == "live"), priors=prior)
+        feature_slots = slots if version >= 7 else [s[:12] for s in slots]
+        if version >= 7 and any(len(s) < 13 for s in feature_slots):
+            neutral = [*ratings.EMPTY_RACER, *ratings.EMPTY_MOTOR, 0., 0, 0, 0, 0, 0, -.33, 0, 0., 0.]
+            feature_slots = [s if len(s) >= 13 else [*s, *([None] * (12 - len(s))), neutral] for s in slots]
+        feats = race_features(feature_slots, contexts, use_exhibition=(mode == "live"), priors=prior)
         cols = model[c_key]
         w_bin = model[w_key]
         w_win = model[ww_key]
@@ -1563,7 +1605,11 @@ def evaluate_boat_promotion(
                   f"vs {pre['champ_3t_ll']:.5f}; live={details['live_status']}:{live_count})"), details
 
 
-def train(db, fan, champion_eval=None, champion_model=None):
+def train(db, fan, champion_eval=None, champion_model=None, *, version=6):
+    features = [*FEATURES, *ratings.FEATURES] if version == 7 else FEATURES
+    extra_cols = list(range(len(FEATURES), len(features)))
+    pre_cols = PRE_COLS + extra_cols
+    live_cols = LIVE_COLS + extra_cols
     first, last = db.execute("SELECT MIN(race_date),MAX(race_date) FROM ingested WHERE kind='K'").fetchone()
     if first is None:
         raise RuntimeError("History is empty")
@@ -1573,7 +1619,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
     validation = (start - timedelta(days=45)).isoformat()
     calibration = (start - timedelta(days=75)).isoformat()
     base_end = (start - timedelta(days=90)).isoformat()
-    x, place, dates, pv_courses, counts, examples, verified = dataset(db, fan, cutoff, base_end, promo_start)
+    x, place, dates, pv_courses, counts, examples, verified = dataset(db, fan, cutoff, base_end, promo_start, version=version)
     # Release FanHistory lookup caches now that feature extraction is complete.
     fan.term_totals.cache_clear()
     fan.racer.cache_clear()
@@ -1581,7 +1627,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
     train_mask, test_mask = dates < base_end, dates >= cutoff
     if train_mask.sum() < 1000 or test_mask.sum() < 1000:
         raise RuntimeError("Insufficient paired races for the 30-day evaluation")
-    print(f"BOATRATE v6 ({len(FEATURES)} features): {len(dates):,} races ({first}..{last}) | "
+    print(f"BOATRATE v{version} ({len(features)} features): {len(dates):,} races ({first}..{last}) | "
           f"train={train_mask.sum():,} test={test_mask.sum():,} | tide={counts['with_tide']:,}", flush=True)
     train_rows, test_rows = _mask_to_rows(train_mask), _mask_to_rows(test_mask)
     train_x, test_x = x.slice_rows(train_rows), x.slice_rows(test_rows)
@@ -1640,7 +1686,15 @@ def train(db, fan, champion_eval=None, champion_model=None):
 
     import lightgbm as lgb
 
-    for mode, cols in (("pre", PRE_COLS), ("live", LIVE_COLS)):
+    regular_train_x = train_x
+    for mode, cols in (("pre", pre_cols), ("live", live_cols)):
+        train_x = regular_train_x
+        if version == 7 and mode == "pre":
+            train_x = CompactFeatureTensor(regular_train_x.x0.copy(), regular_train_x.x_t.copy())
+            for index, (base, varying) in x.pre_alternatives.items():
+                train_x.x0[index] = base
+                train_x.x_t[index] = varying
+            x.pre_alternatives.clear()
         w_bin = np.array([
             [fit(train_x.course_target_cols(c, t, cols), train_y[:, c] <= t + 1, c, t, l2=0.0007)
              for t in range(3)]
@@ -1853,12 +1907,12 @@ def train(db, fan, champion_eval=None, champion_model=None):
     live_head = "direct_softened" if active == "direct" and selection["live"].get("soften") else active
     data_used_until = (date.fromisoformat(promo_start) - timedelta(days=1)).isoformat()
     model = {
-        "version": 6,
+        "version": version,
         "as_of": last,
         "data_used_until": data_used_until,
-        "features": FEATURES,
-        "pre_cols": PRE_COLS,
-        "live_cols": LIVE_COLS,
+        "features": features,
+        "pre_cols": pre_cols,
+        "live_cols": live_cols,
         "prior": PRIOR.tolist(),
         "pre_race_weights": bin_weights["pre"],
         "live_weights": bin_weights["live"],
@@ -1874,8 +1928,8 @@ def train(db, fan, champion_eval=None, champion_model=None):
 
     test_tickets = {}
     for mode, cols, w_key, ww_key, t_key, gb_key in (
-        ("pre", PRE_COLS, "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_gbdt"),
-        ("live", LIVE_COLS, "live_weights", "live_win_weights", "live_win_temp", "live_gbdt"),
+        ("pre", pre_cols, "pre_race_weights", "pre_win_weights", "pre_win_temp", "pre_gbdt"),
+        ("live", live_cols, "live_weights", "live_win_weights", "live_win_temp", "live_gbdt"),
     ):
         z, wl = _score_linear(
             test_x,
@@ -1904,7 +1958,9 @@ def train(db, fan, champion_eval=None, champion_model=None):
     promoted = True
     guard_reason = "promoted"
     promo_details = None
-    if champion_eval is not None:
+    if version == 7:
+        promoted, guard_reason = False, "hold_v7_pending_prospective_validation"
+    elif champion_eval is not None:
         if champion_eval.get("model_version") != 6 or champion_model.get("version") != 6 or (
             champion_model.get("features") != model["features"] or champion_model.get("prior") != model["prior"]
         ):
@@ -1924,7 +1980,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
     job_summary("BOATRATE promotion", guard_reason)
 
     evaluation = {
-        "model_version": 6,
+        "model_version": version,
         "history": [first, last],
         "test": [cutoff, last],
         "train_races": int(train_mask.sum()),
@@ -2098,6 +2154,7 @@ def main():
     cli.add_argument("--work", default=".work", type=Path)
     cli.add_argument("--verify-model", type=Path)
     cli.add_argument("--champion-eval", type=Path)
+    cli.add_argument("--v7", action="store_true", help="Train an unpublished prospective candidate")
     args = cli.parse_args()
     if args.verify_model:
         model = json.loads(args.verify_model.read_text())
@@ -2109,7 +2166,7 @@ def main():
         champ_eval = json.loads(args.champion_eval.read_text())
         champion_model = json.loads(args.champion_eval.with_name("model_params.json").read_text())
     db = connect(args.db)
-    model, report, fixtures = train(db, FanHistory(db), champion_eval=champ_eval, champion_model=champion_model)
+    model, report, fixtures = train(db, FanHistory(db), champion_eval=champ_eval, champion_model=champion_model, version=7 if args.v7 else 6)
     for name, value in (("model_params", model), ("model_eval", report), ("parity", fixtures)):
         write_json(args.work / f"{name}.json", value)
 

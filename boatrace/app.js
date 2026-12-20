@@ -1,3 +1,4 @@
+import { ratingFeatures } from "./ratings.mjs";
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 function dataAsset(name) {
   return "./data/" + (/^[a-f0-9]{16}$/.test(dataGeneration) ? "generation/" + dataGeneration + "/" : "") + name + ".json";
@@ -5,7 +6,7 @@ function dataAsset(name) {
 import { publicRevision } from "./public-version.mjs?v=2";
 import { venueData } from "./venue-data.mjs?v=20261219-3";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-2";
-import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
+import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-3";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
@@ -53,6 +54,7 @@ let DATA = null;
 let MODEL = null;
 let EVALUATION = null;
 let EVAL_HISTORY = null;
+let BOAT_FEATURES = null;
 let TODAY = null;
 let OFFICIAL_TODAY_RAW = null;
 let ACTIVE_RACE = null;
@@ -1017,6 +1019,11 @@ function renderRaceSimulation() {
   const pvRace = activeR?.preview;
   const sub = activeR?.subtitle || "";
   const isHighClass = /優勝|準優|ドリーム|選抜|特選|特別/.test(sub) ? 1 : 0;
+  const cardHeader = OFFICIAL_TODAY_RAW?.date === ACTIVE_RACE?.date ?
+    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno] : null;
+  const currentRatings = MODEL?.version === 7 ? ratingFeatures(appState.raceSlots.map((s, i) =>
+    [i + 1, s.reg, s.name, s.grade, s.motorNo, null, null, null, s.series]),
+    cardHeader || activeR?.subtitle || "", reg => racerById.get(reg)?.gender, BOAT_FEATURES, stadium.jcd) : null;
   const slots = appState.raceSlots.map((s, i) => {
     const clsOrd = CLASS_MAP[racers[i].grade] ?? -0.33;
     const ext = [
@@ -1044,6 +1051,7 @@ function renderRaceSimulation() {
       s.series ?? "",
       hasExt ? ext : null,
       hasPvBoat ? pvBoat : null,
+      ...(currentRatings ? [currentRatings[i]] : []),
     ];
   });
   const times = slots.map(s => s[3]).filter(v => v !== null);
@@ -1078,7 +1086,7 @@ function renderRaceSimulation() {
   ];
   const contexts = slots.map(([frame, course], i) => modelContext(
     racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave, raceMeta));
-  const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null]);
+  const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null, ...s.slice(12)]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
       const delta = time !== null && fastest !== null ? time - fastest : null;
@@ -3071,7 +3079,7 @@ async function init() {
       ]);
       const latest = DATA.meta.model_as_of;
       if (history) EVAL_HISTORY = history;
-      if ([3, 4, 5, 6].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
+      if ([3, 4, 5, 6, 7].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
           report?.history?.[1] === latest && model.version === report.model_version &&
           (!MODEL || MODEL.model_id === model.model_id) &&
           (!history?.as_of || history.as_of === latest || history?.champion?.as_of === latest)) {
@@ -3080,6 +3088,7 @@ async function init() {
           if (features.recent) racer.recent = features.recent[racer.reg];
           if (features.tactical) racer.tactical = features.tactical[racer.reg];
         }
+        BOAT_FEATURES = features;
         MODEL = model;
         EVALUATION = report;
         programBoard.setModelMeta({
