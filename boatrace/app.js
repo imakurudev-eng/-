@@ -1229,7 +1229,7 @@ function renderRaceSimulation() {
   const beforeMass = before.trifecta.slice(0, 15).reduce((sum, [, p]) => sum + p, 0);
   const delta = (mass - beforeMass) * 100;
   const previewButton = document.getElementById("preview-mode-btn");
-  previewButton.hidden = !activeR || (!times.length && activeR.preview?.exhCount !== 6);
+  previewButton.hidden = !activeR || !times.length;
   previewButton.setAttribute("aria-pressed", String(previewEnabled));
   previewButton.textContent = previewEnabled ? "展示反映　出走表のみに切替" : "出走表のみ　展示反映に切替";
   const percent = p => (100 * p).toFixed(1) + "%";
@@ -1242,7 +1242,7 @@ function renderRaceSimulation() {
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
-    <p class="section-sub">${times.length === 1 ? "2艇以上入力で展示モデル反映（現行v6では3艇から） ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
+    <p class="section-sub">${times.length === 1 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
   summary.hidden = false;
   renderBoatTicketGrids(lastBoatSim, { exacta: true });
   renderRaceTactics(stadium, racers, slots, effCourses, weather ?? legacyWind, wave, upsetInfo);

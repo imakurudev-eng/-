@@ -324,6 +324,7 @@ jobs:
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
+          python scripts/check_web_size.py --root "$RUNNER_TEMP/public"
           PUBLIC_SITE="$RUNNER_TEMP/public" node --test scripts/test_web_performance.mjs
       - name: Wait for any branch-based Pages deployment
         env:

@@ -536,6 +536,16 @@ function sameEntries(a, b) {
     boat.frame === b.boats[i].frame && boat.reg === b.boats[i].reg);
 }
 
+function gainsEvidence(old, race) {
+  if (!race || !sameEntries(old, race)) return false;
+  if (race.result) {
+    if (!old.result) return true;
+    return !old.result.payouts.trifecta.length && !!race.result.payouts.trifecta.length &&
+      JSON.stringify(old.result.boats) === JSON.stringify(race.result.boats);
+  }
+  return !old.result && race.preview?.exhCount > (old.preview?.exhCount || 0);
+}
+
 function protectRace(old, race) {
   if (!sameEntries(old, race)) return race;
   const keep = () => ({ ...old, retained: true });
@@ -548,7 +558,9 @@ function protectRace(old, race) {
     if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(old.refundFrames) === JSON.stringify(race.refundFrames)) {
       const payouts = { ...race.result.payouts };
       for (const [kind, confirmed] of Object.entries(old.result.payouts)) {
-        if (!payouts[kind].length && confirmed.length) {
+        const incoming = payouts[kind];
+        if (confirmed.length && (incoming.length < confirmed.length ||
+            incoming.some(row => !Number.isFinite(row.amount) || row.amount <= 0))) {
           payouts[kind] = confirmed;
           race = { ...race, retained: true };
         }
@@ -567,13 +579,12 @@ export function reconcileDay(previous, next) {
   if (!next || next.source !== "openapi") return { ...previous, failure: "速報の取得失敗" };
   if (next.revision && previous.revision === next.revision && !previous.incomplete) return next;
   const prior = Date.parse(previous.published), stamp = Date.parse(next.published);
-  // A Pages rebuild time is not comparable with a git commit time. Never downgrade
-  // a pinned source on an alias response with unverified changes.
+  // A cached alias may add missing observations. Older data cannot replace
+  // previously accepted observations for the other races.
   const hasNewEvidence = !next.verified && Object.entries(next.venues).some(([jcd, races]) =>
     races.some(race => {
       const before = previous.venues[jcd]?.find(old => old.rno === race.rno);
-      return before && sameEntries(before, race) && ((!before.result && race.result) ||
-        (!before.result && race.preview?.exhCount > (before.preview?.exhCount || 0)));
+      return before && gainsEvidence(before, race);
     }));
   const oldAlias = !next.verified && Number.isFinite(prior) && (!Number.isFinite(stamp) || stamp < prior);
   if ((!hasNewEvidence && oldAlias) ||
@@ -586,9 +597,8 @@ export function reconcileDay(previous, next) {
     const merged = new Map((venues[jcd] || []).map(r => [r.rno, r]));
     for (const old of oldRaces) {
       const race = merged.get(old.rno);
-      const advances = race && sameEntries(old, race) && ((!old.result && race.result) ||
-        (!old.result && race.preview?.exhCount > (old.preview?.exhCount || 0)));
-      const value = race ? (oldAlias && !advances ? old : protectRace(old, race)) : { ...old, retained: true, unavailable: true };
+      const value = race ? (oldAlias && !gainsEvidence(old, race) ? { ...old, retained: true } : protectRace(old, race))
+        : { ...old, retained: true, unavailable: true };
       if (value.retained) incomplete = true;
       merged.set(old.rno, value);
     }

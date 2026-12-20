@@ -9,7 +9,7 @@ from pathlib import Path
 from fetch_results_and_programs import connect
 from official import today, write_json
 from ratings_state import DisentangledRatingTracker
-from train_models import FanHistory, History, ZERO, season
+from train_models import FanHistory, History, ZERO, joined_race, season
 
 TARGETS = ("win", "top2", "top3")
 WIND = ("0-1m(無〜微風)", "2-3m(弱風)", "4-5m(中風)", "6m+(強風)")
@@ -245,6 +245,7 @@ def export(db, work, output, as_of):
     fan = FanHistory(db)
     history, statistics = History(), Aggregates()
     tracker = DisentangledRatingTracker()
+    rating_exclusions = Counter()
     for iso, jcd, raw, b in db.execute("""
       SELECT k.race_date,k.jcd,k.payload,b.payload FROM archive k
       LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
@@ -253,11 +254,10 @@ def export(db, work, output, as_of):
         history.add(fan, date.fromisoformat(iso), jcd, result)
         program = json.loads(b) if b else None
         statistics.add(jcd, result, program)
-        if program:
-            entries = sorted(program["boats"])
-            finish = {row[1]: row for row in result["boats"]}
-            if len(entries) == len(finish) == 6 and iso < y.isoformat():
-                tracker.update(jcd, date.fromisoformat(iso), entries, finish)
+        if program and iso < y.isoformat():
+            pair = joined_race(program, result, rating_exclusions)
+            if pair:
+                tracker.update(jcd, date.fromisoformat(iso), *pair)
 
     period, racers, model_features, recent_features, tactical_features = racer_rows(fan, history, y)
     local, direct = local_rows(history, {r[0] for r in racers})
@@ -283,6 +283,8 @@ def export(db, work, output, as_of):
         "recent": recent_features,
         "tactical": tactical_features,
     })
+    if len(gzip.compress((output / "racer_features.json").read_bytes(), mtime=0)) >= 320 * 1024:
+        raise ValueError("BOATRATE racer features with ratings exceed 320 KiB")
     if promoted:
         write_json(output / "model_params.json", json.loads((work / "model_params.json").read_text()))
         write_json(output / "model_eval.json", report)

@@ -1636,7 +1636,7 @@ def train(db, fan, champion_eval=None, champion_model=None, *, version=6):
     prior_log_win = np.log(PRIOR[:, 0])
 
     report = {}
-    # Historical ablation ladder on the same frozen 60-day test
+    # Report historical ablations on the same 30-day replay.
     for label, width in ABLATION_MODELS:
         cols_w = list(range(width))
         coef = np.array([
@@ -1894,7 +1894,7 @@ def train(db, fan, champion_eval=None, champion_model=None, *, version=6):
         del z_hd, wl_hd_lin, z_va, wl_va_lin, z, wl, win
         gc.collect()
 
-    # Select rank head on validation 60 days only.
+    # Select the rank head using the validation slice.
     approved = all(
         s["loss_difference_ci95"][1] < 0
         and abs(s["top15_gap"]) <= .02

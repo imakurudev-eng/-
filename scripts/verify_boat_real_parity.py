@@ -1,4 +1,5 @@
 """Use observed race inputs for numerical parity only. No result enters the scorer."""
+
 import argparse
 from copy import deepcopy
 import hashlib
@@ -14,8 +15,12 @@ from train_models import race_prediction
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--archive", type=Path, help="Use a local copy of the pinned archive")
-    parser.add_argument("--model", type=Path, default=Path("boatrace/data/model_params.json"))
+    parser.add_argument(
+        "--archive", type=Path, help="Use a local copy of the pinned archive"
+    )
+    parser.add_argument(
+        "--model", type=Path, default=Path("boatrace/data/model_params.json")
+    )
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     path = args.archive or args.work / "20261220.json"
@@ -25,23 +30,35 @@ def main():
             path.write_bytes(response.read(4_000_001))
     checksum = hashlib.sha256(path.read_bytes()).hexdigest()
     if checksum != "ee43bb842978e765f2df25654a276be2572b3905b1610299fff099f68e447833":
-        cli_error = "Real race input fixture failed its SHA-256 check"
-        parser.error(cli_error)
+        parser.error("Real race input fixture failed its SHA-256 check")
     print("Source SHA-256:", checksum)
-    rows = json.loads(subprocess.check_output(["node", "scripts/boat_parity_inputs.mjs", path, "2026-12-20"]))
+    rows = json.loads(
+        subprocess.check_output(
+            ["node", "scripts/boat_parity_inputs.mjs", path, "2026-12-20"]
+        )
+    )
     model = json.loads(args.model.read_bytes())
     fixtures = []
     for index, row in enumerate(rows):
-        for count in ([6] if index < 50 else [3, 2, 4, 5]):
+        for count in [6] if index < 50 else [3, 2, 4, 5]:
             slots = deepcopy(row["slots"])
             for i, slot in enumerate(slots):
                 if (i - index) % 6 >= count:
                     slot[3] = None
             p = race_prediction(model, slots, row["contexts"])
-            fixtures.append({**row, "slots": slots, "tickets": p.tolist(), "probabilities": rank.marginal(p[None])[0].tolist()})
+            fixtures.append(
+                {
+                    **row,
+                    "slots": slots,
+                    "tickets": p.tolist(),
+                    "probabilities": rank.marginal(p[None])[0].tolist(),
+                }
+            )
     output = args.work / "real-boat-parity.json"
     output.write_text(json.dumps(fixtures, allow_nan=False))
-    subprocess.run(["node", "scripts/verify_parity.mjs", output, args.model], check=True)
+    subprocess.run(
+        ["node", "scripts/verify_parity.mjs", output, args.model], check=True
+    )
 
 
 if __name__ == "__main__":
