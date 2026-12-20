@@ -99,6 +99,8 @@ def jra_request(path: str, cname: str | None = None, retries: int = 3, pause: fl
                     _CONSEC_BLOCKS = 0
                 if path == "/JRADB/accessD.html":
                     _TLS.denma_body_sha = hashlib.sha256(raw).hexdigest()
+                if path == "/JRADB/accessS.html":
+                    _TLS.result_body_sha = hashlib.sha256(raw).hexdigest()
                 return raw.decode("cp932", errors="replace")
             if resp.status in (403, 429):
                 _TLS.conn = None
@@ -1368,6 +1370,70 @@ def official_card_links(args):
     return ddes
 
 
+def result_links(live_dates, workers, pause):
+    s_idx = jra_request("/JRADB/accessS.html", "pw01sli00/AF")
+    srls = sorted(set(re.findall(r"pw01srl[0-9A-Z]+/[0-9A-F]{2}", s_idx or "", re.I)))
+    sde_by_rid: dict[str, str] = {}
+    matching_srls = []
+    for srl in srls:
+        m = re.search(r"(\d{4})(\d{2})(\d{2})/", srl)
+        if m and f"{m.group(1)}-{m.group(2)}-{m.group(3)}" in live_dates:
+            matching_srls.append(srl)
+
+    def _list_srl(srl: str) -> list[str]:
+        h = jra_request("/JRADB/accessS.html", srl, pause=pause)
+        return sorted(set(re.findall(r"pw01sde[0-9A-Z]+/[0-9A-F]{2}", h or "", re.I)))
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for lst in ex.map(_list_srl, matching_srls):
+            for sde in lst:
+                p = cname_to_race_id(sde)
+                if p:
+                    sde_by_rid[p[0]] = sde
+
+    return sde_by_rid
+
+
+def card_result(sde, rparsed):
+    res_info = winner_meta = None
+    rhdr, rents, _, _ = rparsed
+    finished = sorted([x for x in rents if x["finish"] is not None], key=lambda x: (x["finish"], x["umaban"]))
+    podium = [
+        {
+            "fin": e["finish"],
+            "u": e["umaban"],
+            "w": e["waku"],
+            "name": e["horse_name"],
+            "j": e["jockey_name"],
+            "t": e["time_sec"],
+            "l3": e["last_3f"],
+            "pop": e["pop"],
+        }
+        for e in finished if e["finish"] <= 3
+    ]
+    if len(podium) >= 3:
+        rp = json.loads(rhdr["payload"])
+        res_info = {
+            "podium": podium,
+            "payouts": rp.get("payouts", {}),
+            "first_3f": rhdr.get("first_3f"),
+            "last_3f": rhdr.get("last_3f"),
+            "result_cname": sde,
+            "time": rhdr["start_time"],
+            "starters": sorted([[e["umaban"], e["horse_id"]] for e in rents
+                                if e["finish"] is not None or e["finish_status"] in ("中止", "失格")]),
+            "exception": any(e["finish_status"] for e in rents),
+        }
+        w0 = finished[0]
+        n_f = max(5, len(finished))
+        c4_pct = (w0["c4_pos"] - 1.0) / max(1.0, n_f - 1.0) if w0.get("c4_pos") is not None else None
+        winner_meta = {
+            "waku": w0.get("waku") or 0,
+            "is_front": (c4_pct <= 0.35) if c4_pct is not None else None,
+        }
+    return res_info, winner_meta
+
+
 def cmd_racecard(args):
     """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
     now_jst = datetime.now(JST)
@@ -1387,31 +1453,13 @@ def cmd_racecard(args):
         print("::warning::JRA index unavailable. Rechecking known official race links for today.", flush=True)
     print(f"Found {len(ddes)} official live racecards.", flush=True)
 
-    s_idx = jra_request("/JRADB/accessS.html", "pw01sli00/AF")
-    srls = sorted(set(re.findall(r"pw01srl[0-9A-Z]+/[0-9A-F]{2}", s_idx or "", re.I)))
     live_dates = set()
     for dde in ddes:
         p = cname_to_race_id(dde)
         if p:
             live_dates.add(p[1])
 
-    sde_by_rid: dict[str, str] = {}
-    matching_srls = []
-    for srl in srls:
-        m = re.search(r"(\d{4})(\d{2})(\d{2})/", srl)
-        if m and f"{m.group(1)}-{m.group(2)}-{m.group(3)}" in live_dates:
-            matching_srls.append(srl)
-
-    def _list_srl(srl: str) -> list[str]:
-        h = jra_request("/JRADB/accessS.html", srl, pause=args.pause)
-        return sorted(set(re.findall(r"pw01sde[0-9A-Z]+/[0-9A-F]{2}", h or "", re.I)))
-
-    with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        for lst in ex.map(_list_srl, matching_srls):
-            for sde in lst:
-                p = cname_to_race_id(sde)
-                if p:
-                    sde_by_rid[p[0]] = sde
+    sde_by_rid = result_links(live_dates, args.workers, args.pause)
 
     baba_info = fetch_baba_info()
 
@@ -1449,41 +1497,7 @@ def cmd_racecard(args):
             if rhtml:
                 rparsed = parse_jra_result(sde, rhtml)
                 if rparsed:
-                    rhdr, rents, _, _ = rparsed
-                    finished = sorted([x for x in rents if x["finish"] is not None], key=lambda x: (x["finish"], x["umaban"]))
-                    podium = [
-                        {
-                            "fin": e["finish"],
-                            "u": e["umaban"],
-                            "w": e["waku"],
-                            "name": e["horse_name"],
-                            "j": e["jockey_name"],
-                            "t": e["time_sec"],
-                            "l3": e["last_3f"],
-                            "pop": e["pop"],
-                        }
-                        for e in finished if e["finish"] <= 3
-                    ]
-                    if len(podium) >= 3:
-                        rp = json.loads(rhdr["payload"])
-                        res_info = {
-                            "podium": podium,
-                            "payouts": rp.get("payouts", {}),
-                            "first_3f": rhdr.get("first_3f"),
-                            "last_3f": rhdr.get("last_3f"),
-                            "result_cname": sde,
-                            "time": rhdr["start_time"],
-                            "starters": sorted([[e["umaban"], e["horse_id"]] for e in rents
-                                                if e["finish"] is not None or e["finish_status"] in ("中止", "失格")]),
-                            "exception": any(e["finish_status"] for e in rents),
-                        }
-                        w0 = finished[0]
-                        n_f = max(5, len(finished))
-                        c4_pct = (w0["c4_pos"] - 1.0) / max(1.0, n_f - 1.0) if w0.get("c4_pos") is not None else None
-                        winner_meta = {
-                            "waku": w0.get("waku") or 0,
-                            "is_front": (c4_pct <= 0.35) if c4_pct is not None else None,
-                        }
+                    res_info, winner_meta = card_result(sde, rparsed)
         # Sync live weather / track condition from official accessJ baba_info for today's unfinished races
         if not res_info and hdr["race_date"] == today_iso:
             b = baba_info.get(hdr["jyo"])

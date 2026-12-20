@@ -1,0 +1,45 @@
+name: JRA official result updates
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '11 23,0,2,4,6,8 * * *'
+  workflow_run:
+    workflows: ["JRA autonomous pipeline and Pages"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: jra-public-results
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 195
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: jra-results
+          path: .work/results
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test field and official result validation
+        run: python -m unittest discover -s scripts/jra -p test_live_results.py
+      - name: Update the separate public result feed
+        run: |
+          git -C .work/results config user.name 'github-actions[bot]'
+          git -C .work/results config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python -u scripts/jra/live_results.py --publish .work/results --watch
