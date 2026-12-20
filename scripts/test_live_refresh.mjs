@@ -85,3 +85,13 @@ test("TURFRATE rejects early, future, other-venue and mismatched results", () =>
     assert.equal(mergeResults(program(), feed({ ...row, ...patch }), jday, now), 0);
   }
 });
+
+test("an unverified Pages copy adds new evidence without downgrading old confirmed races", () => {
+  const before = day({ ...race, preview: null, result: null }, 1000);
+  const oldAlias = { ...day(race), verified: false, revision: null };
+  const merged = reconcileDay(before, oldAlias);
+  assert.equal(first(merged).preview.exhCount, 6);
+  assert.equal(first(merged).result.payouts.trifecta[0].amount, 1800);
+  assert.match(liveStatus(merged, first(merged), Date.now()), /予備配信/);
+  assert.equal(first(reconcileDay(merged, { ...oldAlias, venues: before.venues })).result.payouts.trifecta[0].amount, 1800);
+});

@@ -26,7 +26,7 @@ function validFallback(entries) {
         e[k] <= (k === 9 || k === 11 ? 12 : 100)))
 }
 
-function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false}) {
+function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,frozen_grade=false}) {
   const stadium = data.stadiums.find(s=>s.jcd===venue)
   if (!stadium) return null
   if (board_only && (entries.length !== 6 || ids.length !== 6 || new Set(ids).size !== 6 ||
@@ -45,7 +45,7 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false}) {
     // Match app.js getSlotRacer: B-card grade, no inferred age or racer history.
     const r = a ? {reg:id,ability:a[7],eff_wr:a[9],courses:a[11],entryChanges:a[15],
       features:features.racers[id],recent:features.recent[id],tactical:features.tactical[id]} : {reg:id}
-    const ext = [...Array(8).fill(null), a?.[6]??null, CLASS_MAP[fallback?e[3]:a[4]]??-.33]
+    const ext = [...Array(8).fill(null), a?.[6]??null, (frozen_grade ? CLASS_MAP[a?.[4]] : CLASS_MAP[e[3]] ?? CLASS_MAP[a?.[4]]) ?? -.33]
     slots.push([frame,frame,e[5],null,e[7],e[9],e[10],e[11],e[12],e[8],ext,null])
     ctx.push(assembleModelContext(r,stadium,frame,frame,season,grade,null,null,
       local[id]?.[venue],a?.[3]===branches[Number(venue)-1],direct.counts[id]?.[venue]?.[frame-1],meta))

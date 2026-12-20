@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assembleModelContext, harville, normalizeWin, predictRace, summarizeRace } from "../boatrace/race-model.mjs";
 
+let maxError = 0;
 const sum = values => values.reduce((total, value) => total + value, 0);
 const near = (actual, expected, label, tolerance = 1e-9) => {
+  maxError = Math.max(maxError, Math.abs(actual - expected));
   assert.ok(Number.isFinite(actual) && Math.abs(actual - expected) < tolerance,
     `${label}: received ${actual}, expected ${expected}`);
 };
@@ -80,13 +82,23 @@ if (process.argv[2]) {
       near(p, expected, `Case ${index}, boat ${boat + 1}, target ${target}`);
       assert.equal((p * 100).toFixed(2), (expected * 100).toFixed(2));
     }));
+    const exactaByCode = new Map();
+    const frames = [1, 2, 3, 4, 5, 6];
+    let indexInOrder = 0;
+    for (const first of frames) for (const second of frames) {
+      if (first === second) continue;
+      let mass = 0;
+      for (const third of frames) if (third !== first && third !== second) mass += test.tickets[indexInOrder++];
+      exactaByCode.set(first + "-" + second, mass);
+    }
+    for (const [code, p] of result.exacta) near(p, exactaByCode.get(code), "Exacta " + code);
     const byCode = [...result.trifecta].sort(([a], [b]) => a.localeCompare(b));
     for (const [i, [code, p]] of byCode.entries()) {
       near(p, test.tickets[i], `Case ${index}, ticket ${code}`);
       assert.equal((p * 100).toFixed(2), (test.tickets[i] * 100).toFixed(2));
     }
   }
-  console.log(`Python ↔ JavaScript v${model.version} parity passed (${tests.length} fields and all 120 ordered finishes).`);
+  console.log(`Python ↔ JavaScript v${model.version} parity passed (${tests.length} fields and all 120 ordered finishes, maximum difference ${maxError}).`);
 } else {
   console.log("Race and ticket probability invariants passed.");
 }

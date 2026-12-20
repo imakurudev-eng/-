@@ -22,5 +22,5 @@ for font in jetbrains-mono plus-jakarta-sans; do
   done
 done
 
-# Keep the authoritative whole-history files for auditing and fallback.
+# Keep whole-history inputs in the checkout. Publish lossless shards.
 python3 scripts/stage_venues.py "$1"

@@ -1,0 +1,43 @@
+"""Use observed race inputs for numerical parity only. No result enters the scorer."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from urllib.request import urlopen
+
+import rank_model as rank
+from train_models import race_prediction
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--archive", type=Path, help="Use a local copy of the pinned archive")
+    parser.add_argument("--model", type=Path, default=Path("boatrace/data/model_params.json"))
+    args = parser.parse_args()
+    args.work.mkdir(parents=True, exist_ok=True)
+    path = args.archive or args.work / "20261220.json"
+    if not path.exists() and not args.archive:
+        url = "https://raw.githubusercontent.com/boatraceopenapi/api/4b0498f1dd320c27f9546abd0953c13342262811/docs/v1/2026/20261220.json"
+        with urlopen(url, timeout=20) as response:
+            path.write_bytes(response.read(4_000_001))
+    print("Source SHA-256:", hashlib.sha256(path.read_bytes()).hexdigest())
+    rows = json.loads(subprocess.check_output(["node", "scripts/boat_parity_inputs.mjs", path, "2026-12-20"]))
+    model = json.loads(args.model.read_bytes())
+    fixtures = []
+    for index, row in enumerate(rows):
+        for count in ([6] if index < 50 else [3]):
+            slots = row["slots"]
+            for i, slot in enumerate(slots):
+                if (i - index) % 6 >= count:
+                    slot[3] = None
+            p = race_prediction(model, slots, row["contexts"])
+            fixtures.append({**row, "tickets": p.tolist(), "probabilities": rank.marginal(p[None])[0].tolist()})
+    output = args.work / "real-boat-parity.json"
+    output.write_text(json.dumps(fixtures, allow_nan=False))
+    subprocess.run(["node", "scripts/verify_parity.mjs", output, args.model], check=True)
+
+
+if __name__ == "__main__":
+    main()

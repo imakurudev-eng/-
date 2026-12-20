@@ -51,8 +51,11 @@ test("every venue has the same inputs as the original files", {skip: !process.en
   const read=async name => JSON.parse(await readFile(join(dir,name),"utf8"));
   const page=await readFile(join(dir,"index.html"),"utf8");
   const manifest=page.match(/name="venue-files" content="([^"]+)"/)[1];
-  const affinity=await read("data/local_affinity.json");
-  const courses=await read("data/local_course_counts.json");
+  const source = name => readFile(new URL("../boatrace/data/" + name + ".json", import.meta.url), "utf8").then(JSON.parse);
+  const [affinity, courses] = await Promise.all([source("local_affinity"), source("local_course_counts")]);
+  await assert.rejects(read("data/local_affinity.json"));
+  const tag = page.match(/name="boat-data-generation" content="([a-f0-9]{16})"/)[1];
+  assert.deepEqual(await read("data/generation/" + tag + "/model_eval.json"), await source("model_eval"));
   const loader=venueData(affinity._as_of,manifest,async url => {
     assert.match(url,/^\.\/data\/venues\//);
     return stub(await read(url));

@@ -557,7 +557,7 @@ function protectRace(old, race) {
     }
   }
   // Do not splice together individual preview values across different publications.
-  if (!race.result && !race.preview && old.preview && old.deadline === race.deadline &&
+  if (!race.result && (race.preview?.exhCount || 0) < (old.preview?.exhCount || 0) && old.preview && old.deadline === race.deadline &&
       old.boats.every((b, i) => b.motorNo === race.boats[i].motorNo && b.hullNo === race.boats[i].hullNo)) return keep();
   return race;
 }
@@ -569,8 +569,15 @@ export function reconcileDay(previous, next) {
   const prior = Date.parse(previous.published), stamp = Date.parse(next.published);
   // A Pages rebuild time is not comparable with a git commit time. Never downgrade
   // a pinned source on an alias response with unverified changes.
-  if ((previous.revision && !next.verified) ||
-      (Number.isFinite(prior) && (!Number.isFinite(stamp) || (stamp < prior && !(next.revision && !previous.revision))))) {
+  const hasNewEvidence = !next.verified && Object.entries(next.venues).some(([jcd, races]) =>
+    races.some(race => {
+      const before = previous.venues[jcd]?.find(old => old.rno === race.rno);
+      return before && sameEntries(before, race) && ((!before.result && race.result) ||
+        (!before.result && race.preview?.exhCount > (before.preview?.exhCount || 0)));
+    }));
+  const oldAlias = !next.verified && Number.isFinite(prior) && (!Number.isFinite(stamp) || stamp < prior);
+  if ((!hasNewEvidence && oldAlias) ||
+      (previous.revision && next.revision && Number.isFinite(prior) && stamp < prior)) {
     return { ...previous, failure: "古い速報・配信時刻未確認" };
   }
   const venues = { ...next.venues };
@@ -579,13 +586,15 @@ export function reconcileDay(previous, next) {
     const merged = new Map((venues[jcd] || []).map(r => [r.rno, r]));
     for (const old of oldRaces) {
       const race = merged.get(old.rno);
-      const value = race ? protectRace(old, race) : { ...old, retained: true, unavailable: true };
+      const advances = race && sameEntries(old, race) && ((!old.result && race.result) ||
+        (!old.result && race.preview?.exhCount > (old.preview?.exhCount || 0)));
+      const value = race ? (oldAlias && !advances ? old : protectRace(old, race)) : { ...old, retained: true, unavailable: true };
       if (value.retained) incomplete = true;
       merged.set(old.rno, value);
     }
     venues[jcd] = [...merged.values()].sort((a, b) => a.rno - b.rno);
   }
-  return { ...next, venues, venueCodes: Object.keys(venues).sort(), incomplete };
+  return { ...next, published: oldAlias ? previous.published : next.published, venues, venueCodes: Object.keys(venues).sort(), incomplete };
 }
 
 export function liveStatus(day, race, checkedAt) {

@@ -79,11 +79,26 @@ def public_bytes(url):
 def matching_pages(app, names):
     hashes = {}
     for name in names:
+        if app == "boatrace" and name in ("data/local_affinity.json", "data/local_course_counts.json"):
+            continue
         local = (ROOT / app / name).read_bytes()
         version = sha(local)
         if public_bytes(PAGES + app + "/" + name + "?v=" + version[:16]) != local:
             raise ValueError(f"{app}/{name}: waiting for matching Pages publication")
         hashes[name] = version
+    if app == "boatrace" and "data/local_affinity.json" in names:
+        from stage_venues import SOURCE_NAMES, history_receipt
+        data = ROOT / app / "data"
+        receipt = history_receipt(data)
+        html = public_bytes(PAGES + app + "/index.html?v=" + receipt[:16]).decode()
+        if f'name="boat-history-receipt" content="{receipt}"' not in html:
+            # Legacy, before the staged partition is deployed.
+            for name in SOURCE_NAMES:
+                raw = (data / name).read_bytes()
+                if public_bytes(PAGES + app + "/data/" + name) != raw:
+                    raise ValueError("Venue history does not match this deployment")
+        for name in SOURCE_NAMES:
+            hashes["data/" + name] = sha((data / name).read_bytes())
     return hashes
 
 

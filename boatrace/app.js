@@ -1,8 +1,12 @@
+const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
+function dataAsset(name) {
+  return "./data/" + (/^[a-f0-9]{16}$/.test(dataGeneration) ? "generation/" + dataGeneration + "/" : "") + name + ".json";
+}
 import { publicRevision } from "./public-version.mjs?v=2";
 import { venueData } from "./venue-data.mjs?v=20261219-3";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-2";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-3";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -60,6 +64,7 @@ let userEditedRaceSlots = false;
 const RACE_DAY_CACHE = new Map();
 const RACE_DAY_CACHE_MAX = 5;
 let raceDayRequest = 0;
+let followingToday = true;
 let venues;
 const waiting = new Map();
 let startProgram;
@@ -1028,7 +1033,7 @@ function renderRaceSimulation() {
     const hasPvBoat = s.manualCourse || s.previewCourse != null || s.previewStVal != null || s.tilt != null || s.propeller || (s.parts && s.parts.length);
     return [
       i + 1,
-      s.course ?? i + 1,
+      i + 1,
       s.motor,
       s.exh,
       s.hullRate ?? null,
@@ -1043,7 +1048,7 @@ function renderRaceSimulation() {
   });
   const times = slots.map(s => s[3]).filter(v => v !== null);
   const fraction = liveFraction(times.length);
-  const fastest = times.length ? Math.min(...times) : null;
+  const fastest = fraction > 0 ? Math.min(...times) : null;
   const weather = inputValue(document.getElementById("race-wind-speed"));
   const wave = inputValue(document.getElementById("race-wave-height"));
   const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers);
@@ -1211,7 +1216,7 @@ function renderRaceSimulation() {
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
-    <p class="section-sub">${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
+    <p class="section-sub">${times.length === 1 ? "2艇以上入力で展示モデル反映（現行v6では3艇から） ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
   summary.hidden = false;
   renderBoatTicketGrids(lastBoatSim, { exacta: true });
   renderRaceTactics(stadium, racers, slots, effCourses, weather ?? legacyWind, wave, upsetInfo);
@@ -2013,16 +2018,25 @@ function initRaceDaySelector() {
   dateInput.value = todayIso;
   dateInput.onchange = () => {
     if (!dateInput.value) return;
+    followingToday = dateInput.value === getJstDate();
     userEditedRaceSlots = false;
     fetchAndRenderRaceDay(dateInput.value, { forceRefresh: false, autoSelect: true, keepCurrentSelection: false });
   };
   const triggerRefresh = () => {
-    const target = dateInput.value || getJstDate();
+    const target = followingToday ? getJstDate() : dateInput.value || getJstDate();
+    dateInput.value = target;
     fetchAndRenderRaceDay(target, { forceRefresh: true, autoSelect: true, keepCurrentSelection: true });
   };
   refreshBtn.onclick = triggerRefresh;
   if (headerRefreshBtn) headerRefreshBtn.onclick = triggerRefresh;
   const check = (resume = false) => {
+    if (document.hidden || appState.view !== "race" || editingRace()) return;
+    if (followingToday && dateInput.value !== getJstDate()) {
+      dateInput.value = getJstDate();
+      userEditedRaceSlots = false;
+      fetchAndRenderRaceDay(dateInput.value, { forceRefresh: true });
+      return;
+    }
     if (loadingDay || document.hidden || appState.view !== "race" || editingRace() ||
         dateInput.value !== getJstDate() || Date.now() - lastCheck < (resume ? 30000 : 180000)) return;
     fetchAndRenderRaceDay(dateInput.value, { forceRefresh: true, keepCurrentSelection: true, background: true });
@@ -2032,7 +2046,7 @@ function initRaceDaySelector() {
   window.addEventListener("pageshow", e => { if (e.persisted) check(true); });
   window.addEventListener("online", () => check(true));
   clearExhBtn.onclick = () => {
-    appState.raceSlots.forEach(s => { s.exh = null; s.exhSource = null; });
+    appState.raceSlots.forEach(s => { s.exh = null; s.exhSource = null; s.exhCleared = true; });
     renderRaceSlots();
     renderQuickExhibitionPanel();
     renderRaceSimulation();
@@ -2506,7 +2520,7 @@ function renderAutoLoopDashboard() {
       </div>
       <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 5} · ${status}</span>
     </div>
-    ${promo.promoted === false ? `<p class="section-sub" role="status">${escapeHTML(decision + count)}</p>` : ""}
+    <p class="section-sub" role="status">最新 Challenger 検証結果　${escapeHTML(decision + count)}</p>
     <div class="autoloop-kpi-grid num">
       <div class="autoloop-kpi">
         <span class="autoloop-kpi-label">蓄積レース資産（自動収集）</span>
@@ -2524,8 +2538,8 @@ function renderAutoLoopDashboard() {
         <span class="autoloop-kpi-sub">3連単 LogLoss ${r7.live_3t_ll != null ? r7.live_3t_ll.toFixed(4) : "—"}</span>
       </div>
       <div class="autoloop-kpi">
-        <span class="autoloop-kpi-label">自動採用エンジン（Challenger勝者）</span>
-        <span class="autoloop-kpi-val" style="font-size:13.5px;">${escapeHTML(engName(promo.live_engine))}</span>
+        <span class="autoloop-kpi-label">稼働中 Champion</span>
+        <span class="autoloop-kpi-val" style="font-size:13.5px;">${escapeHTML(engName(MODEL?.live_gbdt?.engine))}</span>
         <span class="autoloop-kpi-sub">出走表 ${preTrees}木 / 直前 ${liveTrees}木 · 潮位 ${(assets.t_venue_days ?? 0).toLocaleString()}場日</span>
       </div>
     </div>
@@ -2533,7 +2547,7 @@ function renderAutoLoopDashboard() {
       <div class="trend-legend num">
         <span><span class="trend-dot" style="background:var(--teal);"></span>3連単 TOP15 的中率（7日移動平均）</span>
         <span><span class="trend-dot" style="background:var(--up);"></span>1着 本命的中率（7日移動平均）</span>
-        <span style="margin-left:auto;color:var(--ink-3);">集計 ${daily.length}日間（〜${escapeHTML(hist.as_of || daily[daily.length - 1].date)}）</span>
+        <span style="margin-left:auto;color:var(--ink-3);">集計 ${daily.length}日間（〜${escapeHTML(daily[daily.length - 1].date)}）</span>
       </div>
       <svg class="trend-svg num" viewBox="0 0 ${W} ${H}" role="img" aria-label="日次的中率推移グラフ">
         ${gridLines}
@@ -2770,7 +2784,7 @@ async function init() {
   initTheme();
   initScrollTopButton();
   try {
-    const resp = await fetch("./data/boatrace_data.json");
+    const resp = await fetch(dataAsset("boatrace_data"));
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     DATA = await resp.json();
     venues = venueData(DATA.meta.features_as_of ?? DATA.meta.model_as_of,
@@ -3032,9 +3046,7 @@ async function init() {
 
     const optional = async name => {
       try {
-        const fresh = name === "today_races" || name === "program_scores";
-        const query = name === "model_params" || name === "model_eval" ? "?v=20261217-1" : "";
-        const response = await fetch(`./data/${name}.json${query}`, fresh ? { cache: "no-store" } : undefined);
+        const response = await fetch(dataAsset(name));
         return response.ok ? await response.json() : null;
       } catch {
         return null;
@@ -3060,7 +3072,9 @@ async function init() {
       const latest = DATA.meta.model_as_of;
       if (history) EVAL_HISTORY = history;
       if ([3, 4, 5, 6].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
-          report?.history?.[1] === latest) {
+          report?.history?.[1] === latest && model.version === report.model_version &&
+          (!MODEL || MODEL.model_id === model.model_id) &&
+          (!history?.as_of || history.as_of === latest || history?.champion?.as_of === latest)) {
         for (const racer of racerById.values()) {
           racer.features = features.racers[racer.reg];
           if (features.recent) racer.recent = features.recent[racer.reg];
@@ -3082,6 +3096,7 @@ async function init() {
         viewDirty.analytics = true;
         flushView(appState.view);
       } else if (latest) {
+        document.getElementById("data-reload-warning").hidden = false;
         document.getElementById("eval-footnote").textContent = "検証結果の更新を確認中です。ページを再読み込みしてください。";
         viewDirty.analytics = true;
         if (appState.view === "analytics") flushView("analytics");

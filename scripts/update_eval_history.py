@@ -72,7 +72,9 @@ def update_history(work: Path, output: Path):
         "as_of": as_of,
         "model_version": report.get("model_version", 5),
         "promotion": promo,
-        "challenger": report.get("challenger") or {},
+        "champion": {"as_of": as_of, "version": report.get("model_version", 5),
+                     "daily_through": daily[-1]["date"] if daily else None},
+        "challenger": report.get("challenger") or {"as_of": as_of, "promoted": run_entry["promoted"]},
         "assets": report.get("assets") or {},
         "rolling7": {
             "days": len(recent7),

@@ -2,11 +2,9 @@ name: BOAT RACE daily pipeline and Pages
 
 on:
   schedule:
-    - cron: '45 22 * * *'
-    - cron: '17 1,8,10,23 * * *'
-    - cron: '30 3 * * *'
-    - cron: '30 6 * * *'
-    - cron: '45 14 * * *'
+    - cron: '13 22 * * *'
+    - cron: '17 0,2,4,6,8,10,23 * * *'
+    - cron: '19 14 * * *'
   workflow_dispatch:
     inputs:
       phase:
@@ -75,9 +73,8 @@ jobs:
       publish: ${{ steps.commit.outputs.publish }}
     env:
       GH_TOKEN: ${{ github.token }}
-      PHASE: ${{ inputs.phase || (github.event.schedule == '45 22 * * *' && 'morning' || (github.event_name == 'schedule' && github.event.schedule != '45 14 * * *' && 'snapshot' || 'evening')) }}
+      PHASE: ${{ inputs.phase || (github.event.schedule == '13 22 * * *' && 'morning' || (github.event_name == 'schedule' && github.event.schedule != '19 14 * * *' && 'snapshot' || 'evening')) }}
       OPENBLAS_NUM_THREADS: '1'
-      OMP_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v4
         with:

@@ -308,6 +308,7 @@ def snapshot_live(db, target_iso=None, include_tide=True, program_path=None):
     iso = target_iso or jst_today().isoformat()
     ymd = iso.replace("-", "")
     snap_rows = []
+    opening = {}
     if program_path and program_path.is_file():
         program = json.loads(program_path.read_text())
         fetched = program.get("fetched_at")
@@ -315,6 +316,8 @@ def snapshot_live(db, target_iso=None, include_tide=True, program_path=None):
             for venue, races in program["venues"].items():
                 for rno, deadline, title, boats in races:
                     cutoff = jst_deadline_utc(iso, deadline)
+                    if rno == 1 and cutoff:
+                        opening[venue] = cutoff
                     if cutoff and fetched < cutoff:
                         snap_rows.append(("boat_B", iso, venue, rno, fetched, cutoff, "",
                                           {"title": title, "deadline": deadline, "boats": boats}))
@@ -348,8 +351,9 @@ def snapshot_live(db, target_iso=None, include_tide=True, program_path=None):
             for fut in as_completed(futs):
                 jcd, by_day, ver, fetched_at = fut.result()
                 arr = by_day.get(iso)
-                if arr and any(v is not None for v in arr):
-                    snap_rows.append(("boat_T", iso, jcd, 0, fetched_at, jst_deadline_utc(iso, "08:00"), ver, arr))
+                cutoff = opening.get(jcd)
+                if cutoff and fetched_at < cutoff and arr and any(v is not None for v in arr):
+                    snap_rows.append(("boat_T", iso, jcd, 0, fetched_at, cutoff, ver, arr))
                     t_captured += 1
     added = record_snapshots(db, snap_rows)
     job_summary(f"BOATRATE snapshots {iso}", f"P parsed={p_captured}, P before deadline={before_deadline}, "

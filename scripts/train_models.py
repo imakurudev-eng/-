@@ -647,6 +647,9 @@ class FanHistory:
         wr = sum(r[8] for r in rows[:2]) / min(len(rows), 2)
         return windows, counts, wr, reference
 
+    def age_at(self, reg, day):
+        return next((row[6] for row in reversed(self.racers.get(reg, ())) if row[11] <= day), None)
+
     @lru_cache(maxsize=12_000)
     def racer(self, reg, course, day):
         history = self.racers[reg]

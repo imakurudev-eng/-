@@ -66,8 +66,19 @@ def check_pages(app):
             )
         ]
     hashes = {}
+    partitioned = False
+    if app == "boatrace":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from stage_venues import SOURCE_NAMES, history_receipt
+        receipt = history_receipt(ROOT / app / "data")
+        page = f"https://imakurudev-eng.github.io/-/{app}/index.html?v={receipt[:16]}"
+        with urllib.request.urlopen(page, timeout=15) as res:
+            partitioned = f'name="boat-history-receipt" content="{receipt}"'.encode() in res.read()
     for name in files:
         raw = (ROOT / app / name).read_bytes()
+        if partitioned and name in ("data/local_affinity.json", "data/local_course_counts.json"):
+            hashes[name] = digest(raw)
+            continue
         url = f"https://imakurudev-eng.github.io/-/{app}/{name}"
         with urllib.request.urlopen(url, timeout=15) as res:
             if res.url != url or res.read(len(raw) + 1) != raw:
@@ -313,7 +324,7 @@ def main():
     ).split()
     if parsed(committed) > seen:
         raise ValueError("Future commit")
-    pairs = predict(app, cards)
+    pairs = predict(app, [dict(card, frozen_grade=True) for card in cards] if app == "boatrace" else cards)
     now = datetime.now(UTC)
     kept = strict = extra = 0
     try:

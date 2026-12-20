@@ -7,6 +7,15 @@ import sys
 from pathlib import Path
 
 
+SOURCE_NAMES = ("local_affinity.json", "local_course_counts.json")
+BUNDLE_NAMES = ("boatrace_data.json", "racer_features.json", "model_params.json", "model_eval.json", "eval_history.json")
+
+
+def history_receipt(data):
+    return hashlib.sha256(b"".join(hashlib.sha256((data / name).read_bytes()).digest()
+                                   for name in SOURCE_NAMES)).hexdigest()
+
+
 def stage(root):
     data = root / "data"
     base = json.loads((data / "boatrace_data.json").read_bytes())
@@ -27,6 +36,7 @@ def stage(root):
             for jcd, value in venues.items():
                 by_venue[jcd][name][reg] = value
 
+    receipt = history_receipt(data)
     output = data / "venues"
     output.mkdir(exist_ok=True)
     ids = []
@@ -42,7 +52,24 @@ def stage(root):
     html = page.read_text()
     if html.count(mark) != 1:
         raise ValueError("Expected one venue manifest")
-    page.write_text(html.replace(mark, f'name="venue-files" content="{" ".join(ids)}"'))
+    bundle = hashlib.sha256()
+    assets = {}
+    for name in BUNDLE_NAMES:
+        assets[name] = (data / name).read_bytes()
+        bundle.update(hashlib.sha256(assets[name]).digest())
+    tag = bundle.hexdigest()[:16]
+    generation = data / "generation" / tag
+    generation.mkdir(parents=True, exist_ok=True)
+    for name, raw in assets.items():
+        (generation / name).write_bytes(raw)
+    html = html.replace(mark, f'name="venue-files" content="{" ".join(ids)}"')
+    html = html.replace('name="boat-data-generation" content=""', f'name="boat-data-generation" content="{tag}"')
+    html = html.replace('./data/boatrace_data.json', f'./data/generation/{tag}/boatrace_data.json')
+    html = html.replace('</head>', f'<meta name="boat-history-receipt" content="{receipt}" />\n</head>')
+    page.write_text(html)
+    for name in SOURCE_NAMES:
+        (data / name).unlink()
+
 
 
 if __name__ == "__main__":
