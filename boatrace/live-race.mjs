@@ -233,7 +233,7 @@ function buildOfficialSeriesMap(officialToday) {
       const [rno, , , boats] = race;
       const byFrame = new Map();
       for (const b of boats || []) {
-        byFrame.set(b[0], b[8] || "");
+        byFrame.set(b[0], { reg: b[1], series: b[8] || "" });
       }
       map.set(`${code}:${rno}`, byFrame);
     }
@@ -260,11 +260,15 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
     for (const rKey of sortedRnos) {
       const r = racesObj[rKey];
       if (!r || !r.racers) continue;
-      if (r.date && r.date !== requestedDate) continue;
+      if (r.date !== requestedDate || (r.stadium_number != null && Number(r.stadium_number) !== Number(jcd))) continue;
       if (!detectedDate && r.date) detectedDate = r.date;
       const raceDate = r.date || requestedDate;
       const rno = Number(r.race_number ?? rKey);
-      const pv = r.preview || null;
+      if (rno !== Number(rKey) || !Number.isInteger(rno) || rno < 1 || rno > 12) continue;
+      const belongs = row => row && (!row.date || row.date === requestedDate) &&
+        (row.stadium_number == null || Number(row.stadium_number) === Number(jcd)) &&
+        (row.race_number == null || Number(row.race_number) === rno);
+      const pv = belongs(r.preview) ? r.preview : null;
       const pvRacers = pv?.racers || {};
       const seriesMap = officialSeries.get(`${jcd}:${rno}`);
 
@@ -273,7 +277,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
         const b = r.racers[String(frame)];
         if (!b || b.number == null) continue;
         const candidate = pvRacers[String(frame)];
-        const pvb = candidate && (candidate.number == null || Number(candidate.number) === Number(b.number))
+        const pvb = candidate && (candidate.entry_number == null || candidate.entry_number === frame) && (candidate.number == null || Number(candidate.number) === Number(b.number))
           ? candidate : null;
         const previewCourse = Number.isInteger(pvb?.course_number) && pvb.course_number >= 1 && pvb.course_number <= 6
           ? pvb.course_number
@@ -304,7 +308,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
           hullNo: finiteOrNull(b.boat_number),
           hullRate: finiteOrNull(b.boat_top_2_percent),
           hullTop3: finiteOrNull(b.boat_top_3_percent),
-          series: seriesMap?.get(frame) || "",
+          series: seriesMap?.get(frame)?.reg === Number(b.number) ? seriesMap.get(frame).series : "",
           previewCourse,
           previewExh: previewExh !== null && previewExh >= 5 && previewExh <= 9 ? previewExh : null,
           previewSt: pvb?.start_timing_source || null,
@@ -333,7 +337,9 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
       const windDir = pv?.wind_direction_number_source || null;
       const weather = pv?.weather_number_source || null;
       const hasPreview = windSpeed !== null || waveHeight !== null || weather !== null || exhCount > 0;
-      const result = parseResult(r.result);
+      const parsed = belongs(r.result) ? parseResult(r.result) : null;
+      const result = parsed && parsed.boats.every(b => !b.reg || boats.some(x => x.frame === b.frame && x.reg === b.reg))
+        ? parsed : null;
       const refundFrames = result?.refunds?.length ? result.refunds.slice() : [];
 
       raceList.push({
@@ -474,9 +480,9 @@ async function fetchJsonWithTimeout(url, { forceRefresh = false, timeoutMs = 100
       signal: controller?.signal,
     });
     if (!resp.ok) return null;
-    const updatedAt = formatLastModifiedJst(resp.headers.get("last-modified"));
+    const modified = resp.headers.get("last-modified");
     const data = await resp.json();
-    return { data, updatedAt };
+    return { data, modified, updatedAt: formatLastModifiedJst(modified) };
   } catch {
     return null;
   } finally {
@@ -484,33 +490,116 @@ async function fetchJsonWithTimeout(url, { forceRefresh = false, timeoutMs = 100
   }
 }
 
-export async function loadRaceDay(dateIso, { officialToday = null, forceRefresh = false } = {}) {
-  const jstToday = getJstDate();
-  const targetDate = dateIso || jstToday;
-  const [yyyy, mm, dd] = targetDate.split("-");
-  const datedUrl = `${OPENAPI_BASE}/${yyyy}/${yyyy}${mm}${dd}.json`;
+// GitHub Pages can serve the same alias for ten minutes. Resolve a version first,
+// then request only the dated file from that version, with Pages as backup.
+async function upstreamVersion() {
+  const res = await fetchJsonWithTimeout("https://api.github.com/repos/boatraceopenapi/api/branches/gh-pages",
+    { forceRefresh: true, timeoutMs: 3000 });
+  const commit = res?.data?.commit;
+  const stamp = commit?.commit?.committer?.date;
+  if (!/^[0-9a-f]{40}$/.test(commit?.sha) || !Number.isFinite(Date.parse(stamp)) ||
+      Date.parse(stamp) > Date.now() + 60000) return null;
+  return { sha: commit.sha, stamp };
+}
 
-  const urls = targetDate === jstToday
-    ? [`${OPENAPI_BASE}/today.json`, datedUrl]
-    : [datedUrl];
-
-  for (const url of urls) {
-    const res = await fetchJsonWithTimeout(url, { forceRefresh });
+export async function loadRaceDay(dateIso, { officialToday = null, forceRefresh = false, previous = null } = {}) {
+  const today = getJstDate();
+  const date = dateIso || today;
+  const path = date.slice(0, 4) + "/" + date.replaceAll("-", "") + ".json";
+  const current = date === today;
+  const version = current ? await upstreamVersion() : null;
+  if (version && previous?.date === date && previous.revision === version.sha && !previous.incomplete) {
+    return { ...previous, verified: true, failure: null };
+  }
+  const sources = [];
+  if (version) sources.push(["https://raw.githubusercontent.com/boatraceopenapi/api/" + version.sha + "/docs/v1/" + path, true]);
+  sources.push([OPENAPI_BASE + "/" + path, false]);
+  if (current) sources.push([OPENAPI_BASE + "/today.json", false]);
+  for (const [url, pinned] of sources) {
+    const res = await fetchJsonWithTimeout(url, { forceRefresh: !pinned && (forceRefresh || current), timeoutMs: 6500 });
     if (!res) continue;
-    const normalized = normalizeOpenApiDay(res.data, targetDate, {
-      updatedAt: res.updatedAt,
-      officialToday,
-    });
-    if (normalized && normalized.date === targetDate) {
-      return normalized;
+    const stamp = pinned ? version.stamp : res.modified;
+    let normalized;
+    try {
+      normalized = normalizeOpenApiDay(res.data, date, {
+        updatedAt: formatLastModifiedJst(stamp), officialToday,
+      });
+    } catch { continue; }
+    if (!normalized) continue;
+    return { ...normalized, published: stamp, revision: pinned ? version.sha : null, verified: pinned || !current };
+  }
+  return officialToday?.date === date ? normalizeOfficialToday(officialToday) : null;
+}
+
+function sameEntries(a, b) {
+  return a.boats.length === b.boats.length && a.boats.every((boat, i) =>
+    boat.frame === b.boats[i].frame && boat.reg === b.boats[i].reg);
+}
+
+function protectRace(old, race) {
+  if (!sameEntries(old, race)) return race;
+  const keep = () => ({ ...old, retained: true });
+  if (old.result && !race.result) return keep();
+  if (old.result && race.result) {
+    const podium = result => result.boats.filter(b => b.place >= 1 && b.place <= 3)
+      .map(b => [b.place, b.frame]);
+    const before = podium(old.result), after = podium(race.result);
+    if (before.length > after.length && !race.refundFrames.length) return keep();
+    if (JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(old.refundFrames) === JSON.stringify(race.refundFrames)) {
+      const payouts = { ...race.result.payouts };
+      for (const [kind, confirmed] of Object.entries(old.result.payouts)) {
+        if (!payouts[kind].length && confirmed.length) {
+          payouts[kind] = confirmed;
+          race = { ...race, retained: true };
+        }
+      }
+      race = { ...race, result: { ...race.result, payouts } };
     }
   }
+  // Do not splice together individual preview values across different publications.
+  if (!race.result && !race.preview && old.preview && old.deadline === race.deadline &&
+      old.boats.every((b, i) => b.motorNo === race.boats[i].motorNo && b.hullNo === race.boats[i].hullNo)) return keep();
+  return race;
+}
 
-  if (officialToday && officialToday.date === targetDate) {
-    return normalizeOfficialToday(officialToday);
+export function reconcileDay(previous, next) {
+  if (!previous || previous.source !== "openapi" || (next && previous.date !== next.date)) return next;
+  if (!next || next.source !== "openapi") return { ...previous, failure: "速報の取得失敗" };
+  if (next.revision && previous.revision === next.revision && !previous.incomplete) return next;
+  const prior = Date.parse(previous.published), stamp = Date.parse(next.published);
+  // A Pages rebuild time is not comparable with a git commit time. Never downgrade
+  // a pinned source on an alias response with unverified changes.
+  if ((previous.revision && !next.verified) ||
+      (Number.isFinite(prior) && (!Number.isFinite(stamp) || (stamp < prior && !(next.revision && !previous.revision))))) {
+    return { ...previous, failure: "古い速報・配信時刻未確認" };
   }
+  const venues = { ...next.venues };
+  let incomplete = false;
+  for (const [jcd, oldRaces] of Object.entries(previous.venues)) {
+    const merged = new Map((venues[jcd] || []).map(r => [r.rno, r]));
+    for (const old of oldRaces) {
+      const race = merged.get(old.rno);
+      const value = race ? protectRace(old, race) : { ...old, retained: true, unavailable: true };
+      if (value.retained) incomplete = true;
+      merged.set(old.rno, value);
+    }
+    venues[jcd] = [...merged.values()].sort((a, b) => a.rno - b.rno);
+  }
+  return { ...next, venues, venueCodes: Object.keys(venues).sort(), incomplete };
+}
 
-  return null;
+export function liveStatus(day, race, checkedAt) {
+  if (!day) return "速報・番組表を取得できませんでした";
+  if (day.source === "official") return "速報未取得・公式番組表のみ";
+  const status = [];
+  if (day.failure) status.push(day.failure + "・取得済みを保持");
+  else if (!day.verified) status.push("予備配信・最新版未確認");
+  if (race?.unavailable) status.push("このレースは速報から欠落・開催状況を公式で確認");
+  else if (race?.retained) status.push("一部の情報は前回取得分");
+  else if (day.incomplete) status.push("一部のレースは前回取得分");
+  if (!race?.finished && day.date === getJstDate(new Date(checkedAt)) &&
+      checkedAt - Date.parse(day.published) >= 25 * 60000) status.push("速報の更新待ち");
+  return status.join(" ／ ");
 }
 
 export function pickDefaultRace(races, dateIso, now = new Date()) {

@@ -11,6 +11,32 @@ import official
 from jra import fetch_jra as jra
 
 
+class ProgramRecoveryTests(unittest.TestCase):
+    def test_only_restore_the_component_that_is_missing(self):
+        import hashlib
+        from board_recovery import action
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        day = "2026-12-20"
+        prev = "2026-12-19"
+
+        def put(name, obj):
+            (folder / (name+".json")).write_text(json.dumps(obj))
+
+        for name in ("model_params", "racer_features", "local_course_counts"):
+            put(name, {"as_of": prev})
+        put("local_affinity", {"_as_of": prev})
+        put("boatrace_data", {"meta": {"to": prev}})
+        self.assertEqual(action(folder, day), "program")
+        card = {"date": day, "fetched_at": "2026-12-19T23:00:00Z", "venues": {"01": [[1]]}}
+        put("today_races", card)
+        self.assertEqual(action(folder, day), "board")
+        put("program_scores", dict(card, races=[1], features_as_of=prev, model_as_of=prev,
+                                   model_sha256=hashlib.sha256((folder/"model_params.json").read_bytes()).hexdigest()))
+        self.assertEqual(action(folder, day), "current")
+        self.assertEqual(action(folder, "2026-12-21"), "program")
+        self.assertEqual(action(folder, prev), "blocked")
+
+
 class BoatArchiveTests(unittest.TestCase):
     def test_daytime_runs_stop_before_a_potentially_partial_results_archive(self):
         day = date(2026, 12, 17)

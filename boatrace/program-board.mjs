@@ -124,7 +124,7 @@ export function analyzeProgramRows(program, scores, live, now) {
       continue;
     }
     const race = sameDayLive?.venues?.[venue]?.find(r => r.rno === number) ?? null;
-    if (hasOpenApiDay && !race) {
+    if (hasOpenApiDay && (!race || race.unavailable)) {
       counts.missingLive++;
       continue;
     }

@@ -1,4 +1,5 @@
-import { publicRevision } from "../boatrace/public-version.mjs?v=1";
+import { mergeResults, previousResults } from "./live-results.mjs?v=1";
+import { publicRevision } from "../boatrace/public-version.mjs?v=2";
 import { quotedTickets } from "./ticket-index.mjs?v=20261219-3";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
@@ -502,7 +503,8 @@ function renderTodayRaceButtons(autoSelect) {
   wrap.innerHTML = races.map((r, idx) => {
     const isAct = !appState.activePresetKey && idx === appState.raceIdx;
     const grBadge = ["G1", "G2", "G3"].includes(r.grade) ? ` <span class="grade-pill gr-${r.grade}" style="padding:0 4px;font-size:10px;">${r.grade}</span>` : "";
-    const finMark = r.result ? ` <span style="font-size:10px;opacity:0.75;">確定</span>` : "";
+    const label = r.result ? "確定" : raceStart(appState.raceDate, r) <= Date.now() ? "結果待ち" : "";
+    const finMark = label ? ` <span style="font-size:10px;opacity:0.75;">${label}</span>` : "";
     return `<button type="button" class="race-num-btn ${isAct ? "is-active" : ""}" data-ridx="${idx}">${r.rno}R${grBadge}${finMark}</button>`;
   }).join("");
 
@@ -522,6 +524,50 @@ function renderTodayRaceButtons(autoSelect) {
 
 // Raw GitHub serves a small, independent static file between full Pages deployments.
 const weightURL = "https://raw.githubusercontent.com/imakurudev-eng/-/jra-weights/weights.json";
+let lastResultCheck = 0;
+let lastResultFeed = null;
+let resultRequest = null;
+let resultUnavailable = false;
+
+async function loadResults() {
+  const revision = await publicRevision("jra-results");
+  if (revision && lastResultFeed?.revision === revision) return lastResultFeed;
+  const base = "https://raw.githubusercontent.com/imakurudev-eng/-/";
+  let feed = revision ? await fetchJson(base + revision + "/results.json") : null;
+  const verified = !!feed;
+  if (!feed) feed = await fetchJson(base + "jra-results/results.json", { cache: "no-store" });
+  if (feed?.date !== jstDate() || !feed.races) return null;
+  lastResultFeed = { ...feed, revision: verified ? revision : null };
+  return lastResultFeed;
+}
+
+function applyResults(feed) {
+  resultUnavailable = !feed?.revision;
+  const changed = mergeResults(TODAY, feed, jstDate());
+  const ar = appState.activeRace;
+  if (ar?.date === jstDate() && !ar.isPreset && appState.view === "race") {
+    renderTodayRaceButtons(false);
+    const next = currentRacecard(ar);
+    if (changed && next?.result && !document.activeElement?.matches("#view-race input")) {
+      loadRaceIntoSimulator(next, ar.date, ar.jyo, false, { preserveOverrides: true });
+    } else if (changed) {
+      viewDirty.race = true;
+    }
+    showWeightStatus();
+  }
+}
+
+async function checkResults(force = false) {
+  if (refreshing || document.hidden || appState.view !== "race" || appState.raceDate !== jstDate() ||
+      (!force && Date.now() - lastResultCheck < 110000)) return;
+  const day = jstDate();
+  if (!Object.values(TODAY?.days?.[day] || {}).some(cards => cards.some(r => raceStart(day, r) <= Date.now()))) return;
+  const request = resultRequest = loadResults();
+  lastResultCheck = Date.now();
+  const feed = await request;
+  if (request === resultRequest && !refreshing && day === jstDate()) applyResults(feed);
+}
+
 let lastFeedRevisionCheck = 0;
 
 async function loadWeightFeed(manual = false) {
@@ -568,6 +614,10 @@ function showRaceTimes(ar) {
     info.push("出馬表の更新待ち・馬体重は別配信");
   }
   if (TODAY?.index_source === "cached_links") info.push("登録済みの公式リンクから再取得");
+  if (Date.now() >= raceStart(date, race)) {
+    if (race.result) info.push("結果確定 " + jstClock(Date.parse(race.resultAt || race.fetched_at)) + " 取得");
+    else info.push(resultUnavailable ? "結果待ち・配信未確認" : "JRA公式結果待ち");
+  }
   if (lastManualCheck) info.push(lastManualCheck);
   status.textContent = info.join(" ｜ ");
 }
@@ -812,6 +862,7 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
   renderQuickWeightGrid();
   renderRaceSimulation();
   checkWeights();
+  checkResults();
 }
 
 function renderQuickWeightGrid() {
@@ -2037,6 +2088,7 @@ function switchView(viewName) {
   if (viewName === "race") {
     applyLatestWeights();
     checkWeights();
+    checkResults();
   }
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -2161,14 +2213,17 @@ async function refreshAllData() {
   try {
     // Always wait for the independent weight feed, even when automatic polling is busy,
     // or a previously selected race has ended. Never replace the model with a partial set.
-    const [bundle, { feed, confirmed }] = await Promise.all([
+    resultRequest = null;
+    const [bundle, { feed, confirmed }, results] = await Promise.all([
       fetchAllPayloads(true).catch(error => ({ error })),
       loadWeightFeed(true),
+      loadResults(),
     ]);
     const feedOK = feed?.date === jstDate() && feed.races && typeof feed.races === "object" && !Array.isArray(feed.races);
     const prev = appState.activeRace;
     const oldRace = prev?.race;
     if (bundle.error) {
+      if (results && TODAY) applyResults(results);
       if (feedOK && TODAY) {
         updateWeights(TODAY, feed);
         applyLatestWeights();
@@ -2193,6 +2248,10 @@ async function refreshAllData() {
     EVAL_HISTORY = hist;
     if (feedOK) updateWeights(today, feed);
     keepConfirmedWeights(TODAY, today);
+    mergeResults(today, previousResults(TODAY, jstDate()), jstDate());
+    mergeResults(today, results, jstDate());
+    resultUnavailable = !results?.revision;
+    lastResultCheck = Date.now();
     TODAY = today;
     todayLoaded = true;
     hydrateCatalogMaps(DATA);
@@ -2242,7 +2301,8 @@ async function refreshAllData() {
       : "";
     const ar = appState.activeRace;
     const active = !ar?.isPreset && ar?.date === jstDate() ? ar.race : null;
-    const message = refreshMessage(oldRace, active, TODAY?.updated_at !== prevUpdated, !!feedOK);
+    const message = active?.result && !oldRace?.result ? "JRA公式結果を反映" :
+      refreshMessage(oldRace, active, TODAY?.updated_at !== prevUpdated, !!feedOK);
     if (active && !feedOK) lastManualCheck = checked + " 馬体重の配信未確認";
     if (active && feedOK && !confirmed) lastManualCheck = checked + " 予備配信・最新版未確認";
     showWeightStatus();
@@ -2352,18 +2412,22 @@ async function init() {
       }
     };
 
-    setInterval(() => checkWeights(), 60000);
+    setInterval(() => { checkWeights(); checkResults(); }, 60000);
     window.addEventListener("pageshow", e => {
-      if (e.persisted) checkWeights(true);
+      if (e.persisted) { checkWeights(true); checkResults(true); }
     });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
         applyLatestWeights();
         checkWeights();
+        checkResults();
       }
     });
     document.getElementById("view-race").addEventListener("focusout", event => {
-      if (event.target.matches("input, select")) setTimeout(applyLatestWeights, 0);
+      if (event.target.matches("input, select")) setTimeout(() => {
+        applyLatestWeights();
+        if (appState.view === "race" && !document.activeElement?.matches("#view-race input")) flushView("race");
+      }, 0);
     });
     document.getElementById("weight-restore").onclick = () => {
       appState.weightOverrides.clear();

@@ -1,7 +1,8 @@
+import { publicRevision } from "./public-version.mjs?v=2";
 import { venueData } from "./venue-data.mjs?v=20261219-3";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-1";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=6-parity1";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, loadRaceDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261210-1";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-2";
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";
@@ -800,6 +801,7 @@ function renderRaceSlots() {
 
     attachRacerAutocomplete(el.querySelector("input[type=text]"), el.querySelector(".ac-list"), reg => {
       userEditedRaceSlots = true;
+      clearActiveRaceSelection();
       appState.raceSlots[idx] = { reg, course: slot.course, motor: null, exh: null };
       EV_ODDS.clear();
       renderRaceSlots();
@@ -825,7 +827,7 @@ function renderRaceSlots() {
         userEditedRaceSlots = true;
         slot[field] = inputValue(target);
         if (field === "exh") {
-          slot.exhSource = slot.exh != null ? "manual" : null;
+          slot.exhSource = slot.exh != null ? "manual" : null; slot.exhCleared = slot.exh == null;
           const quickInput = document.getElementById(`quick-exh-${frame}`);
           if (quickInput && quickInput.value !== target.value) quickInput.value = target.value;
           const srcWrap = document.querySelector(`[data-qexh-src="${frame}"]`);
@@ -1476,7 +1478,7 @@ function renderQuickExhibitionPanel() {
     input.oninput = ({ target }) => {
       userEditedRaceSlots = true;
       slot.exh = inputValue(target);
-      slot.exhSource = slot.exh != null ? "manual" : null;
+      slot.exhSource = slot.exh != null ? "manual" : null; slot.exhCleared = slot.exh == null;
       const srcWrap = cell.querySelector(`[data-qexh-src="${frame}"]`);
       if (srcWrap) srcWrap.innerHTML = slot.exh != null ? srcPill("manual", "手") : srcPill("missing", "未");
       const slotEl = document.querySelectorAll("#race-slots .race-slot")[idx];
@@ -1651,6 +1653,7 @@ function clearActiveRaceSelection() {
 function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = false, forceEnvRefresh = false } = {}) {
   const sameRace = ACTIVE_RACE?.date === date && ACTIVE_RACE?.jcd === jcd && ACTIVE_RACE?.race?.rno === race.rno;
   const keepInputs = preserveExh && sameRace;
+  const keptApi = keepInputs && appState.raceSlots.some(s => s.exhSource === "api");
   const prevSlotsByFrame = keepInputs
     ? new Map(appState.raceSlots.map((s, idx) => [idx + 1, s]))
     : new Map();
@@ -1659,6 +1662,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
   const prevGrade = keepInputs && appState.manualEnv.grade ? document.getElementById("race-grade").value : null;
 
   ACTIVE_RACE = { jcd, date, race };
+  refreshLabel(TODAY);
   ACTIVE_ENV = null;
   appState.raceJcd = jcd;
   appState.raceTitle = race.title || "";
@@ -1686,10 +1690,13 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     const ocr = ocrEntries[i];
     const prev = prevSlotsByFrame.get(frame);
     const sameReg = prev && prev.reg === b.reg;
-    const keptExh = sameReg && prev.exh != null ? prev.exh : null;
-    const keptExhSrc = sameReg && prev.exh != null ? (prev.exhSource || "manual") : null;
+    const apiExh = sameReg && keptApi && (prev.exhSource === "api" || (prev.exh == null && !prev.exhCleared));
+    const keptExh = apiExh ? (b.previewExh ?? null) : sameReg && prev.exh != null ? prev.exh : null;
+    const keptExhSrc = apiExh ? "api" : keptExh !== null ? "manual" : null;
     return {
-      course: keepCourses && prev.manualCourse ? prev.course : frame,
+      course: keepCourses && prev.manualCourse ? prev.course :
+        keepCourses && prev.apiCourse ? (race.preview?.previewCourses?.[i] ?? frame) : frame,
+      apiCourse: Boolean(keepCourses && prev.apiCourse && !prev.manualCourse),
       manualCourse: Boolean(keepCourses && prev.manualCourse),
       reg: b.reg,
       name: b.name,
@@ -1724,6 +1731,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       priorRuns: priorRunMap.get(b.reg) || [],
       exh: keptExh,
       exhSource: keptExhSrc,
+      exhCleared: Boolean(sameReg && prev.exhCleared),
     };
   });
   const pv = race.preview;
@@ -1864,93 +1872,133 @@ function renderRaceDay(dayData, { preferredJcd = null, preferredRno = null, auto
   showRaces({ pickRno: preferredRno, shouldSelect: autoSelect, keepExh: preserveExh });
 }
 
-async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect = true, keepCurrentSelection = false } = {}) {
-  const message = document.getElementById("today-race-status");
-  const refreshBtns = [
-    document.getElementById("today-refresh-btn"),
-    document.getElementById("header-refresh-btn"),
-  ].filter(Boolean);
-  const request = ++raceDayRequest;
-  refreshBtns.forEach(b => { b.disabled = true; b.classList.add("is-loading"); });
-  message.textContent = `${dateIso} JST の出走表・直前情報を取得中…`;
+let boardVersion = null;
+let boardStamp = 0;
+let boardWarning = "";
+let lastCheck = 0;
+let loadingDay = false;
 
-  try {
-    if (forceRefresh && dateIso === getJstDate()) {
+async function loadProgramPair() {
+  const version = await publicRevision("main");
+  if (version && boardVersion === version && OFFICIAL_TODAY_RAW?.date === getJstDate()) return { unchanged: true };
+  const base = version && "https://raw.githubusercontent.com/imakurudev-eng/-/" + version + "/boatrace/data/";
+  for (const source of [base, "./data/"].filter(Boolean)) {
+    try {
       const [raw, scores] = await Promise.all(["today_races", "program_scores"].map(async name => {
-        try {
-          const response = await fetch(`./data/${name}.json`, { cache: "no-store" });
-          return response.ok ? await response.json() : null;
-        } catch {
-          return null;
-        }
+        const res = await fetch(source + name + ".json", { cache: source === base ? "default" : "no-store", signal: AbortSignal.timeout(6500) });
+        if (!res.ok) throw new Error("board unavailable");
+        return res.json();
       }));
-      if (request !== raceDayRequest) return;
-      if (raw?.date === dateIso) {
-        const prevRaw = OFFICIAL_TODAY_RAW;
-        OFFICIAL_TODAY_RAW = raw;
-        if (scores || raw.fetched_at !== prevRaw?.fetched_at) {
-          programBoard.setProgram(raw, scores);
-          if (lastBoatSim && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
-        }
-      } else if (raw && (!OFFICIAL_TODAY_RAW || raw.date > OFFICIAL_TODAY_RAW.date ||
-          (raw.date === OFFICIAL_TODAY_RAW.date && (scores || raw.fetched_at !== OFFICIAL_TODAY_RAW.fetched_at)))) {
-        OFFICIAL_TODAY_RAW = raw;
-        programBoard.setProgram(raw, scores);
-      }
-    }
-    const cached = RACE_DAY_CACHE.get(dateIso);
-    let dayData = forceRefresh ? null : cached;
-    if (!dayData) {
-      dayData = await loadRaceDay(dateIso, { officialToday: OFFICIAL_TODAY_RAW, forceRefresh });
-    }
-    if (request !== raceDayRequest) return;
+      if (raw?.date !== getJstDate() || !raw.venues || scores?.date !== raw.date ||
+          !Number.isFinite(Date.parse(raw.fetched_at)) || scores.fetched_at !== raw.fetched_at ||
+          !(Date.parse(scores.generated_at) >= Date.parse(raw.fetched_at)) ||
+          !scores.races?.length || !scores.races.every(r => Array.isArray(r.ids) && Array.isArray(r.win) && Array.isArray(r.top))) continue;
+      return { raw, scores, version: source === base ? version : null };
+    } catch { /* A partial refresh must never replace the displayed pair. */ }
+  }
+  return null;
+}
 
+function refreshLabel(day) {
+  const panel = document.getElementById("today-freshness");
+  const clock = ts => new Date(ts).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Tokyo" });
+  const race = ACTIVE_RACE?.date === day?.date ? ACTIVE_RACE?.race : null;
+  const notes = [];
+  if (day?.date === OFFICIAL_TODAY_RAW?.date && OFFICIAL_TODAY_RAW?.fetched_at) {
+    notes.push("番組表取得 " + clock(OFFICIAL_TODAY_RAW.fetched_at));
+  }
+  if (day?.published) notes.push("速報配信 " + clock(day.published));
+  if (race && day?.source === "openapi") {
+    notes.push(race.finished ? "結果あり" : "展示 " + (race.preview?.exhCount || 0) + "/6艇");
+  }
+  const warning = liveStatus(day, race, lastCheck);
+  if (warning) notes.push(warning);
+  if (boardWarning && day?.date === getJstDate()) notes.push(boardWarning);
+  if (lastCheck) notes.push(clock(lastCheck) + " 確認（日本時間）");
+  panel.textContent = notes.join(" ｜ ");
+  return warning;
+}
+
+async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect = true,
+  keepCurrentSelection = false, background = false } = {}) {
+  const message = document.getElementById("today-race-status");
+  const btns = ["today-refresh-btn", "header-refresh-btn"].map(id => document.getElementById(id));
+  const request = ++raceDayRequest;
+  loadingDay = true;
+  btns.forEach(b => { b.disabled = !background; b.classList.toggle("is-loading", !background); });
+  if (!background) message.textContent = dateIso + " の出走表・速報を確認中…";
+  try {
+    const cached = RACE_DAY_CACHE.get(dateIso);
+    const today = dateIso === getJstDate();
+    const needsBoard = today && (OFFICIAL_TODAY_RAW?.date !== dateIso || (forceRefresh && !background) || !boardStamp);
+    const pair = needsBoard ? await loadProgramPair() : null;
+    if (request !== raceDayRequest) return;
+    if (needsBoard) {
+      const before = Date.parse(OFFICIAL_TODAY_RAW?.fetched_at) || 0;
+      if (pair?.raw && Date.parse(pair.raw.fetched_at) >= before && Date.parse(pair.scores.generated_at) >= boardStamp) {
+        OFFICIAL_TODAY_RAW = pair.raw;
+        boardVersion = pair.version;
+        boardStamp = Date.parse(pair.scores.generated_at);
+        boardWarning = pair.version ? "" : "番組表は予備配信";
+        programBoard.setProgram(pair.raw, pair.scores);
+      } else if (!pair?.unchanged) {
+        boardWarning = "番組表の最新版未確認";
+      } else boardWarning = "";
+    }
+    const incoming = !forceRefresh && !today && cached ? cached :
+      await loadRaceDay(dateIso, { officialToday: OFFICIAL_TODAY_RAW, forceRefresh, previous: cached });
+    if (request !== raceDayRequest) return;
+    // Leave an editor in place when a request that began earlier finally returns.
+    if (background && (document.hidden || appState.view !== "race" || editingRace())) return;
+    const day = reconcileDay(cached, incoming);
+    lastCheck = Date.now();
     const sameDate = keepCurrentSelection && ACTIVE_RACE?.date === dateIso;
-    if (forceRefresh && cached?.source === "openapi" && (!dayData || dayData.source !== "openapi")) {
-      if (TODAY?.date !== dateIso) renderRaceDay(cached, { autoSelect });
-      message.textContent = `${dateIso} JST · 速報の更新に失敗したため、取得済みの出走表・結果を維持しています`;
-      showToast("最新データの再取得に失敗しました（取得済みデータを維持）");
-      return;
+    const selected = sameDate && day?.venues[ACTIVE_RACE.jcd]?.find(r => r.rno === ACTIVE_RACE.race.rno);
+    const selectedChanged = selected && JSON.stringify(ACTIVE_RACE.race) !== JSON.stringify(selected);
+    const unchanged = cached && day && cached.source === day.source &&
+      (cached.venues === day.venues || JSON.stringify(cached.venues) === JSON.stringify(day.venues));
+    if (day) {
+      RACE_DAY_CACHE.delete(day.date);
+      RACE_DAY_CACHE.set(day.date, day);
+      if (RACE_DAY_CACHE.size > RACE_DAY_CACHE_MAX) RACE_DAY_CACHE.delete(RACE_DAY_CACHE.keys().next().value);
     }
-    if (dayData) {
-      // An incomplete API response cannot erase previously confirmed refunds or results.
-      if (cached?.source === "openapi" && dayData.source === "openapi") {
-        for (const [venue, races] of Object.entries(dayData.venues)) {
-          for (const race of races) {
-            const previous = cached.venues[venue]?.find(row => row.rno === race.rno);
-            if (previous?.result && !race.result) {
-              race.result = previous.result;
-              race.refundFrames = previous.refundFrames;
-              race.finished = previous.finished;
-            }
-          }
-        }
+    if (unchanged && TODAY?.date === dateIso) {
+      TODAY = day;
+      if (lastBoatSim && pair?.raw && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
+      if (!background) {
+        message.textContent = sameDate ? stadiumById.get(ACTIVE_RACE.jcd)?.name + " " + ACTIVE_RACE.race.rno + "R を表示中" : "選択内容を保持しています";
+        if (appState.view === "race" && sameDate) ensureActiveRaceEnv(true);
       }
-      if (RACE_DAY_CACHE.has(dayData.date)) RACE_DAY_CACHE.delete(dayData.date);
-      RACE_DAY_CACHE.set(dayData.date, dayData);
-      while (RACE_DAY_CACHE.size > RACE_DAY_CACHE_MAX) {
-        RACE_DAY_CACHE.delete(RACE_DAY_CACHE.keys().next().value);
-      }
+    } else {
+      renderRaceDay(day, {
+        preferredJcd: sameDate ? ACTIVE_RACE.jcd : null,
+        preferredRno: sameDate ? ACTIVE_RACE.race.rno : null,
+        autoSelect: autoSelect && (!userEditedRaceSlots || sameDate),
+        preserveExh: sameDate, forceEnvRefresh: forceRefresh && !background,
+      });
     }
-    renderRaceDay(dayData, {
-      preferredJcd: sameDate ? ACTIVE_RACE.jcd : null,
-      preferredRno: sameDate ? ACTIVE_RACE.race.rno : null,
-      autoSelect: autoSelect && (!userEditedRaceSlots || keepCurrentSelection),
-      preserveExh: sameDate,
-      forceEnvRefresh: forceRefresh,
-    });
-    if (forceRefresh) {
-      if (dayData?.source === "official") {
-        showToast("速報を取得できなかったため、保存済みの公式番組表を表示しています");
-      } else {
-        showToast(dayData ? `${dayData.date} の最新レース情報を更新しました` : "最新データを取得できませんでした");
-      }
+    const warning = refreshLabel(day);
+    if (forceRefresh && !background) {
+      const info = !day || day.failure || day.source === "official" ? warning :
+        selectedChanged ? "選択レースの速報を反映" : sameDate ? "選択レースに変更なし" :
+        unchanged ? "速報に変更なし" : "レース情報を取得";
+      showToast([info, warning !== info && warning, today && boardWarning].filter(Boolean).join(" ／ "));
     }
+  } catch (err) {
+    if (request !== raceDayRequest) return;
+    console.warn("Race refresh failed", err);
+    message.textContent = "速報の確認に失敗しました。時間をおいて再取得します。";
+    if (!background) showToast("速報の確認に失敗しました");
   } finally {
     if (request === raceDayRequest) {
-      refreshBtns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
+      loadingDay = false;
+      btns.forEach(b => { b.disabled = false; b.classList.remove("is-loading"); });
     }
   }
+}
+
+function editingRace() {
+  return document.activeElement?.matches("#view-race input, #view-race select, #view-race textarea");
 }
 
 function initRaceDaySelector() {
@@ -1974,6 +2022,15 @@ function initRaceDaySelector() {
   };
   refreshBtn.onclick = triggerRefresh;
   if (headerRefreshBtn) headerRefreshBtn.onclick = triggerRefresh;
+  const check = (resume = false) => {
+    if (loadingDay || document.hidden || appState.view !== "race" || editingRace() ||
+        dateInput.value !== getJstDate() || Date.now() - lastCheck < (resume ? 30000 : 180000)) return;
+    fetchAndRenderRaceDay(dateInput.value, { forceRefresh: true, keepCurrentSelection: true, background: true });
+  };
+  setInterval(check, 60000);
+  document.addEventListener("visibilitychange", () => check(true));
+  window.addEventListener("pageshow", e => { if (e.persisted) check(true); });
+  window.addEventListener("online", () => check(true));
   clearExhBtn.onclick = () => {
     appState.raceSlots.forEach(s => { s.exh = null; s.exhSource = null; });
     renderRaceSlots();
@@ -1989,6 +2046,7 @@ function initRaceDaySelector() {
       if (b?.previewExh != null) {
         slot.exh = b.previewExh;
         slot.exhSource = "api";
+        slot.exhCleared = false;
       }
     });
     renderRaceSlots();
@@ -2001,6 +2059,7 @@ function initRaceDaySelector() {
     if (!courses || courses.length !== 6 || new Set(courses).size !== 6) return;
     courses.forEach((course, i) => {
       appState.raceSlots[i].manualCourse = false;
+      appState.raceSlots[i].apiCourse = true;
       appState.raceSlots[i].course = course;
     });
     renderRaceSlots();
@@ -2985,17 +3044,7 @@ async function init() {
     startProgram = () => {
       if (started || raceDayRequest) return;
       started = true;
-      const program = optional("today_races");
-      program.then(officialData => {
-        if (!OFFICIAL_TODAY_RAW) OFFICIAL_TODAY_RAW = officialData;
-        if (!raceDayRequest) return fetchAndRenderRaceDay(getJstDate());
-      });
-      Promise.all([program, optional("program_scores")]).then(([raw, scores]) => {
-        if (raw === OFFICIAL_TODAY_RAW) {
-          programBoard.setProgram(raw, scores);
-          if (lastBoatSim && appState.view === "race") renderBoatTicketGrids(lastBoatSim, { exacta: false });
-        }
-      });
+      fetchAndRenderRaceDay(getJstDate());
     };
     if (appState.view === "race") startProgram();
     initScreenshot();
