@@ -1,7 +1,8 @@
 import { concentration, conditionOnStarters, raceOddsKey, validRaceOdds } from "./race-options.mjs";
 import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=2";
-import { venueData } from "./venue-data.mjs?v=20261219-3";
+import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
+import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-4";
@@ -86,7 +87,7 @@ const waiting = new Map();
 let startProgram;
 let racerById = new Map();
 let stadiumById = new Map();
-let searchIndex = [];
+let searchIndex = null;
 const viewDirty = { predict: true, race: true, raceSlots: true, stadiums: true, analytics: true };
 let lastBeforeCache = null;
 let lastBoatSim = null;
@@ -375,6 +376,7 @@ function attachRacerAutocomplete(inputEl, listEl, onSelect) {
   let currentMatches = [];
 
   function renderList(query) {
+    const searchIndex = getSearchIndex();
     const q = normSearch(query);
     if (!q) {
       // Show top 12 by win_rate
@@ -756,7 +758,7 @@ function raceGrade(title, racers) {
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave, raceMeta) {
   const home = (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd);
   const direct = getLocalCourseCount(racer.reg, stadium.jcd, course);
-  return assembleModelContext(racer, stadium, course, frame, season, grade, wind, wave,
+  return assembleModelContext(withCourseWindows(racer, course), stadium, course, frame, season, grade, wind, wave,
     getLocalAffinity(racer.reg, stadium.jcd), home, direct, raceMeta);
 }
 
@@ -2354,7 +2356,7 @@ async function applyPasteText() {
         foundMotor = parseFloat(tk);
       } else if (!foundReg && tk.length >= 2 && !/^\d+$/.test(tk)) {
         const nq = normSearch(tk);
-        const hit = searchIndex.find(x => x.nName === nq || x.nName.includes(nq));
+        const hit = getSearchIndex().find(x => x.nName === nq || x.nName.includes(nq));
         if (hit) foundReg = hit.reg;
       }
     }
@@ -2958,6 +2960,15 @@ function addRacerRows(rows) {
     if (racerById.has(arr[0])) continue;
     const r = unpackRacer(arr);
     racerById.set(r.reg, r);
+    searchIndex = null;
+  }
+}
+
+// Build the normalized names only on search, after any roster expansion.
+function getSearchIndex() {
+  if (searchIndex) return searchIndex;
+  searchIndex = [];
+  for (const r of racerById.values()) {
     const nName = normSearch(r.name);
     const nKana = normSearch(r.kana);
     const nBranch = normSearch(r.branch);
@@ -2974,12 +2985,13 @@ function addRacerRows(rows) {
       haystack: `${r.reg}|${nName}|${nKana}|${nBranch}|${r.grade.toLowerCase()}`,
     });
   }
+  return searchIndex;
 }
 
 function applyRacerFeatures(features) {
   if (!features?.racers) return;
   for (const racer of racerById.values()) {
-    if (features.racers[racer.reg]) racer.features = features.racers[racer.reg];
+    if (features.racers[racer.reg]) racer.features = packWindows(features.racers[racer.reg]);
     if (features.recent?.[racer.reg]) racer.recent = features.recent[racer.reg];
     if (features.tactical?.[racer.reg]) racer.tactical = features.tactical[racer.reg];
   }
@@ -3003,12 +3015,13 @@ async function init() {
       fullRosterLoaded = true;
     }
     venues = venueData(DATA.meta.features_as_of ?? DATA.meta.model_as_of,
-      document.querySelector('meta[name="venue-files"]')?.content ?? "");
+      document.querySelector('meta[name="venue-files"]')?.content ?? "", fetch,
+      jcd => jcd === appState.jcd || jcd === appState.raceJcd);
 
     DATA.stadiums.forEach(s => stadiumById.set(s.jcd, s));
     const firstRacerReg = DATA.racers[0]?.[0];
     addRacerRows(DATA.racers);
-    // Raw racer rows are unpacked into racerById and searchIndex; release duplicates.
+    // Raw racer rows are now in racerById.
     DATA.racers = null;
 
     const requestedUrlRacer = Number(new URLSearchParams(window.location.search).get("r")) || null;

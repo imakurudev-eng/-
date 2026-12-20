@@ -3,6 +3,7 @@ const repository = "https://github.com/imakurudev-eng/-";
 const jra = new URLSearchParams(globalThis.location?.search).get("app") === "jra";
 const app = jra ? "jra" : "boatrace";
 const detailCache = new Map();
+const DETAIL_DAYS = 3;
 const raw = "https://raw.githubusercontent.com/imakurudev-eng/-/";
 let snapshot = null;
 const venues = (jra
@@ -294,8 +295,11 @@ function renderRace(parent, row) {
     field_changed: "出走・発走変更", special_result: "同着・返還等", pending: "結果待ち",
   }[r.status];
   add(summary, "span", label || "未確認", r.rank ? "hit" : "");
-  // A full meeting can contain over a hundred races. Build ticket rows on first open.
-  details.addEventListener("toggle", () => renderTickets(details, row), { once: true });
+  // Keep the summary and immutable forecast, not hidden ticket DOM.
+  details.addEventListener("toggle", () => {
+    if (!details.open) details.querySelector('.race-info')?.remove();
+    else if (details.childElementCount === 1) renderTickets(details, row);
+  });
 }
 
 async function renderDay() {
@@ -310,9 +314,10 @@ async function renderDay() {
     if (!results) {
       results = await get(day + ".json");
       if (seq !== detailRequest) return;
-      detailCache.set(day, results);
     }
-    if (seq !== detailRequest) return;
+    detailCache.delete(day);
+    detailCache.set(day, results);
+    if (detailCache.size > DETAIL_DAYS) detailCache.delete(detailCache.keys().next().value);
     const all = results.races.filter(row => row.group === byId("mode").value);
     const filter = byId("venue");
     const previous = filter.value;

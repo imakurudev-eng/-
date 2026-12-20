@@ -97,3 +97,45 @@ test("every venue has the same inputs as the original files", {skip: !process.en
     }
   }
 });
+
+test("venue history keeps both selected panels, restores older rows offline and coalesces reads", async () => {
+  const ids = ["01", "02", "03", "04", "05", "06"];
+  const rows = ids.map((jcd, i) => ({
+    jcd, as_of: day, affinity: { 4320: [i, null, Math.PI] }, courses: { 4320: [[i, 0, 0.00001]] },
+  }));
+  let calls = 0;
+  const loader = venueData(day, ids.map(id => id + "-0123456789abcdef").join(" "), async url => {
+    if (++calls > ids.length) throw Error("offline");
+    return stub(rows.find(r => url.includes("/" + r.jcd + "-")));
+  }, id => id === "01" || id === "02");
+  for (const id of ids) await loader.ensure(id);
+  assert.deepEqual(ids.filter(id => loader.has(id)), ["01", "02", "06"]);
+  for (const row of rows.slice(2)) {
+    const [a, b] = await Promise.all([loader.ensure(row.jcd), loader.ensure(row.jcd)]);
+    assert.equal(a, b);
+    assert.deepEqual(a, row);
+    assert.deepEqual(ids.filter(id => loader.has(id)), ["01", "02", row.jcd]);
+  }
+  assert.equal(calls, ids.length);
+});
+
+test("packing preserves every course of every published racer, including missing statistics", async () => {
+  const { packWindows, withCourseWindows } = await import("../boatrace/racer-windows.mjs");
+  const { racers } = JSON.parse(await readFile(new URL("../boatrace/data/racer_features.json", import.meta.url), "utf8"));
+  let count = 0;
+  for (const windows of Object.values(racers)) {
+    const packed = packWindows(windows);
+    if (packed instanceof Float64Array) count++;
+    for (let i = 0; i < 6; i++) {
+      assert.deepEqual(withCourseWindows({ features: packed }, i + 1).features[i], windows[i]);
+    }
+  }
+  assert.ok(count > 0);
+  const missing = Array.from({length: 6}, () => [Array(5).fill(0), Array(5).fill(1)]);
+  missing[5][1][4] = null;
+  for (const windows of [missing, undefined, null, [], [[1]]]) {
+    assert.equal(packWindows(windows), windows);
+    const racer = { features: windows };
+    assert.equal(withCourseWindows(racer, 3), racer);
+  }
+});
