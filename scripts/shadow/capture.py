@@ -53,7 +53,7 @@ def parsed(s):
     return t.astimezone(UTC)
 
 
-def check_pages(app):
+def check_pages(app, *, v7=False):
     files = ["data/model_params.json", "race-model.mjs", "data/today_races.json"]
     if app == "boatrace":
         files += [
@@ -75,7 +75,7 @@ def check_pages(app):
         with urllib.request.urlopen(page, timeout=15) as res:
             partitioned = f'name="boat-history-receipt" content="{receipt}"'.encode() in res.read()
     for name in files:
-        if app == "boatrace" and name == "race-model.mjs":
+        if app == "boatrace" and name == "race-model.mjs" and not v7:
             path = "frozen/race-model-v6.mjs"
         else:
             path = name
@@ -88,7 +88,7 @@ def check_pages(app):
             if res.url != url or res.read(len(raw) + 1) != raw:
                 raise RuntimeError(f"Pages version mismatch: {name}")
         hashes[name] = digest(raw)
-    if tuple(hashes[x] for x in files[:2]) != PINS[app]:
+    if not v7 and tuple(hashes[x] for x in files[:2]) != PINS[app]:
         raise RuntimeError("Frozen model or inference code changed")
     return hashes
 
@@ -161,7 +161,7 @@ def boat_cards(data, day):
         return
     gender = {r[0]: r[5] for r in base["racers"]}
     for v, races in data["venues"].items():
-        for no, clock, title, entries in races:
+        for no, clock, title, entries, *extra in races:
             if not clock or [e[0] for e in entries] != list(range(1, 7)):
                 continue
             ids = [e[1] for e in entries]
@@ -171,6 +171,7 @@ def boat_cards(data, day):
             r = event(day, v, no, clock, ids, data["fetched_at"], dl, 10)
             r.update(
                 entries=entries,
+                header=extra[0] if extra else data.get("headers", {}).get(v, {}).get(str(no), ""),
                 grade=meet_grade(title, [gender.get(i) for i in ids]),
                 source=f"https://www1.mbrace.or.jp/od2/B/{day[:7].replace('-', '')}/b{day[2:].replace('-', '')}.lzh",
             )
@@ -266,11 +267,11 @@ def eligible(r, recorded):
     )
 
 
-def predict(app, cards):
+def predict(app, cards, *, candidate=None):
     result = subprocess.run(
         ["node", HERE / "predict.mjs"],
         cwd=ROOT,
-        input=encode({"app": app, "races": cards}),
+        input=encode({"app": app, "races": cards, "candidate": candidate}),
         stdout=subprocess.PIPE,
         check=True,
     )
@@ -302,10 +303,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("app", choices=PINS)
     ap.add_argument("--db", type=Path, default=ROOT / ".work/jra_history.sqlite")
+    ap.add_argument("--v7", action="store_true", help="Capture the pinned BOATRATE v7 prospective cohort")
     ap.add_argument("--out", type=Path, default=ROOT / ".work/shadow")
     args = ap.parse_args()
     app = args.app
     day = datetime.now(JST).date().isoformat()
+    if args.v7:
+        if app != "boatrace":
+            ap.error("--v7 requires boatrace")
+        from v7_protocol import capture_v7
+        capture_v7(day, args.out)
+        return
     data = json.loads((ROOT / app / "data/today_races.json").read_bytes())
     if app == "jra":
         with sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True) as db:

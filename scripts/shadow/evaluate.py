@@ -18,14 +18,14 @@ START = "2027-01-01"
 END = "2028-12-31"
 
 
-def labels(db, app):
+def labels(db, app, *, start=START, end=END):
     if app == "boatrace":
         rows = db.execute(
             """SELECT k.race_date,k.jcd,k.rno,k.payload,b.payload
         FROM archive k JOIN archive b ON b.kind='B' AND
         (k.race_date,k.jcd,k.rno)=(b.race_date,b.jcd,b.rno)
         WHERE k.kind='K' AND k.race_date BETWEEN ? AND ?""",
-            (START, END),
+            (start, end),
         )
         for d, v, n, k, b in rows:
             pair = joined_race(json.loads(b), json.loads(k), Counter())
@@ -47,7 +47,7 @@ def labels(db, app):
         WHERE r.race_date BETWEEN ? AND ? AND r.surface IN ('芝','ダート')
         AND (e.finish IS NOT NULL OR e.finish_status IN ('中止','失格'))
         ORDER BY 1,2,3,4""",
-            (START, END),
+            (start, end),
         )
         for key, batch in itertools.groupby(rows, lambda x: x[:3]):
             field = list(batch)
@@ -66,7 +66,7 @@ def labels(db, app):
 
 def record_key(row, app):
     r = row["race"]
-    if row["app"] != app or not START <= r["day"] <= END:
+    if row.get("experiment") or row["app"] != app or not START <= r["day"] <= END:
         return None
     if row.get("record_sha") != digest(
         encode({k: v for k, v in row.items() if k != "record_sha"})

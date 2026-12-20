@@ -1,0 +1,10 @@
+{
+  "start": "2026-12-22",
+  "end": "2027-01-20",
+  "candidate_sha256": "f975e129d6526798f902f4bf3e72758c2fa5abda66ce6bf150ec26df1ad6e86b",
+  "engines": {
+    "boatrace/race-model.mjs": "acd1ec357281da9e1056b2963ce520f60b01af3936dd8a0ff81a35397b0f8dd2",
+    "boatrace/ratings.mjs": "4af9bf9f023e1122a262fd5bacd9fa0d5599b7048fb4e46b472503ac91629b15",
+    "scripts/shadow/predict.mjs": "7a2f2ea6e143ac86ea4416cca78b896c8cf62df69fc3dc0b66f2dbd10ca1efb4"
+  }
+}

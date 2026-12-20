@@ -211,16 +211,15 @@ def export_today(day, path):
     if races is None:
         raise SourceUnavailable(f"Official program unavailable for {iso}")
     venues = {}
-    headers = {}
     for (jcd, rno), race in sorted(races.items()):
         boats = sorted(race["boats"])
         if [b[0] for b in boats] != list(range(1, 7)) or len({b[1] for b in boats}) != 6:
             continue
-        venues.setdefault(jcd, []).append([rno, race["deadline"], race["title"], boats])
-        headers.setdefault(jcd, {})[str(rno)] = race["header"].split("H", 1)[0].strip()
+        header = race["header"].split("H", 1)[0].strip()
+        venues.setdefault(jcd, []).append([rno, race["deadline"], race["title"], boats, header])
     if not venues:
         raise RuntimeError(f"No six-boat programs for {iso}")
-    write_json(path, {"date": iso, "fetched_at": utc_now_iso(), "venues": venues, "headers": headers})
+    write_json(path, {"date": iso, "fetched_at": utc_now_iso(), "venues": venues})
 
 
 def daily_archive_end(target, now):

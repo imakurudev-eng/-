@@ -56,7 +56,7 @@ def replay(db, model, first_day):
             history.add(fan, day, venue, result)
     if not dates:
         raise ValueError("No paired races found after the calibration start")
-    x = np.asarray(features, dtype=np.float32)
+    x = np.asarray(features, dtype=np.float64)
     cols = model["pre_cols"]
     prior = np.asarray(model["prior"])
     scores, logits = boat._score_linear(x, cols, np.asarray(model["pre_race_weights"]),

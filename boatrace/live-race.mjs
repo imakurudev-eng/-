@@ -402,7 +402,7 @@ export function normalizeOfficialToday(officialToday) {
     const jcd = padJcd(rawJcd);
     const list = [];
     for (const item of races || []) {
-      const [rno, deadline, title, rawBoats] = item;
+      const [rno, deadline, title, rawBoats, header] = item;
       if (!Array.isArray(rawBoats) || rawBoats.length !== 6) continue;
       const boats = rawBoats.map((b, i) => ({
         frame: b[0] ?? i + 1,
@@ -442,7 +442,7 @@ export function normalizeOfficialToday(officialToday) {
         rno,
         deadline: deadline || null,
         title: title || "",
-        subtitle: "",
+        subtitle: header || officialToday.headers?.[jcd]?.[rno] || "",
         dayLabel: "",
         gradeLabel: "",
         modelGrade: "",

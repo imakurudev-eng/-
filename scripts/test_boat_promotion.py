@@ -37,3 +37,24 @@ class PromotionTest(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(details["live_status"], "monitoring")
             self.assertEqual(details["n_live"], 1)
+
+    def test_rejects_small_point_estimate_degradation_even_when_ci_straddles_zero(self):
+        models = [
+            {"as_of": "2026-12-19", "features": [], "data_used_until": "2026-12-14"}
+        ] * 2
+        when = np.array(["2026-12-18", "2026-12-19"])
+        x = np.zeros((2, 6, 3, 1))
+        marginal = {k: {"log_loss": .5, "ece": 0} for k in ("win", "top2", "top3")}
+        results = [
+            {"win_loss": np.zeros(2), "tri_loss": np.array([3., 3.]) + offset,
+             "marginal": marginal, "rank": {"log_loss": ll, "top15_mass": .6, "top15_hit": .6}}
+            for ll, offset in ((3., 0.), (3.002, np.array([-.008, .012])))
+        ]
+        with patch("train_models.score_boat_model", side_effect=results):
+            ok, reason, details = evaluate_boat_promotion(
+                *models, x, np.zeros((2, 6)), when, np.zeros((2, 6)), "2026-12-20", min_races=2,
+            )
+        self.assertFalse(ok)
+        self.assertIn("pre.3t_ll", reason)
+        self.assertLess(details["modes"]["pre"]["tri_diff_ci95"][0], 0)
+        self.assertGreater(details["modes"]["pre"]["tri_diff_ci95"][1], 0)

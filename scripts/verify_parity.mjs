@@ -4,7 +4,7 @@ import { assembleModelContext, harville, normalizeWin, predictRace, summarizeRac
 
 let maxError = 0;
 const sum = values => values.reduce((total, value) => total + value, 0);
-const near = (actual, expected, label, tolerance = 1e-9) => {
+const near = (actual, expected, label, tolerance = 1e-12) => {
   maxError = Math.max(maxError, Math.abs(actual - expected));
   assert.ok(Number.isFinite(actual) && Math.abs(actual - expected) < tolerance,
     `${label}: received ${actual}, expected ${expected}`);

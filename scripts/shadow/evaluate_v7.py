@@ -1,0 +1,140 @@
+"""Evaluate the frozen prospective BOATRATE cohort without touching race-records."""
+import argparse
+import gzip
+import json
+import itertools
+import sqlite3
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+from capture import JST, parsed
+from evaluate import labels, summary, values
+from race_snapshots import job_summary
+from v7_protocol import EXPERIMENT, protocol, validate_v7
+
+RISK_GROUPS = ("wind", "wave", "outside", "course", "motor", "history")
+ORDERS = np.array(list(itertools.permutations(range(6), 3)))
+
+
+def risk_groups(race, probabilities):
+    preview = race.get("preview", {})
+    environment = preview.get("pv") or [None] * 6
+    courses = [boat[11] or i for i, boat in enumerate(preview.get("b", ()), 1)]
+    if len(set(courses)) != 6:
+        courses = list(range(1, 7))
+    win = np.bincount(ORDERS[:, 0], weights=probabilities, minlength=6)
+    return dict(zip(RISK_GROUPS, (
+        (environment[0] or 0) >= 6, (environment[2] or 0) >= 6,
+        courses[win.argmax()] >= 4, courses != list(range(1, 7)),
+        # Published venue reset provenance is needed to qualify this group.
+        False, bool(race.get("missing_history")),
+    ), strict=True))
+
+
+def risk_report(observations):
+    result = {}
+    for name in RISK_GROUPS:
+        per_day = observations.get(name, {})
+        totals = np.asarray([per_day[d] for d in sorted(per_day)])
+        n = int(totals[:, 0].sum()) if len(totals) else 0
+        row = {"n": n, "days": len(totals), "overconfidence": None, "confirmed": False}
+        if len(totals) >= 10 and n >= 200:
+            weights = np.random.default_rng(2718).multinomial(
+                len(totals), np.ones(len(totals)) / len(totals), 10000)
+            trials = weights @ totals
+            low = np.quantile(trials[:, 1] / trials[:, 0], .05 / (len(RISK_GROUPS) * 2))
+            row.update(overconfidence=float(totals[:, 1].sum() / n), lower_bound=float(low),
+                       confirmed=bool(low > .02))
+        result[name] = row
+    return result
+
+
+
+def decision(pre, live, *, n_pre, n_live, completed):
+    if not completed:
+        return "collecting"
+    if n_pre < 3500 or n_live < 500:
+        return "hold_coverage"
+    if not (pre["triLL"]["hi"] < 0 and pre["ECE2"]["alt"] <= .012 and pre["ECE3"]["alt"] <= .015):
+        return "hold_pre"
+    # LIVE safety: observed non-degradation, with uncertainty bounded for key outcomes.
+    if not (live["triLL"]["delta"] <= 0 and live["TOP15"]["delta"] >= 0
+            and live["triLL"]["hi"] <= .005 and live["TOP15"]["lo"] >= -.005
+            and live["Top1"]["lo"] >= -.003 and live["winLL"]["hi"] <= .005
+            and max(live["ECE2"]["hi"], live["ECE3"]["hi"]) <= .003):
+        return "hold_live"
+    if not (pre["Top1"]["lo"] >= -.003 and pre["winLL"]["hi"] <= .005
+            and max(pre["ECE2"]["hi"], pre["ECE3"]["hi"]) <= .003):
+        return "hold_other_metrics"
+    return "review_required" if pre["TOP15"]["lo"] > 0 else "hold_probability_only"
+
+
+def evaluate_v7(db, ledger, config, today):
+    records = {}
+    with gzip.open(ledger, "rt") as f:
+        for line in f:
+            row = json.loads(line)
+            if row.get("experiment") != EXPERIMENT:
+                continue
+            k = (*validate_v7(row, config), row["pair"]["mode"])
+            if k not in records or parsed(row["predicted"]) > parsed(records[k]["predicted"]):
+                records[k] = row
+
+    by_day = {"pre": {}, "live": {}}
+    counts = {m: Counter() for m in by_day}
+    target_days = set()
+    risk = {mode: {} for mode in by_day}
+    for key, ids, y in labels(db, "boatrace", start=config["start"], end=config["end"]):
+        target_days.add(key[0])
+        for mode, stat in counts.items():
+            stat["target"] += 1
+            row = records.get((*key, mode))
+            if row is None:
+                stat["missing"] += 1
+                continue
+            if row["race"]["ids"] != ids:
+                stat["changed"] += 1
+                continue
+            pair = row["pair"]
+            vals = np.array([values(pair[field], y, 6) for field in ("pre", "alt")])
+            by_day[mode].setdefault(key[0], np.zeros_like(vals))[:] += vals
+            stat["qualified"] += 1
+            top = np.argsort(-np.asarray(pair["alt"]), kind="stable")[:15]
+            residual = sum(pair["alt"][i] for i in top) - vals[1, 2]
+            for name, flagged in risk_groups(row["race"], pair["alt"]).items():
+                if flagged:
+                    risk[mode].setdefault(name, {}).setdefault(key[0], np.zeros(2))[:] += [1, residual]
+    last_k = db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0]
+    complete = today > config["end"] and last_k is not None and last_k >= config["end"]
+    metrics = {m: summary(d)[1] if d else {} for m, d in by_day.items()}
+    status = decision(metrics["pre"], metrics["live"], n_pre=counts["pre"]["qualified"],
+                      n_live=counts["live"]["qualified"], completed=complete)
+    if complete and target_days.difference(by_day["pre"]):
+        status = "hold_missing_race_day"
+    return {"experiment": EXPERIMENT, "start": config["start"], "end": config["end"], "status": status,
+            "target_days": len(target_days), "results_as_of": last_k, "counts": counts, "metrics": metrics, "risk": {m: risk_report(r) for m, r in risk.items()}}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", type=Path, default=Path(".work/boatrace_history.sqlite"))
+    parser.add_argument("--ledger", type=Path, default=Path("paired-ledger.jsonl.gz"))
+    parser.add_argument("--output", type=Path, default=Path("boat-v7-evaluation.json"))
+    args = parser.parse_args()
+    with sqlite3.connect(args.db.resolve().as_uri() + "?mode=ro", uri=True) as db:
+        result = evaluate_v7(db, args.ledger, protocol(), datetime.now(JST).date().isoformat())
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    rows = ["| モード | 指標 | v6 | v7 | 差の95%区間 |", "|---|---|---:|---:|---:|"]
+    for mode, metrics in result["metrics"].items():
+        count = result["counts"][mode].get("qualified", 0)
+        for name, row in metrics.items():
+            rows.append(f"| {mode.upper()} {count}R | {name} | {row['base']:.5f} | {row['alt']:.5f} | "
+                        f"[{row['lo']:+.5f}, {row['hi']:+.5f}] |")
+    job_summary("BOATRATE v7 前向き評価", f"{result['start']}〜{result['end']} · {result['status']}\n\n" + "\n".join(rows))
+
+
+if __name__ == "__main__":
+    main()

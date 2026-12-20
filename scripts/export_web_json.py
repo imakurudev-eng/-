@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fetch_results_and_programs import connect
 from official import today, write_json
-from ratings_state import DisentangledRatingTracker
+from ratings_state import DisentangledRatingTracker, venue_programs
 from train_models import FanHistory, History, ZERO, joined_race, season
 
 TARGETS = ("win", "top2", "top3")
@@ -246,6 +246,7 @@ def export(db, work, output, as_of):
     history, statistics = History(), Aggregates()
     tracker = DisentangledRatingTracker()
     rating_exclusions = Counter()
+    previous_rating_day = None
     for iso, jcd, raw, b in db.execute("""
       SELECT k.race_date,k.jcd,k.payload,b.payload FROM archive k
       LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
@@ -254,6 +255,10 @@ def export(db, work, output, as_of):
         history.add(fan, date.fromisoformat(iso), jcd, result)
         program = json.loads(b) if b else None
         statistics.add(jcd, result, program)
+        if iso < y.isoformat() and iso != previous_rating_day:
+            for venue, entries_for_day in venue_programs(db, iso).items():
+                tracker.begin_venue_day(venue, date.fromisoformat(iso), entries_for_day)
+            previous_rating_day = iso
         if program and iso < y.isoformat():
             pair = joined_race(program, result, rating_exclusions)
             if pair:
@@ -278,6 +283,7 @@ def export(db, work, output, as_of):
         return {k: [round(v, 6) for v in values] for k, values in mapping.items()}
     write_json(output / "racer_features.json", {
         "ratings": compact(rated_racers), "motors": compact(rated_motors),
+        **tracker.publication(y),
         "as_of": end,
         "racers": model_features,
         "recent": recent_features,

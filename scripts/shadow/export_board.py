@@ -38,7 +38,7 @@ def export(directory):
     if not cards or model_meta["as_of"] >= day:
         raise ValueError("A program and history ending before race day are required")
     rows = []
-    pairs = predict("boatrace", [dict(card, board_only=True, header=program.get("headers", {}).get(card["venue"], {}).get(str(card["number"]), "")) for card in cards])
+    pairs = predict("boatrace", [dict(card, board_only=True) for card in cards])
     for card, pair in zip(cards, pairs, strict=True):
         if not pair:
             continue

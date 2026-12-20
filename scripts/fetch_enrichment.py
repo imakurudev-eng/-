@@ -314,15 +314,15 @@ def snapshot_live(db, target_iso=None, include_tide=True, program_path=None):
         fetched = program.get("fetched_at")
         if program.get("date") == iso and fetched:
             for venue, races in program["venues"].items():
-                for rno, deadline, title, boats in races:
+                for rno, deadline, title, boats, *extra in races:
+                    header = extra[0] if extra else program.get("headers", {}).get(venue, {}).get(str(rno))
                     cutoff = jst_deadline_utc(iso, deadline)
                     if rno == 1 and cutoff:
                         opening[venue] = cutoff
                     if cutoff and fetched < cutoff:
                         snap_rows.append(("boat_B", iso, venue, rno, fetched, cutoff, "",
                                           {"title": title, "deadline": deadline, "boats": boats,
-                                           **({"header": program["headers"][venue][str(rno)]}
-                                              if str(rno) in program.get("headers", {}).get(venue, {}) else {})}))
+                                           **({"header": header} if header else {})}))
     # 1. OpenAPI live P snapshot (prefer today.json when capturing JST today, fallback dated JSON)
     urls = [f"{OPENAPI_V1}/today.json", f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"] if iso == jst_today().isoformat() else [f"{OPENAPI_V1}/{ymd[:4]}/{ymd}.json"]
     p_captured = 0

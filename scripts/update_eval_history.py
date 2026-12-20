@@ -77,6 +77,7 @@ def update_history(work: Path, output: Path):
                      "daily_through": daily[-1]["date"] if daily else None},
         "challenger": report.get("challenger") or {"as_of": as_of, "promoted": run_entry["promoted"]},
         "assets": report.get("assets") or {},
+        "venue_drift": report.get("venue_drift") or history.get("venue_drift", {}),
         "rolling7": {
             "days": len(recent7),
             "races": sum(r.get("races", 0) for r in recent7),

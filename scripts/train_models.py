@@ -102,7 +102,7 @@ class CompactFeatureTensor:
 
     def __init__(self, x0, x_t):
         self.x0 = x0  # (N, 6, F) float32 for target=0
-        self.x_t = x_t  # (N, 6, 2, len(TARGET_VARYING_COLS)) float32 for targets 1, 2
+        self.x_t = x_t  # (N, 6, 2, len(TARGET_VARYING_COLS)) float64 for targets 1, 2
 
     def __len__(self):
         return len(self.x0)
@@ -896,11 +896,12 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
     max_races = int(db.execute("SELECT COUNT(*) FROM archive WHERE kind='K'").fetchone()[0])
     n_feat = len(FEATURES) + (len(ratings.FEATURES) if version == 7 else 0)
     n_tv = len(TARGET_VARYING_COLS)
-    x0 = np.empty((max_races, 6, n_feat), dtype=np.float32)
-    x_t = np.empty((max_races, 6, 2, n_tv), dtype=np.float32)
+    x0 = np.empty((max_races, 6, n_feat), dtype=np.float64)
+    x_t = np.empty((max_races, 6, 2, n_tv), dtype=np.float64)
     labels = np.empty((max_races, 6), dtype=np.int64)
     pv_courses = np.empty((max_races, 6), dtype=np.int64)
     n_valid = 0
+    venue_ids, course1 = [], []
     query = """SELECT k.race_date,k.jcd,k.rno,k.payload,b.payload,p.payload FROM archive k
                LEFT JOIN archive b ON b.kind='B' AND (b.race_date,b.jcd,b.rno)=(k.race_date,k.jcd,k.rno)
                LEFT JOIN archive p ON p.kind='P' AND (p.race_date,p.jcd,p.rno)=(k.race_date,k.jcd,k.rno)
@@ -914,6 +915,9 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
         day = date.fromisoformat(iso)
         results = []
         rating_updates = []
+        if tracker:
+            for venue, entries_for_day in ratings.venue_programs(db, iso).items():
+                tracker.begin_venue_day(venue, day, entries_for_day)
         for _, jcd, rno, raw, b, p_raw in group:
             result = json.loads(raw)
             results.append((jcd, result))
@@ -944,7 +948,8 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
             # so manual browser inputs stay accurately calibrated.
             if tracker:
                 supplemental = ratings.race_features(entries, program.get("header", ""),
-                    lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day))
+                    lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day),
+                    mask_motor=iso < base_end and n_valid % 10 == 0)
                 for i, slot in enumerate(slots):
                     entry = entries[i]
                     if len(entry) >= 15:
@@ -958,7 +963,7 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                     only_b = [[*slot[:3], None, *slot[4:10], ext_b[i], None, slot[12]]
                               for i, slot in enumerate(slots)]
                     context_b = [history.context(fan, day, jcd, r[1], grade, r[0], r[0], meta_b) for r in entries]
-                    alternate = np.asarray(race_features(only_b, context_b, use_exhibition=False), dtype=np.float32)
+                    alternate = np.asarray(race_features(only_b, context_b, use_exhibition=False), dtype=np.float64)
                     pre_alternatives[n_valid] = (alternate[:, 0, :], alternate[:, 1:, TARGET_VARYING_COLS])
             if iso < base_end:
                 idx = n_valid
@@ -1026,6 +1031,9 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                     verified.append((n_valid, pre_rows, effective_live_courses(captured), live_rows))
             labels[n_valid] = [finish[r[1]][2] if isinstance(finish[r[1]][2], int) else 7 for r in entries]
             dates.append(iso)
+            venue_ids.append(jcd)
+            inside = [i for i, entry in enumerate(entries) if finish[entry[1]][3] == 1]
+            course1.append(inside[0] if len(inside) == 1 else -1)
             pv_courses[n_valid] = effective_live_courses(slots)
             n_valid += 1
             if iso >= cutoff and jcd not in examples and len(examples) < 5:
@@ -1038,6 +1046,8 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                 tracker.update(jcd, day, entries, finish)
     x_compact = CompactFeatureTensor(x0[:n_valid], x_t[:n_valid])
     x_compact.pre_alternatives = pre_alternatives
+    x_compact.venues = np.asarray(venue_ids, dtype=int)
+    x_compact.actual_course1 = np.asarray(course1, dtype=int)
     labels_out = labels[:n_valid]
     pv_out = pv_courses[:n_valid]
     dates_out = np.array(dates)
@@ -1168,7 +1178,7 @@ def eval_trees_row(trees, row):
 # differences do not destabilize splits near zero. Match the float32 training
 # tensor as well, making tree evaluation use the same representation.
 # Serialize the scale on each tree payload; older models keep raw inputs.
-GBDT_FEATURE_SCALE = 1 << 30
+GBDT_FEATURE_SCALE = 1 << 20
 
 
 def quantize_tree_features(values, scale):
@@ -1398,6 +1408,42 @@ def daily_breakdown(dates, pre_tickets, live_tickets, places):
     return rows
 
 
+
+def venue_drift(dates, venues, tickets, places, actual_course1, predicted_course1, reference=None):
+    """Venue diagnostics over the last 30 calendar days of the held-out window."""
+    if not len(dates):
+        return {}
+    last = str(max(dates))
+    first = (date.fromisoformat(last) - timedelta(days=29)).isoformat()
+    marginal = rank.marginal(tickets)[:, :, 0]
+    _, losses = rank.rank_scores(tickets, places, include_bins=False)
+    rows = {}
+    for venue in range(1, 25):
+        key = f"{venue:02d}"
+        selected = (venues == venue) & (dates >= first)
+        matched = selected & (actual_course1 >= 0) & (actual_course1 == predicted_course1)
+        count, matched_count = int(selected.sum()), int(matched.sum())
+        row = {"n": count, "n_c1": matched_count, "c1_actual": None, "c1_predicted": None,
+               "c1_z": None, "trifecta_ll": None, "reference_ll": None, "alert": False}
+        if count:
+            row["trifecta_ll"] = round(float(losses[selected].mean()), 5)
+        if matched_count:
+            inside = actual_course1[matched]
+            p = marginal[matched, inside]
+            y = places[matched, inside] == 1
+            standard_error = float(np.sqrt((p * (1 - p)).sum()))
+            row["c1_actual"] = round(float(y.mean()), 5)
+            row["c1_predicted"] = round(float(p.mean()), 5)
+            if standard_error:
+                row["c1_z"] = round(float((y - p).sum() / standard_error), 3)
+        previous = (reference or {}).get("venues", {}).get(key, {})
+        if count >= 60 and previous.get("n", 0) >= 60:
+            row["reference_ll"] = previous.get("trifecta_ll")
+        row["alert"] = (row["c1_z"] is not None and abs(row["c1_z"]) >= 2.5) or (
+            row["reference_ll"] is not None and row["trifecta_ll"] >= row["reference_ll"] + .10)
+        rows[key] = row
+    return {"start": first, "end": last, "mode": "exhibition_mixed", "venues": rows}
+
 def db_asset_counts(db):
     counts = dict(db.execute("SELECT kind, COUNT(*) FROM archive GROUP BY kind").fetchall())
     days_by_kind = dict(db.execute("SELECT kind, COUNT(*) FROM ingested GROUP BY kind").fetchall())
@@ -1492,7 +1538,7 @@ def score_boat_model(model, x_sub, place_sub, pv_courses_sub, mode):
     marginals = rank.marginal(tickets)
     marg = {t: metrics(marginals[:, :, i], place_sub, i) for i, t in enumerate(TARGETS)}
     y_win = (place_sub == 1).astype(np.float64)
-    p_win = np.clip(marginals[:, :, 0], 1e-7, 1.0 - 1e-7)
+    p_win = np.clip(marginals[:, :, 0], 1e-8, 1.0 - 1e-8)
     win_loss_per_race = -np.mean(y_win * np.log(p_win) + (1.0 - y_win) * np.log(1.0 - p_win), axis=1)
     return {
         "tickets": tickets,
@@ -1594,7 +1640,9 @@ def evaluate_boat_promotion(
 
         if mode == "live" and live_count < min_live:
             continue
-        if ca_w["log_loss"] - ch_w["log_loss"] > 0.0015 or win_ci[0] > 0:
+        win_delta = float((ca["win_loss"] - ch["win_loss"]).mean())
+        tri_delta = float((ca["tri_loss"] - ch["tri_loss"]).mean())
+        if win_delta > 0.0005 or win_ci[0] > 0:
             failures.append(f"{mode}.win_ll({ca_w['log_loss']:.5f}>{ch_w['log_loss']:.5f},ci={win_ci})")
         if ca_w["ece"] > 0.012 or ca_w["ece"] - ch_w["ece"] > 0.004:
             failures.append(f"{mode}.win_ece({ca_w['ece']:.4f} vs {ch_w['ece']:.4f})")
@@ -1602,7 +1650,7 @@ def evaluate_boat_promotion(
             failures.append(f"{mode}.top2_ece({ca_t2['ece']:.4f} vs {ch_t2['ece']:.4f})")
         if ca_t3["ece"] > 0.018 or ca_t3["ece"] - ch_t3["ece"] > 0.003:
             failures.append(f"{mode}.top3_ece({ca_t3['ece']:.4f} vs {ch_t3['ece']:.4f})")
-        if ca_3t["log_loss"] - ch_3t["log_loss"] > 0.005 or tri_ci[0] > 0 or ca_t15_gap > 0.020:
+        if tri_delta > 0 or tri_ci[0] > 0 or ca_t15_gap > 0.020:
             failures.append(f"{mode}.3t_ll({ca_3t['log_loss']:.5f} vs {ch_3t['log_loss']:.5f},ci={tri_ci},gap={ca_t15_gap:.4f})")
 
     if failures:
@@ -1961,6 +2009,18 @@ def train(db, fan, champion_eval=None, champion_model=None, *, version=6):
         marginals = rank.marginal(tickets)
         report[label] = {t: metrics(marginals[:, :, i], test_y, i) for i, t in enumerate(TARGETS)}
 
+    projected_inside = np.where(fraction.ravel() > 0, (pv_courses[test_rows] == 0).argmax(axis=1), 0)
+    drift = venue_drift(dates[test_rows], x.venues[test_rows], mixed, test_y,
+                        x.actual_course1[test_rows], projected_inside, (champion_eval or {}).get("venue_drift"))
+    if drift:
+        rows = ["| 場 | R | 1C一致R | 1C実測 | 1C予測 | z | 3T LL | 警戒 |",
+                "|---|--:|--:|--:|--:|--:|--:|---|"]
+        for venue, row in drift["venues"].items():
+            values = [row[k] if row[k] is not None else "—"
+                      for k in ("n", "n_c1", "c1_actual", "c1_predicted", "c1_z", "trifecta_ll")]
+            rows.append("| " + " | ".join(map(str, [venue, *values, "ドリフト警戒" if row["alert"] else ""])) + " |")
+        job_summary("BOATRATE 開催場別ドリフト診断", "\n".join(rows))
+
     # Independent Champion/Challenger multi-metric promotion gate (mutually untouched window)
     promoted = True
     guard_reason = "promoted"
@@ -2014,6 +2074,7 @@ def train(db, fan, champion_eval=None, champion_model=None, *, version=6):
             "comparison": assessments,
             "deployed": policies,
         },
+        "venue_drift": drift,
         "daily_test": daily_breakdown(dates[test_rows], test_tickets["pre"], mixed, test_y),
     }
     return model, evaluation, parity_fixtures(model, examples.values())

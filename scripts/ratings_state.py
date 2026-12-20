@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 from datetime import date
+import json
 import math
+from pathlib import Path
 import re
 
 FEATURES = (
@@ -47,9 +49,9 @@ def parse_header(header):
     ]
 
 
-def race_features(entries, header, gender, racer, motor):
+def race_features(entries, header, gender, racer, motor, *, mask_motor=False):
     """Inputs are ordered official B entries and one immutable, prior-day rating state."""
-    rows = [list(racer(e[1])) + list(motor(e[4])) for e in entries]
+    rows = [list(racer(e[1])) + list(EMPTY_MOTOR if mask_motor or e[4] is None else motor(e[4])) for e in entries]
     combined = [r[0] + 0.6 * r[3] for r in rows]
     mean = sum(combined) / len(rows)
     flags = parse_header(header)
@@ -75,6 +77,35 @@ def race_features(entries, header, gender, racer, motor):
     return rows
 
 
+def exchange_calendar(path=None):
+    path = Path(path or Path(__file__).with_name("boat_motor_exchanges.json"))
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_bytes())
+    if not isinstance(raw, dict) or any(v not in {f"{i:02}" for i in range(1, 25)} for v in raw):
+        raise ValueError("Invalid motor exchange calendar venue")
+    return {v: tuple(sorted({date.fromisoformat(d) for d in dates})) for v, dates in raw.items()}
+
+
+def venue_programs(db, day):
+    venues = {}
+    for venue, raw in db.execute(
+        "SELECT jcd,payload FROM archive WHERE kind='B' AND race_date=? ORDER BY jcd,rno", (day,)
+    ):
+        venues.setdefault(venue, []).extend(json.loads(raw)["boats"])
+    return venues
+
+
+def zero_rates(entries):
+    # Count each known motor number once. A missing or conflicting rate is never an unambiguous zero.
+    machines = {}
+    for entry in entries:
+        number, rate = entry[4:6]
+        if number is not None:
+            machines[number] = machines.get(number, True) and rate == 0.0
+    return machines
+
+
 @dataclass
 class Racer:
     elo: float = 0.0
@@ -95,7 +126,48 @@ class DisentangledRatingTracker:
     def __init__(self, exchanges=None):
         self.racers = {}
         self.motors = {}
-        self.exchanges = exchanges or {}
+        self.exchanges = exchange_calendar() if exchanges is None else exchanges
+        self.previous_rates = {}
+        self.venue_days = {}
+        self.venue_resets = []
+
+    def begin_venue_day(self, venue, day, entries):
+        """Use only the B card to reset state before scoring a venue day."""
+        if self.venue_days.get(venue) == day:
+            return
+        zeros = zero_rates(entries)
+        previous_day = self.venue_days.get(venue)
+        before = self.previous_rates.get(venue)
+        majority = sum(zeros.values()) * 2 >= len(zeros) if zeros else None
+        automatic = before is False and majority is True
+        manual = any((previous_day is None or previous_day < d) and d <= day
+                     for d in self.exchanges.get(venue, ()))
+        if automatic or manual:
+            self.motors = {key: row for key, row in self.motors.items() if key[0] != venue}
+            self.venue_resets.append((venue, day.isoformat()))
+        for number, zero in zeros.items():
+            key = (venue, number)
+            row = self.motors.get(key)
+            if row and zero and row.count >= 10 and (day - row.last).days >= 14:
+                del self.motors[key]
+        if majority is not None:
+            self.previous_rates[venue] = majority
+        self.venue_days[venue] = day
+
+    def publication(self, day):
+        """Return the pre-race metadata needed to apply the same reset in the browser."""
+        anchor = date(1970, 1, 1)
+        return {
+            "rated_day": day.isoformat(),
+            "motor_zero_majority": self.previous_rates,
+            "motor_venue_days": {v: (d - anchor).days for v, d in self.venue_days.items()},
+            "motor_exchange_days": {
+                v: [(d - anchor).days for d in dates if d >= day]
+                for v, dates in self.exchanges.items()
+            },
+            "motor_last_days": {f"{v}-{n}": (r.last - anchor).days for (v, n), r in self.motors.items()
+                                if self.motor_valid(v, n, r, day)},
+        }
 
     def racer(self, reg):
         row = self.racers.get(reg)

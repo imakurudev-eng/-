@@ -3,7 +3,8 @@ name: BOAT RACE daily pipeline and Pages
 on:
   schedule:
     - cron: '13 22 * * *'
-    - cron: '17 0,2,4,6,8,10,23 * * *'
+    - cron: '02 23 * * *'
+    - cron: '17 0,2,4,6,8,10 * * *'
     - cron: '19 14 * * *'
   workflow_dispatch:
     inputs:
@@ -69,7 +70,7 @@ jobs:
     permissions:
       contents: write
     concurrency:
-      group: boatrace-history-and-data
+      group: ${{ (inputs.phase == 'morning' || github.event.schedule == '13 22 * * *') && 'boatrace-morning-card' || 'boatrace-history-and-data' }}
       cancel-in-progress: false
     outputs:
       publish: ${{ steps.commit.outputs.publish }}
@@ -143,18 +144,20 @@ jobs:
           echo 'recovered=true' >> "$GITHUB_OUTPUT"
       - name: Restore rolling history cache
         id: cache-restore
+        if: env.PHASE != 'morning'
         uses: actions/cache/restore@v4
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: boatrace-history-v1-final-
       - name: Verify restored history or recover from Release
+        if: env.PHASE != 'morning'
         run: bash scripts/restore_history.sh boat
       - name: Capture pre-deadline P/T snapshots
-        if: env.PHASE == 'morning' || env.PHASE == 'snapshot'
+        if: env.PHASE == 'snapshot'
         run: |
           if [ -s .work/boatrace_history.sqlite ]; then
-            if [ "$PHASE" = morning ]; then
+            if [ "${{ github.event.schedule }}" = "02 23 * * *" ]; then
               python scripts/fetch_enrichment.py --snapshot-live || echo "::warning::Morning live snapshot skipped"
             else
               python scripts/fetch_enrichment.py --snapshot-live --skip-tide || echo "::warning::Midday live snapshot skipped"
@@ -171,6 +174,7 @@ jobs:
           python scripts/fetch_original_exh.py --lookback-days 2 || echo "::warning::Original exhibition fetch skipped"
           bash scripts/history_cache.sh pack
       - name: Store rolling history cache
+        if: env.PHASE != 'morning'
         uses: actions/cache/save@v4
         with:
           path: .work/boatrace_history.sqlite.gz
@@ -195,19 +199,6 @@ jobs:
           python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/candidate-real" --model .work/model_params.json
           python scripts/export_web_json.py
           python scripts/update_eval_history.py
-      # GitHub sometimes starts the 23:45 JST job several hours late.
-      # Try the new day's program after training, without touching the 07:45 refresh.
-      - name: Prepare the early program if the evening job crossed midnight
-        id: early-program
-        if: env.PHASE == 'evening'
-        continue-on-error: true
-        run: |
-          if [[ "$(TZ=Asia/Tokyo date +%H)" < 08 ]]; then
-            python scripts/fetch_results_and_programs.py morning --output .work/early/today_races.json
-            python scripts/shadow/export_board.py --directory .work/early
-            cp .work/early/{today_races,program_scores}.json boatrace/data/
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
-          fi
       - name: Verify Python and browser predictions
         if: env.PHASE != 'snapshot'
         run: |
@@ -242,10 +233,10 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if [ "$PHASE" = morning ] || [ "${{ steps.early-program.outputs.ready }}" = true ] || [ "${{ steps.board-recover.outputs.recovered }}" = true ]; then
+          if [ "$PHASE" = morning ] || [ "${{ steps.board-recover.outputs.recovered }}" = true ]; then
             git add boatrace/data/today_races.json
           fi
-          if [ "$PHASE" = morning ] || [ "${{ steps.early-program.outputs.ready }}" = true ] || [ "${{ steps.board-recover.outputs.recovered }}" = true ]; then
+          if [ "$PHASE" = morning ] || [ "${{ steps.board-recover.outputs.recovered }}" = true ]; then
             if [ -f boatrace/data/program_scores.json ]; then
               git add boatrace/data/program_scores.json
             fi
@@ -256,7 +247,40 @@ jobs:
           committed=false
           if ! git diff --cached --quiet; then
             git commit -m "Update BOAT RACE ${PHASE} data [skip ci]"
-            bash scripts/push_data.sh jra/data
+            status=0
+            bash scripts/push_data.sh jra/data "$PHASE" || status=$?
+            # Refresh the score pair when a sibling run published a new model or board.
+            if [ "$status" = 75 ] && [ "$PHASE" = morning ]; then
+              for attempt in 1 2 3; do
+                git reset --hard origin/main
+                python - <<'PY'
+                import json
+                import shutil
+                remote = "boatrace/data/today_races.json"
+                local = ".work/morning/today_races.json"
+                def revision(path):
+                    with open(path) as f:
+                        data = json.load(f)
+                    return data["date"], data["fetched_at"]
+                if revision(remote) > revision(local):
+                    shutil.copyfile(remote, local)
+                PY
+                python scripts/shadow/export_board.py --directory .work/morning
+                cp .work/morning/{today_races,program_scores}.json boatrace/data/
+                python scripts/check_web_size.py
+                git add boatrace/data/{today_races,program_scores}.json
+                if git diff --cached --quiet; then status=0; break; fi
+                git commit -m "Update BOAT RACE morning data [skip ci]"
+                status=0
+                bash scripts/push_data.sh jra/data morning || status=$?
+                if [ "$status" != 75 ]; then break; fi
+              done
+            fi
+            if [ "$status" = 75 ] && [ "$PHASE" = snapshot ]; then
+              echo 'A newer BOAT RACE publication superseded the recovery. History was retained.'
+              exit 0
+            fi
+            if [ "$status" != 0 ]; then exit "$status"; fi
             committed=true
           fi
           if [ "$PHASE" != snapshot ] || [ "$committed" = true ]; then

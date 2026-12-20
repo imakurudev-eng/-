@@ -192,6 +192,29 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
   const sort = document.getElementById("board-sort");
   const high = document.getElementById("board-high");
   const upcoming = document.getElementById("board-open");
+  const exhibition = document.getElementById("board-exhibition");
+  let pinned = new Set();
+  try {
+    const saved = JSON.parse(localStorage.getItem("boatrate:pinned-venues"));
+    if (Array.isArray(saved)) pinned = new Set(saved.filter(v => /^[0-9]{2}$/.test(v)));
+  } catch {}
+
+  function countdown(deadline, now) {
+    if (deadline <= now) return "締切済";
+    const seconds = Math.ceil((deadline - now) / 1000);
+    if (seconds >= 3600) return `残り${Math.floor(seconds / 3600)}時間${Math.floor(seconds / 60) % 60}分`;
+    return `残り${Math.floor(seconds / 60)}分${String(seconds % 60).padStart(2, "0")}秒`;
+  }
+
+  function updateCountdowns() {
+    if (!panel.open || document.hidden) return;
+    const now = Date.now();
+    for (const node of list.querySelectorAll("[data-deadline]")) {
+      if (Number(node.dataset.deadline) <= now) { render(); return; }
+      node.textContent = countdown(Number(node.dataset.deadline), now);
+    }
+    timer = setTimeout(updateCountdowns, 1000);
+  }
   let program, scores, live, selected, timer, modelMeta;
   let scoreByKey = new Map();
   let limit = 5;
@@ -243,12 +266,14 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
       automaticScope = false;
     }
     const rows = (upcoming.checked ? pending : all)
-      .filter(row => !high.checked || row.coverage >= 0.7);
+      .filter(row => (!high.checked || row.coverage >= 0.7) &&
+        (!exhibition.checked || row.race?.preview?.exhCount === 6));
     const rank = sort.value;
     const count = Number(rank) || 15;
     for (const row of rows) row.mass = coverage(row.top, count);
     const priority = row => rank === "time" ? 0 : rank === "winner" ? row.winner : row.mass;
-    rows.sort((a, b) => priority(b) - priority(a) || a.deadline - b.deadline ||
+    rows.sort((a, b) => Number(pinned.has(b.venue)) - Number(pinned.has(a.venue)) ||
+      (rank === "time" ? Number(a.closed) - Number(b.closed) : priority(b) - priority(a)) || a.deadline - b.deadline ||
       a.venue.localeCompare(b.venue) || a.number - b.number);
     const active = list.querySelector("details[open]")?.dataset.key;
     const fragment = document.createDocumentFragment();
@@ -271,6 +296,7 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
       item.innerHTML = `
         <summary>
           <span class="board-place"><b>${escapeHTML(location)}</b><small>${row.closed ? "締切済" : "締切"} ${escapeHTML(row.time)}</small>
+            ${row.closed ? "" : `<small data-deadline="${row.deadline}">${countdown(row.deadline, now)}</small>`}
             ${row.missingHistory.length ? "<small>選手履歴なし</small>" : ""}</span>
           <span class="board-fav"><span class="boat-pill b${frame}">${frame}</span>
             <span>${escapeHTML(row.name)}<small>1着 ${percent(row.winner)}</small></span>
@@ -301,18 +327,41 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
       };
       item.ontoggle = showDetails;
       showDetails();
-      fragment.append(item);
+      const container = document.createElement("div");
+      container.className = "board-row-with-actions";
+      const buttons = document.createElement("div");
+      buttons.className = "board-row-actions";
+      const pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "chip-btn";
+      pin.textContent = pinned.has(row.venue) ? "★" : "☆";
+      pin.setAttribute("aria-label", venueName(row.venue) + "をお気に入りに固定");
+      pin.setAttribute("aria-pressed", String(pinned.has(row.venue)));
+      pin.onclick = () => {
+        if (!pinned.delete(row.venue)) pinned.add(row.venue);
+        try { localStorage.setItem("boatrate:pinned-venues", JSON.stringify([...pinned])); } catch {}
+        render();
+      };
+      buttons.append(pin);
+      if (row.race && selected === program.date) {
+        const go = document.createElement("button");
+        go.type = "button";
+        go.className = "chip-btn";
+        go.textContent = "開く";
+        go.setAttribute("aria-label", location + "を開く");
+        go.onclick = () => openRace(row.venue, row.number, count);
+        buttons.append(go);
+      }
+      container.append(item, buttons);
+      fragment.append(container);
     }
     list.replaceChildren(fragment);
     more.hidden = rows.length <= limit;
     more.textContent = "さらに" + Math.min(10, Math.max(0, rows.length - limit)) + "レースを表示";
-    if (pending.length) {
-      const next = Math.min(...pending.map(r => r.deadline));
-      timer = setTimeout(render, Math.min(86400000, next - now + 100));
-    }
+    if (rows.some(row => !row.closed)) timer = setTimeout(updateCountdowns, 1000);
   }
   panel.ontoggle = render;
-  for (const input of [sort, high, upcoming]) {
+  for (const input of [sort, high, upcoming, exhibition]) {
     input.onchange = () => {
       if (input === upcoming) automaticScope = false;
       limit = 5;

@@ -18,27 +18,26 @@ python scripts/verify_boat_real_parity.py --work .work/real-parity
 
 v6の日次評価は日付が変わるたびに、前日までの公式Kで履歴を更新する。独立評価は30日窓で全体3,500件以上、学習・候補選定との重複を除いて公式Bで検証可能なPREが1,500件以上。LIVEは締切前に取得した展示3艇以上が500件に届いた時点で厳格に判定する。それまでは件数と差を監視する。
 
-v7は以下のコマンドで別ディレクトリに生成する。B単独のPRE混在は学習用の半数に適用する。モーターは場と番号で区別し、85日超の休止でリセットする。トラッカーは確認済みの交換日一覧を渡せる。公式24場の交換日一覧を自動取得する処理は未接続。
+v7は公式Bの場日単位で、番組表の全ユニーク機番の50%以上が2連対率0.0に変わった日を交換日と判定する。個別機番の補助判定は既知10走以上・14日以上の間隔・0.0。任意の `scripts/boat_motor_exchanges.json`（例 `{"01":["2027-06-01"]}`）で公式に確認済みの日付を上書きできる。学習ではPREの半数に公式B単独、全体の10%にモーター情報欠損を再現する。数値計算はfloat64、木の入力は `2^20` の固定小数点境界をPythonとJavaScriptで共有する。
 
 ```bash
 OPENBLAS_NUM_THREADS=1 python scripts/train_models.py --v7 \
-  --db .work/boatrace_history.sqlite --work .work/boatrate-v7 \
-  --champion-eval boatrace/data/model_eval.json
+  --db .work/boatrace_history.sqlite --work .work/boatrate-v7
 python scripts/verify_boat_real_parity.py --work .work/real-parity \
-  --model .work/boatrate-v7/model_params.json
-sha256sum boatrace/data/model_params.json .work/boatrate-v7/model_params.json
+  --model scripts/shadow/v7-model.json
 ```
 
-採用判定前に `start`、`end`、時差付きの `registered_at`、`champion_sha256`、`candidate_sha256` を含むJSONをコミットし、開始日より前に両モデルと期間の固定を証明できる公開履歴を残す。未接触の30日以上で、公式B取得時刻を証明できるPREを3,500件以上、締切前のB・Pを確認できるLIVEを500件以上確保する。v6は有効な展示が3艇未満のとき出走表予想を使う。
+`scripts/shadow/v7-protocol.json` は2026年12月22日〜2027年1月20日（JST）の30日間と、v7モデル・推論コードのSHA-256を固定する。公開版のv6とv7を同じ入力で予測し、各日のv6識別子も保存する。PREは公式Bのみを締切10分前まで、LIVEは公式Bと直前情報を照合して展示3艇以上の場合に締切2分前まで取得する。PRE・LIVEを別々に保存し、Actionsアーティファクトのサーバー記録時刻が締切条件を過ぎたものは集計から除外する。B1/B4のアーカイブは従来のキーで保持する。
 
 ```bash
-python scripts/evaluate_boat_v7.py --db .work/boatrace_history.sqlite \
-  --protocol .work/boatrate-v7/protocol.json \
-  --champion boatrace/data/model_params.json \
-  --candidate .work/boatrate-v7/model_params.json
+python scripts/shadow/capture.py boatrace --v7
+python scripts/shadow/evaluate_v7.py --db .work/boatrace_history.sqlite \
+  --ledger paired-ledger.jsonl.gz
 ```
 
-判定はPREの3連単LogLoss差の95%上限が0未満、連対ECEが1.2%以下、3連対ECEが1.5%以下。LIVEはLogLoss・単勝Top1・3連単Top15の点推定がいずれも劣化しないことを要求する。昇格の可否は候補の診断用レポートと区別する。
+開始日前に期間・候補を含むコミットをmainへ反映できなければ、新しい未接触の連続30日を先に固定する。昇格の必要条件はPRE 3,500件以上、LIVE 500件以上、PREの3連単LogLoss差の95%上限が0未満、連対ECEが1.2%以下、3連対ECEが1.5%以下。確率評価だけが改善した場合は `hold_probability_only`。LIVEや他の指標の悪化も保留する。データ・検証・公開の権限は分け、集計が合格してもモデルの入れ替えは審査後に行う。旧 `scripts/evaluate_boat_v7.py` はSQLite再現用。
+
+日次の同一スキーマ更新ではPREで3連単LogLossの点推定非劣化、単勝LogLoss差+0.0005以下、較正の各上限を確認する。24場の直近30日診断は検証タブとJob Summaryで確認できる。1Cは予測時の進入と確定進入が一致したレースのみ。場の3連単LogLossは、両窓60件以上のとき前回公開評価から+0.10以上を警戒とする。風・波などの警戒バッジは、前向きデータで過信が確認された条件をモデルに明記した場合に表示する。
 
 ## 公開前と復旧時の確認
 
@@ -92,3 +91,9 @@ python scripts/check_boat_browser.py --site .work/pages-check \
 学習済みv7の250ケースで、全120買い目と周辺確率の最大差は `4.44e-15`。v7の係数はgzip 98,371バイト。レーティング入りの `racer_features.json` は別の書き出し試験でgzip 298,864バイトだった。会場別24ファイルの最大はgzip 40,475バイト。
 
 Chromiumでは幅320px・390pxでヘッダー高105px。JSTの日付跨ぎ、世代不一致、展示進入と枠番の分離、背景更新後の展示クリアと手入力オッズ保持を確認した。320pxの再現には `check_boat_browser.py` に `--width 320` を追加する。
+
+## 追加仕様の検証
+
+追加仕様適用後の学習済みv7を、12月20日の実レース100件から作った完全展示・部分展示250ケースと、モーター情報欠損1ケースで検証した。全120買い目と周辺確率の最大差は `4.44e-15`。再書き出しした `racer_features.json` はgzip 300,889バイト。公開資産のファイル別上限チェックを通過した。
+
+ChromiumでレースA→B→Aおよび再読込後のオッズ保持、検証タブを開いたときだけの評価JSON取得、シンプル・詳細切替、データ世代警告を確認した。テストしたレースへの初回遷移で自サイト資産は約818 KiB gzip相当（変更前の同条件は約924 KiB）。722 KiBの目標は継続課題。条件付き再計算で欠場前の6艇を確定できない場合は、従来どおり予想を停止する。

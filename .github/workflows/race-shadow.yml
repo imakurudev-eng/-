@@ -1,8 +1,10 @@
 name: Prospective race audit
-run-name: ${{ (github.event_name == 'schedule' || inputs.mode == 'checkpoint') && 'Prospective race audit checkpoint' || 'Prospective race audit capture' }}
+run-name: ${{ (github.event.schedule == '31 16 1,15 * *' || github.event.schedule == '31 16 8,22 * *' || inputs.mode == 'checkpoint') && 'Prospective race audit checkpoint' || 'Prospective race audit capture' }}
 on:
   schedule:
     - cron: '31 16 1,15 * *'
+    - cron: '31 16 8,22 * *'
+    - cron: '12,32,52 0-12,23 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -23,7 +25,8 @@ jobs:
   capture:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'capture') ||
+      (github.event.schedule == '12,32,52 0-12,23 * * *' ||
+       (github.event_name == 'workflow_dispatch' && inputs.mode == 'capture') ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
@@ -36,20 +39,40 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Check prospective capture window
+        id: boat-window
+        run: |
+          python - <<'PY'
+          import json, os
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          with open('scripts/shadow/v7-protocol.json') as f:
+              config = json.load(f)
+          today = datetime.now(ZoneInfo("Asia/Tokyo")).date().isoformat()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print(f"open={str(config['start'] <= today <= config['end']).lower()}", file=out)
+          PY
       - uses: actions/setup-python@v5
+        if: github.event_name != 'schedule' || steps.boat-window.outputs.open == 'true'
         with:
           python-version: '3.12'
       - uses: actions/setup-node@v4
+        if: github.event_name != 'schedule' || steps.boat-window.outputs.open == 'true'
         with:
           node-version: '22'
-      - run: python -m pip install -r scripts/requirements.txt
+      - if: github.event_name != 'schedule' || steps.boat-window.outputs.open == 'true'
+        run: python -m pip install -r scripts/requirements.txt
       - name: Check paired calculations and time gates
+        if: github.event_name != 'schedule'
         run: |
           python -m unittest discover -s scripts/shadow -v
           python scripts/check_web_size.py
       - name: BOATRATE published cards
-        if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.name == 'BOAT RACE daily pipeline and Pages'
-        run: python scripts/shadow/capture.py boatrace
+        if: >-
+          steps.boat-window.outputs.open == 'true' &&
+          (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+          github.event.workflow_run.name == 'BOAT RACE daily pipeline and Pages')
+        run: python scripts/shadow/capture.py boatrace --v7
       - name: Restore observations from the JRA pipeline
         if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.name == 'JRA autonomous pipeline and Pages'
         uses: actions/cache/restore@v4
@@ -74,7 +97,7 @@ jobs:
   checkpoint:
     if: >-
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' ||
+      (github.event.schedule == '31 16 1,15 * *' || github.event.schedule == '31 16 8,22 * *' ||
       (github.event_name == 'workflow_dispatch' && inputs.mode == 'checkpoint'))
     concurrency:
       group: prospective-race-audit-checkpoint
@@ -98,5 +121,23 @@ jobs:
           name: paired-ledger-${{ github.run_id }}-${{ github.run_attempt }}
           path: paired-ledger.jsonl.gz
           compression-level: 0
+          retention-days: 90
+          if-no-files-found: error
+      - name: Restore the read-only BOATRATE results cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .work/boatrace_history.sqlite.gz
+          key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: boatrace-history-v1-final-
+      - name: Score the v7 cohort against official results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/restore_history.sh boat
+          python scripts/shadow/evaluate_v7.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boat-v7-evaluation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: boat-v7-evaluation.json
           retention-days: 90
           if-no-files-found: error

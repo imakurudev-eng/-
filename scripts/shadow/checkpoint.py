@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from capture import parsed
+from v7_protocol import validate_v7, protocol
 
 
 def consolidate(paths, output):
@@ -21,7 +22,7 @@ def consolidate(paths, output):
             for line in src:
                 row = json.loads(line)
                 r = row["race"]
-                key = row["app"], r["day"], r["venue"], r["number"]
+                key = row["app"], row.get("experiment", "legacy"), r["day"], r["venue"], r["number"], (row["pair"]["mode"] if row.get("experiment") else "")
                 t = parsed(row["predicted"])
                 if t > parsed(r["cutoff"]):
                     raise ValueError("Late prediction")
@@ -39,8 +40,7 @@ def api(path):
 
 def is_checkpoint(run):
     return (
-        run["event"] == "schedule"
-        or run["display_title"] == "Prospective race audit checkpoint"
+        run["display_title"] == "Prospective race audit checkpoint"
     )
 
 
@@ -98,7 +98,19 @@ def main():
                                 str(len(paths))
                                 + (".gz" if item.endswith(".gz") else ".jsonl")
                             )
-                            path.write_bytes(z.read(item))
+                            contents = z.read(item)
+                            if a["name"].startswith("race-pairs-") and not item.endswith(".gz"):
+                                receipt = parsed(a["created_at"])
+                                verified = []
+                                for line in contents.splitlines(keepends=True):
+                                    row = json.loads(line)
+                                    if row.get("experiment"):
+                                        if receipt > parsed(row["race"]["cutoff"]):
+                                            continue
+                                        validate_v7(row, protocol(), receipt=receipt)
+                                    verified.append(line)
+                                contents = b"".join(verified)
+                            path.write_bytes(contents)
                             paths.append(path)
         count = consolidate(paths, Path("paired-ledger.jsonl.gz"))
         print(f"Consolidated {count} unique paired race forecasts")

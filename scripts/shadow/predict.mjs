@@ -1,11 +1,11 @@
 // Both experiments run outside the Pages bundle. No current race result fields.
 import fs from 'node:fs'
 import {predictRace as frozenBoat} from '../../boatrace/frozen/race-model-v6.mjs'
-import {ratingFeatures} from '../../boatrace/ratings.mjs'
+import {motorDayResets, ratingFeatures} from '../../boatrace/ratings.mjs'
 import {CLASS_MAP, assembleModelContext, predictRace as boat} from '../../boatrace/race-model.mjs'
 import {COND_CODE, GRADE_ORD, SEX_CODE, SURF_CODE, logPrizeVal, predictRace as turf} from '../../jra/race-model.mjs'
 
-const {app, races} = JSON.parse(fs.readFileSync(0, 'utf8'))
+const {app, races, candidate} = JSON.parse(fs.readFileSync(0, 'utf8'))
 const read = name => JSON.parse(fs.readFileSync(app+'/data/'+name+'.json'))
 const model = read('model_params')
 const isBoat = app === 'boatrace'
@@ -15,6 +15,7 @@ const data = isBoat && read('boatrace_data')
 const features = isBoat && read('racer_features')
 const local = isBoat && read('local_affinity')
 const direct = isBoat && read('local_course_counts')
+const table = isBoat && read('today_races')
 const racers = isBoat && new Map(data.racers.map(r=>[r[0],r]))
 
 // Only the public board opts in. The frozen B1 trial still requires all six histories.
@@ -28,7 +29,7 @@ function validFallback(entries) {
         e[k] <= (k === 9 || k === 11 ? 12 : 100)))
 }
 
-function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,frozen_grade=false,header=""}) {
+function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,frozen_grade=false,header="", preview=null}, targetModel=model) {
   const stadium = data.stadiums.find(s=>s.jcd===venue)
   if (!stadium) return null
   if (board_only && (entries.length !== 6 || ids.length !== 6 || new Set(ids).size !== 6 ||
@@ -37,9 +38,14 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,froz
   if (fallback && !validFallback(entries)) return null
   const season = ['winter','spring','summer','autumn'][Math.floor(Number(day.slice(5,7))%12/3)]
   const hour = Number(clock.slice(0,2))
-  const meta = [0,null,null,null,null,0,0,+(hour>=18),+(hour<=11),(number-6.5)/5.5,+['SG','G1'].includes(grade)]
-  const ratings = model.version === 7 ?
-    ratingFeatures(entries, header, id => racers.get(id)?.[5], features, venue) : null
+  const env = preview?.pv ?? []
+  const g = preview?.g
+  const meta = [+(!!preview && /優勝|準優|ドリーム|選抜|特選|特別/.test(preview.sub)),
+    env[0]??null,env[1]??null,env[2]??null,env[5]??null,0,0,+(hour>=18),+(hour<=11),
+    (number-6.5)/5.5,preview ? ([1,2,6].includes(g) ? 1 : [3,4].includes(g) ? .5 : 0) : +['SG','G1'].includes(grade)]
+  const ratings = targetModel.version === 7 ?
+    ratingFeatures(entries, header, id => racers.get(id)?.[5], features, venue,
+      motorDayResets(features, venue, day, table?.date === day ? table.venues[venue]?.flatMap(r => r[3]) : null)) : null
   const slots = [], ctx = [], missing = []
   for (const e of entries) {
     const [frame,id] = e
@@ -49,18 +55,22 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,froz
     // Match app.js getSlotRacer: B-card grade, no inferred age or racer history.
     const r = a ? {reg:id,ability:a[7],eff_wr:a[9],courses:a[11],entryChanges:a[15],
       features:features.racers[id],recent:features.recent[id],tactical:features.tactical[id]} : {reg:id}
-    const ext = [...Array(8).fill(null), a?.[6]??null, (frozen_grade ? CLASS_MAP[a?.[4]] : CLASS_MAP[e[3]] ?? CLASS_MAP[a?.[4]]) ?? -.33]
-    if (model.version === 7 && e.length >= 15) {
+    const pb = preview?.b[frame - 1]
+    const level = (frozen_grade ? CLASS_MAP[a?.[4]] : CLASS_MAP[e[3]] ?? CLASS_MAP[a?.[4]]) ?? -.33
+    const ext = pb ? [pb[4],pb[5],pb[6],pb[7],pb[8],pb[9],pb[10],pb[3],pb[2],level] :
+      [...Array(8).fill(null), a?.[6]??null, level]
+    if (targetModel.version === 7 && e.length >= 15) {
       ext[7] = e[14]
       ext[8] = e[13]
     }
-    slots.push([frame,frame,e[5],null,e[7],e[9],e[10],e[11],e[12],e[8],ext,null,
+    const pv = pb ? [pb[11],pb[12],pb[14],pb[15],pb[16],pb[17]] : null
+    slots.push([frame,frame,e[5],pb?.[13]??null,e[7],e[9],e[10],e[11],e[12],e[8],ext,pv,
       ...(ratings ? [ratings[frame - 1]] : [])])
     ctx.push(assembleModelContext(r,stadium,frame,frame,season,grade,null,null,
       local[id]?.[venue],a?.[3]===branches[Number(venue)-1],direct.counts[id]?.[venue]?.[frame-1],meta))
   }
-  const tickets = (frozen_grade ? frozenBoat : boat)(model,slots,ctx).trifecta.map(([code,p])=>[...code.split('-').map(x=>Number(x)-1),p])
-  return {mode:'pre',trifecta:tickets,missing}
+  const tickets = (frozen_grade ? frozenBoat : boat)(targetModel,slots,ctx).trifecta.map(([code,p])=>[...code.split('-').map(x=>Number(x)-1),p])
+  return {mode:preview ? 'live' : 'pre',trifecta:tickets,missing}
 }
 
 function turfCard({card:r}) {
@@ -72,7 +82,19 @@ function turfCard({card:r}) {
   return turf(model,ctx,entries,r.horses.map(h=>h.snap),true)
 }
 
+function orderedProbabilities(result) {
+  return result.trifecta.sort((a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2]).map(t=>t[3])
+}
+
 function score(r) {
+  if (isBoat && candidate) {
+    if (model.version !== 6 || candidate.version !== 7) throw new Error('Expected v6 Champion and v7 candidate')
+    const options = {...r, board_only:true, frozen_grade:false}
+    const champion = boatPre(options)
+    const challenger = boatPre(options, candidate)
+    if (!champion || !challenger) return null
+    return {mode:champion.mode, pre:orderedProbabilities(champion), alt:orderedProbabilities(challenger)}
+  }
   const result = isBoat ? boatPre(r) : turfCard(r)
   if (!result) return null
   const n = r.ids.length

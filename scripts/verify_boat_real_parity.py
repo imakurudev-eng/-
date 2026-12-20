@@ -54,6 +54,21 @@ def main():
                     "probabilities": rank.marginal(p[None])[0].tolist(),
                 }
             )
+    if model["version"] == 7:
+        # Neutral motor state for manual paste, OCR, presets and simulator fixtures.
+        row = rows[0]
+        slots = deepcopy(row["slots"])
+        mean = sum(slot[12][0] for slot in slots) / 6
+        for slot in slots:
+            slot[12][3:8] = [0., 1., 0., 0., 0.]
+            slot[12][8] = slot[12][0] - mean
+        p = race_prediction(model, slots, row["contexts"])
+        marginals = rank.marginal(p[None])[0]
+        if len(p) != 120 or not (p > 0).all() or abs(p.sum() - 1) >= 1e-12:
+            raise ValueError("Missing motor IDs broke the joint distribution")
+        if (abs(marginals.sum(axis=0) - [1., 2., 3.]) >= 1e-12).any():
+            raise ValueError("Missing motor IDs broke marginal probability sums")
+        fixtures.append({**row, "slots": slots, "tickets": p.tolist(), "probabilities": marginals.tolist()})
     output = args.work / "real-boat-parity.json"
     output.write_text(json.dumps(fixtures, allow_nan=False))
     subprocess.run(

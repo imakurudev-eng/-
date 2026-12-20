@@ -1,9 +1,10 @@
-import { ratingFeatures } from "./ratings.mjs";
+import { concentration, conditionOnStarters, raceOddsKey, validRaceOdds } from "./race-options.mjs";
+import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=2";
 import { venueData } from "./venue-data.mjs?v=20261219-3";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-2";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-3";
+import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-4";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 function dataAsset(name) {
@@ -69,6 +70,11 @@ const RACE_DAY_CACHE_MAX = 5;
 let raceDayRequest = 0;
 let followingToday = true;
 let previewEnabled = true;
+let conditionalStarters = false;
+let detailedRace = true;
+let fullTickets = false;
+let loadBuildAnalytics;
+
 let venues;
 const waiting = new Map();
 let startProgram;
@@ -687,6 +693,32 @@ function renderSinglePrediction() {
 
 /* ---------- View 2: 6-Boat Full Race Simulator ---------- */
 const EV_ODDS = new Map();
+let savedOdds = {};
+
+function readSavedOdds() {
+  try {
+    return JSON.parse(sessionStorage.getItem(raceOddsKey(ACTIVE_RACE))) || {};
+  } catch {
+    return {};
+  }
+}
+
+function persistOdds() {
+  const key = raceOddsKey(ACTIVE_RACE);
+  if (!key) return;
+  try {
+    if (Object.keys(savedOdds).length) sessionStorage.setItem(key, JSON.stringify(savedOdds));
+    else sessionStorage.removeItem(key);
+  } catch { /* The entered odds remain usable when storage is unavailable. */ }
+}
+
+function recordOdds(key, odds) {
+  const ids = (key.match(/[1-6]/g) || []).map(frame => appState.raceSlots[Number(frame) - 1]?.reg);
+  if (odds === null) delete savedOdds[key];
+  else if (ids.every(Boolean)) savedOdds[key] = { odds, ids };
+  persistOdds();
+}
+
 const WIND_VALUES = [0.5, 2.5, 4.5, 6];
 const JST_DATE = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", dateStyle: "short" });
 
@@ -933,7 +965,7 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
   const { race, refundSet, isRefundCode } = sim;
   const { exacta, trifecta } = race;
   const head = appState.trifectaHead;
-  const evMode = appState.evFilter;
+  const evMode = detailedRace ? appState.evFilter : "all";
   let filtered = trifecta.filter(([code, , winner]) =>
     !isRefundCode(code) && (head === "all" || String(winner) === head));
   if (evMode === "entered") {
@@ -948,14 +980,19 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
       ${withEv ? evCell(code, p) : ""}
     </div>`;
   const isEvFiltered = evMode !== "all";
-  const triDisplay = isEvFiltered ? filtered : filtered.slice(0, appState.ticketLimit);
+  const visibleLimit = detailedRace ? appState.ticketLimit : Math.min(appState.ticketLimit, 15);
+  const showAll = detailedRace && fullTickets;
+  const allButton = document.getElementById("all-tickets-btn");
+  allButton.setAttribute("aria-pressed", String(showAll));
+  allButton.textContent = showAll ? "上位だけ表示" : sim.conditional ? "有効な全通り" : "全120通り";
+  const triDisplay = isEvFiltered || showAll ? filtered : filtered.slice(0, visibleLimit);
   const titleEl = document.getElementById("trifecta-title");
   if (titleEl) {
     if (evMode === "plus") titleEl.textContent = "3連単 理論確率（EV≥1.0）";
     else if (evMode === "entered") titleEl.textContent = "3連単 理論確率（オッズ入力済）";
-    else titleEl.textContent = head === "all"
-      ? `3連単 理論確率 TOP${appState.ticketLimit}`
-      : `3連単 TOP${appState.ticketLimit}（1着${head}枠）`;
+    else if (showAll) titleEl.textContent = `3連単 理論確率 全${filtered.length}通り`;
+    else titleEl.textContent = head === "all" ? `3連単 理論確率 TOP${visibleLimit}`
+      : `3連単 TOP${visibleLimit}（1着${head}枠）`;
   }
   const filterBits = [];
   if (head !== "all") filterBits.push(`1着${head}枠`);
@@ -970,7 +1007,7 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
   renderCoverage(
     covPanel,
     filtered,
-    isEvFiltered ? filtered.length : appState.ticketLimit,
+    isEvFiltered || showAll ? filtered.length : visibleLimit,
     refundSet.size > 0,
     {
       mode: sim.coverageMode || "",
@@ -996,6 +1033,7 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
 
 function renderRaceSimulation() {
   debouncedRaceSim.cancel();
+  if (!ACTIVE_RACE && !userEditedRaceSlots && location.hash === "#compare") return;
   viewDirty.race = false;
   const stadium = stadiumById.get(appState.raceJcd);
   const activeR = ACTIVE_RACE?.race;
@@ -1003,14 +1041,21 @@ function renderRaceSimulation() {
   const triGrid = document.getElementById("race-trifecta-grid");
   const exGrid = document.getElementById("race-exacta-grid");
 
-  if (activeR?.scratchedRace) {
+  const refundSet = new Set([...(activeR?.refundFrames || activeR?.result?.refunds || []),
+    ...(activeR?.missingFrames || [])]);
+  const canCondition = refundSet.size > 0 && refundSet.size <= 3 &&
+    (!activeR.scratchedRace || matchingOfficialLineup(ACTIVE_RACE.jcd, activeR, ACTIVE_RACE.date));
+  const conditionButton = document.getElementById("scratch-mode-btn");
+  conditionButton.hidden = !canCondition;
+  if (!canCondition) conditionalStarters = false;
+  conditionButton.setAttribute("aria-pressed", String(conditionalStarters));
+  if (activeR?.scratchedRace && !conditionalStarters) {
     waiting.delete("race");
     document.getElementById("view-race").classList.remove("venue-pending");
     document.getElementById("race-venue-status").hidden = true;
   } else if (!venueReady("race", stadium.jcd)) return;
 
-  // Guard: <6-boat scratched races are outside the 6-boat model domain
-  if (activeR?.scratchedRace) {
+  if (activeR?.scratchedRace && !conditionalStarters) {
     const miss = (activeR.missingFrames || []).map(f => `${f}枠`).join("・") || "一部枠";
     document.getElementById("race-model-mode").textContent = "欠場あり（6艇モデル対象外）";
     lastBoatSim = null;
@@ -1033,11 +1078,15 @@ function renderRaceSimulation() {
   const pvRace = activeR?.preview;
   const sub = activeR?.subtitle || "";
   const isHighClass = /優勝|準優|ドリーム|選抜|特選|特別/.test(sub) ? 1 : 0;
-  const cardHeader = OFFICIAL_TODAY_RAW?.date === ACTIVE_RACE?.date ?
-    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno] : null;
+  const currentCards = OFFICIAL_TODAY_RAW?.date === ACTIVE_RACE?.date ?
+    OFFICIAL_TODAY_RAW?.venues?.[ACTIVE_RACE?.jcd] : null;
+  const cardHeader = currentCards?.find(r => r[0] === activeR?.rno)?.[4] ??
+    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno];
+  const motorResets = MODEL?.version === 7 ?
+    motorDayResets(BOAT_FEATURES, stadium.jcd, ACTIVE_RACE?.date, currentCards?.flatMap(r => r[3])) : null;
   const currentRatings = MODEL?.version === 7 ? ratingFeatures(appState.raceSlots.map((s, i) =>
     [i + 1, s.reg, s.name, s.grade, s.motorNo, null, null, null, s.series]),
-    cardHeader || activeR?.subtitle || "", reg => racerById.get(reg)?.gender, BOAT_FEATURES, stadium.jcd) : null;
+    cardHeader || activeR?.subtitle || "", reg => racerById.get(reg)?.gender, BOAT_FEATURES, stadium.jcd, motorResets) : null;
   const slots = appState.raceSlots.map((s, i) => {
     const clsOrd = CLASS_MAP[racers[i].grade] ?? -0.33;
     const ext = [
@@ -1136,6 +1185,10 @@ function renderRaceSimulation() {
       race = summarizeRace(pre.map((p, i) => (1 - fraction) * p + fraction * live[i]));
     }
   }
+  if (conditionalStarters) {
+    race = conditionOnStarters(race, refundSet) || race;
+    before = conditionOnStarters(before, refundSet) || before;
+  }
   const verTag = MODEL?.version ? `v${MODEL.version} ` : "従来モデル · ";
   const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
@@ -1157,13 +1210,13 @@ function renderRaceSimulation() {
   };
   lastBoatUpset = {
     cls: `upset-pill ${upsetTone}`,
-    title: `1コース(${upsetInfo.c1Frame}枠) 1着予測 ${(c1WinP * 100).toFixed(1)}%（波乱度 = 100% − 1C勝率）`,
-    text: `波乱度 ${upsetPct}%・${upsetLbl}`,
+    title: `1コース(${upsetInfo.c1Frame}枠) 1着予測 ${(c1WinP * 100).toFixed(1)}%`,
+    text: `1C以外の勝率 ${upsetPct}%`,
   };
   applyBoatUpsetPill();
 
   // Distinguish confirmed refund frames & pre-race preview-missing frames
-  const refundSet = new Set(activeR?.refundFrames || activeR?.result?.refunds || []);
+
   const previewMissSet = new Set(activeR?.previewMissingFrames || []);
   const isRefundFrame = frame => refundSet.has(frame);
   const isRefundCode = code => refundSet.size > 0 && code.split("-").some(f => refundSet.has(Number(f)));
@@ -1171,7 +1224,7 @@ function renderRaceSimulation() {
   let noticeBanner = "";
   if (refundSet.size > 0) {
     const rFrames = [...refundSet].sort((a, b) => a - b).map(f => `${f}枠`).join("・");
-    noticeBanner = `<div class="scratch-banner">返還艇あり（${escapeHTML(rFrames)}）：該当枠を含む買い目は「返還」ラベルで分離しています（6艇モデルの確率は参考値）。</div>`;
+    noticeBanner = `<div class="scratch-banner">返還艇あり（${escapeHTML(rFrames)}）：該当枠を含む買い目は「返還」ラベルで分離しています${conditionalStarters ? "。欠場艇を除外した条件付き確率です。進入の繰り上がり・変動は未反映" : "（6艇モデルの確率は参考値）"}。</div>`;
   } else if (previewMissSet.size > 0) {
     const mFrames = [...previewMissSet].sort((a, b) => a - b).map(f => `${f}枠`).join("・");
     noticeBanner = `<div class="scratch-banner is-warn">展示情報欠測（${escapeHTML(mFrames)}）：欠場・返還の可能性があるため公式直前情報をご確認ください。</div>`;
@@ -1211,7 +1264,7 @@ function renderRaceSimulation() {
   const hasTide = hasMatchEnv && (tideLv !== 0 || tideSlope !== 0);
   const hasEnv = weather != null || wave != null || pvRace?.windSpeed != null || pvRace?.waveHeight != null || hasTide;
   const modePrefix = MODEL ? "" : "暫定・";
-  const coverageMode = fraction === 1
+  const coverageMode = conditionalStarters ? "欠場艇を除外した参考確率" : fraction === 1
     ? `${modePrefix}直前モード（展示反映後）`
     : fraction > 0
       ? `${modePrefix}展示一部反映（${times.length}/6艇）`
@@ -1222,7 +1275,7 @@ function renderRaceSimulation() {
           : ACTIVE_RACE
             ? `${modePrefix}出走表モード（公式番組表のみ）`
             : `${modePrefix}出走表モード（手入力）`;
-  lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode };
+  lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode, conditional: conditionalStarters };
   const summary = document.getElementById("race-forecast-summary");
   const missingHistory = racers.flatMap((r, i) => r.reg && !racerById.has(r.reg) ? [i + 1] : []);
   const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
@@ -1235,8 +1288,29 @@ function renderRaceSimulation() {
   previewButton.setAttribute("aria-pressed", String(previewEnabled));
   previewButton.textContent = previewEnabled ? "展示反映　出走表のみに切替" : "出走表のみ　展示反映に切替";
   const percent = p => (100 * p).toFixed(1) + "%";
+  const detectedConditions = {
+    wind: (weather ?? pvRace?.windSpeed ?? 0) >= 6 ? "強風" : null,
+    wave: (wave ?? pvRace?.waveHeight ?? 0) >= 6 ? "高波" : null,
+    outside: effCourses[lead.i] >= 3 ? "外コース本命" : null,
+    course: pvRace?.hasCourseChange ? "展示で進入変更" : null,
+    motor: motorResets?.size > 0 ? "初下ろし機あり" : null,
+    history: missingHistory.length > 0 ? "選手履歴不足" : null,
+  };
+  const modeAlerts = MODEL?.risk_alerts?.[fraction > 0 ? "live" : "pre"] ?? [];
+  const uncertainty = modeAlerts.map(key => detectedConditions[key]).filter(Boolean);
+  const evidence = [];
+  if (currentRatings) {
+    const row = currentRatings[lead.i];
+    if (row[3] > 0 && row[3] >= Math.max(...currentRatings.map(r => r[3]))) evidence.push("モーター機力上位");
+    if (row[5] >= .25) evidence.push("前走までの展示足良好");
+    if (effCourses[lead.i] === 0 && row[2] > 0) evidence.push("1コースの過去成績が良好");
+    if (row[9]) evidence.push("進入固定");
+  }
   summary.innerHTML = `
     <div class="section-heading"><h2>予想の要点</h2></div>
+    <p class="section-sub">本命度 <strong>${concentration(race.probabilities.map(row => row[0]), mass)}/100</strong> · 1着確率の集中度とTOP15の合計。利益の指標ではありません。</p>
+    ${uncertainty.length ? `<p class="section-sub">波乱・不確実性の警戒　${uncertainty.map(v => `<span class="alert-pill is-warn">${v}</span>`).join(" ")}</p>` : ""}
+    ${evidence.length ? `<p class="section-sub">予想根拠の参考　${evidence.slice(0, 3).map(v => `<span class="badge-soft">${v}</span>`).join(" ")}</p>` : ""}
     <div class="meta-strip num">
       <span class="meta-chip">${lead.i + 1}号艇 ${escapeHTML(racers[lead.i].name)} <strong>${percent(lead.p)}</strong></span>
       <span class="meta-chip">2番手との差 <strong>${((lead.p - next.p) * 100).toFixed(1)}pt</strong></span>
@@ -1683,6 +1757,12 @@ function clearActiveRaceSelection() {
   renderQuickExhibitionPanel();
 }
 
+function matchingOfficialLineup(venue, race, date) {
+  if (OFFICIAL_TODAY_RAW?.date !== date) return null;
+  const card = OFFICIAL_TODAY_RAW.venues?.[venue]?.find(r => r[0] === race.rno)?.[3];
+  return card?.length === 6 && race.boats.every(b => card[b.frame - 1]?.[1] === b.reg) ? card : null;
+}
+
 function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = false, forceEnvRefresh = false } = {}) {
   const sameRace = ACTIVE_RACE?.date === date && ACTIVE_RACE?.jcd === jcd && ACTIVE_RACE?.race?.rno === race.rno;
   const keepInputs = preserveExh && sameRace;
@@ -1702,6 +1782,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
   appState.raceSeason = seasonFor(date);
   if (!keepInputs) {
     previewEnabled = true;
+    conditionalStarters = false;
     appState.raceWind = "";
     appState.trifectaHead = "all";
     appState.evFilter = "all";
@@ -1715,19 +1796,19 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     race.boats.every(boat => prevSlotsByFrame.get(boat.frame)?.reg === boat.reg) &&
     new Set(appState.raceSlots.map(slot => slot.course)).size === 6 &&
     appState.raceSlots.every(slot => Number.isInteger(slot.course) && slot.course >= 1 && slot.course <= 6);
-  if (keepInputs) {
-    const replaced = new Set(race.boats.filter(b => {
-      const previous = prevSlotsByFrame.get(b.frame);
-      return (previous?.reg || previous?.lastReg) && (previous.reg || previous.lastReg) !== b.reg;
-    }).map(b => b.frame));
-    for (const key of EV_ODDS.keys()) {
-      if ((key.match(/[1-6]/g) || []).some(frame => replaced.has(Number(frame)))) EV_ODDS.delete(key);
-    }
-  }
+  savedOdds = Object.fromEntries(validRaceOdds(readSavedOdds(), race.boats));
+  EV_ODDS.clear();
+  for (const [key, row] of Object.entries(savedOdds)) EV_ODDS.set(key, row.odds);
+  persistOdds();
+  const original = matchingOfficialLineup(jcd, race, date);
   appState.raceSlots = [1, 2, 3, 4, 5, 6].map((frame, i) => {
     const b = boatByFrame.get(frame);
     if (!b) {
-      return { course: frame, reg: 0, lastReg: prevSlotsByFrame.get(frame)?.reg || prevSlotsByFrame.get(frame)?.lastReg, name: "欠場", grade: "—", motor: null, hullRate: null, exh: null, exhSource: null };
+      const card = original?.find(e => e[0] === frame);
+      return { course: frame, reg: card?.[1] || 0,
+        motorNo: card?.[4], motor: card?.[5], hullNo: card?.[6], hullRate: card?.[7],
+        series: card?.[8], natWr: card?.[9], natTop2: card?.[10], locWr: card?.[11], locTop2: card?.[12],
+        lastReg: prevSlotsByFrame.get(frame)?.reg || prevSlotsByFrame.get(frame)?.lastReg, name: card?.[2] || "欠場", grade: card?.[3] || "—", exh: null, exhSource: null };
     }
     const ocr = ocrEntries[i];
     const prev = prevSlotsByFrame.get(frame);
@@ -1957,6 +2038,7 @@ function refreshLabel(day) {
   }
   const warning = liveStatus(day, race, lastCheck);
   if (warning) notes.push(warning);
+  document.getElementById("boat-api-fallback").hidden = day?.source !== "official";
   if (boardWarning && day?.date === getJstDate()) notes.push(boardWarning);
   if (lastCheck) notes.push(clock(lastCheck) + " 確認（日本時間）");
   panel.textContent = notes.join(" ｜ ");
@@ -2477,7 +2559,28 @@ function renderEvaluation() {
     `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}${rankCalibration}`;
 }
 
+function renderVenueDrift() {
+  const panel = document.getElementById("venue-drift-card");
+  const drift = EVAL_HISTORY?.venue_drift ?? EVALUATION?.venue_drift;
+  if (!panel || !drift?.venues) return;
+  const fixed = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : "—";
+  const pct = value => Number.isFinite(value) ? `${fixed(100 * value, 1)}%` : "—";
+  const rows = Object.entries(drift.venues).map(([jcd, v]) => {
+    const name = stadiumById.get(jcd)?.name ?? jcd;
+    return `<tr><th scope="row">${escapeHTML(name)}</th><td>${v.n}</td><td>${v.n_c1}</td>
+      <td>${pct(v.c1_actual)}</td><td>${pct(v.c1_predicted)}</td><td>${fixed(v.c1_z, 2)}</td>
+      <td>${fixed(v.trifecta_ll, 3)}</td><td>${v.alert ? "ドリフト警戒" : "—"}</td></tr>`;
+  }).join("");
+  panel.innerHTML = `<h3>開催場別ドリフト診断</h3>
+    <p>${EVAL_HISTORY?.venue_drift ? "最新の候補" : "稼働モデル"}の評価 ${escapeHTML(drift.start)}〜${escapeHTML(drift.end)}。
+      1Cは予測進入と確定進入が一致したレースで集計。</p>
+    <div class="table-scroll"><table><thead><tr><th>場</th><th>件数</th><th>1C一致</th><th>1C実測</th>
+      <th>1C予測</th><th>z値</th><th>3連単LogLoss</th><th>状態</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  panel.hidden = false;
+}
+
 function renderAutoLoopDashboard() {
+  renderVenueDrift();
   const card = document.getElementById("eval-history-card");
   if (!card) return;
   const hist = EVAL_HISTORY;
@@ -2745,6 +2848,7 @@ function switchView(viewName) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   if (viewName === "race") startProgram();
+  if (viewName === "analytics") loadBuildAnalytics?.();
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
     p.classList.toggle("is-active", p.id === `view-${viewName}`);
@@ -2942,6 +3046,38 @@ async function init() {
       }
     };
 
+    const displayView = document.getElementById("race-detail-mode");
+    try { detailedRace = localStorage.getItem("boatrate:race-view") !== "simple"; } catch {}
+    const displayMode = () => {
+      displayView.setAttribute("aria-pressed", String(detailedRace));
+      displayView.textContent = detailedRace ? "詳細表示中 · シンプルに切替" : "シンプル表示中 · 詳細に切替";
+      document.getElementById("view-race").classList.toggle("simple-race", !detailedRace);
+    };
+    displayMode();
+    displayView.onclick = () => {
+      detailedRace = !detailedRace;
+      try { localStorage.setItem("boatrate:race-view", detailedRace ? "detail" : "simple"); } catch {}
+      displayMode();
+      renderBoatTicketGrids(lastBoatSim, { exacta: true });
+    };
+    document.getElementById("all-tickets-btn").onclick = event => {
+      fullTickets = !fullTickets;
+      event.currentTarget.setAttribute("aria-pressed", String(fullTickets));
+      event.currentTarget.textContent = fullTickets ? "上位だけ表示" : "全120通り";
+      renderBoatTicketGrids(lastBoatSim);
+    };
+    document.getElementById("boat-edit-link").onclick = event => {
+      event.preventDefault();
+      detailedRace = true;
+      displayMode();
+      const editor = document.getElementById("race-editor");
+      editor.open = true;
+      scrollBelowHeader(document.getElementById("quick-exh-panel"));
+    };
+    document.getElementById("scratch-mode-btn").onclick = () => {
+      conditionalStarters = !conditionalStarters;
+      renderRaceSimulation();
+    };
     document.getElementById("preview-mode-btn").onclick = () => {
       previewEnabled = !previewEnabled;
       renderRaceSlots();
@@ -2956,6 +3092,7 @@ async function init() {
       const val = inputValue(target);
       if (val === null) EV_ODDS.delete(target.dataset.evKey);
       else EV_ODDS.set(target.dataset.evKey, val);
+      recordOdds(target.dataset.evKey, val);
       updateEv(target);
       updateBoatEvFilterBadges();
     });
@@ -2968,6 +3105,8 @@ async function init() {
     if (clearEvBtn) {
       clearEvBtn.onclick = () => {
         EV_ODDS.clear();
+        savedOdds = {};
+        persistOdds();
         appState.evFilter = "all";
         document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b.dataset.evFilter === "all"));
         document.querySelectorAll("#race-table-wrap [data-ev-key]").forEach(inp => {
@@ -3109,28 +3248,39 @@ async function init() {
     if (appState.view === "race") startProgram();
     initScreenshot();
 
+    let analyticsRequest;
+    loadBuildAnalytics = () => {
+      if (analyticsRequest) return analyticsRequest;
+      analyticsRequest = Promise.all([optional("model_eval"), optional("eval_history")]).then(([report, history]) => {
+        const latest = DATA.meta.model_as_of;
+        EVALUATION = report?.history?.[1] === latest ? report : null;
+        EVAL_HISTORY = !history?.champion || history.champion.as_of === latest ? history : null;
+        if (!EVALUATION || !EVAL_HISTORY) {
+          document.getElementById("eval-footnote").textContent = "検証データを確認できませんでした。";
+        }
+        refreshDataLabels();
+        if (appState.view === "analytics") {
+          if (EVALUATION) renderEvaluation();
+          renderAutoLoopDashboard();
+        }
+      });
+      return analyticsRequest;
+    };
+    if (appState.view === "analytics") loadBuildAnalytics();
+
     // Venue history is loaded separately for the active selection.
     (async () => {
-      let [model, report, features, history] = await Promise.all([
-        optional("model_params"),
-        optional("model_eval"),
-        optional("racer_features"),
-        optional("eval_history"),
-      ]);
+      let [model, features] = await Promise.all([optional("model_params"), optional("racer_features")]);
       const latest = DATA.meta.model_as_of;
-      if (history) EVAL_HISTORY = history;
       if ([3, 4, 5, 6, 7].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
-          report?.history?.[1] === latest && model.version === report.model_version &&
-          (!MODEL || MODEL.model_id === model.model_id) &&
-          (!history?.champion || history.champion.as_of === latest)) {
+          (!MODEL || MODEL.model_id === model.model_id)) {
         for (const racer of racerById.values()) {
           racer.features = features.racers[racer.reg];
           if (features.recent) racer.recent = features.recent[racer.reg];
           if (features.tactical) racer.tactical = features.tactical[racer.reg];
         }
-        BOAT_FEATURES = features;
+        BOAT_FEATURES = model.version === 7 ? bindRatingState(features) : null;
         MODEL = model;
-        EVALUATION = report;
         programBoard.setModelMeta({
           version: MODEL.version,
           as_of: MODEL.as_of,
@@ -3152,8 +3302,6 @@ async function init() {
       }
       features = null;
       model = null;
-      report = null;
-      history = null;
 
     })();
   } catch (err) {

@@ -27,8 +27,8 @@
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 16px;
-  --font-sans: "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", sans-serif;
-  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 [data-theme="dark"] {
@@ -2429,4 +2429,27 @@ tr.is-refund-row td {
   .race-editor .toolbar { flex-wrap: wrap; }
   .race-editor .env-controls { min-width: 0; width: 100%; }
   #race-stadium-select { min-width: 0; width: 100%; }
+}
+
+.simple-race .ev-control,
+.simple-race .ev-filter-bar,
+.simple-race #clear-ev-odds-btn,
+.simple-race #all-tickets-btn,
+.simple-race #race-tactics-panel,
+.simple-race #race-editor {
+  display: none;
+}
+#boat-api-fallback a { text-decoration: underline; }
+
+.board-row-with-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px;
+}
+.board-row-actions { display: grid; gap: 4px; }
+.board-row-actions button { min-height: 44px; white-space: nowrap; }
+@media (max-width: 640px) {
+  .board-row-with-actions { grid-template-columns: minmax(0, 1fr); }
+  .board-row-actions { display: flex; justify-content: flex-end; }
 }
