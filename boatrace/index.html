@@ -22,7 +22,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261219-4" />
+  <link rel="stylesheet" href="./style.css?v=20261220-1" />
 </head>
 <body>
   <header class="site-header">
@@ -37,7 +37,7 @@
 
       <nav class="main-nav" role="tablist" aria-label="メインナビゲーション">
         <button id="nav-predict" class="nav-btn is-active" role="tab" aria-selected="true" data-view="predict">勝率即時予測</button>
-        <button id="nav-race" class="nav-btn" role="tab" aria-selected="false" data-view="race">6艇レース予想</button>
+        <button id="nav-race" aria-controls="view-race" class="nav-btn" role="tab" aria-selected="false" data-view="race">6艇レース予想</button>
         <button id="nav-stadiums" class="nav-btn" role="tab" aria-selected="false" data-view="stadiums">全国24場比較</button>
         <button id="nav-analytics" class="nav-btn" role="tab" aria-selected="false" data-view="analytics">データ解説・ランキング</button>
       </nav>
@@ -253,7 +253,7 @@
       </section>
 
       <!-- VIEW 2: 6-BOAT FULL RACE SIMULATOR -->
-      <section id="view-race" class="view-panel" aria-labelledby="race-heading">
+      <section id="view-race" class="view-panel" role="tabpanel" aria-labelledby="nav-race">
         <details id="compare" class="card program-board">
           <summary>
             <span>全場の予想を比較</span>
@@ -318,6 +318,55 @@
           <p id="today-race-status" class="section-sub" role="status">最新の出走表データを取得中…</p>
 
           <div id="today-race-summary" class="today-race-summary" hidden></div>
+          <button id="preview-mode-btn" class="chip-btn" type="button" aria-pressed="true" aria-controls="race-forecast-summary" hidden>展示反映</button>
+        </section>
+
+        <section id="race-forecast-summary" class="card card-pad forecast-summary" aria-label="予想の要点" hidden></section>
+
+        <div class="race-results-grid">
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2>6艇 相対1着確率 &amp; 理論単勝オッズ</h2>
+              <span class="section-sub">1着率の6艇合計は100% · 理論オッズ = 1 ÷ 予測確率</span>
+            </div>
+            <div id="race-table-wrap" class="table-wrap"></div>
+          </div>
+
+          <div class="card card-pad">
+            <div class="section-heading">
+              <h2 id="trifecta-title">3連単 理論確率 TOP15</h2>
+              <div class="combo-toolbar">
+                <div class="ev-filter-bar" role="group" aria-label="EV絞り込み">
+                  <button type="button" class="ev-filter-btn is-active" data-ev-filter="all">すべて</button>
+                  <button type="button" class="ev-filter-btn" data-ev-filter="entered">入力済</button>
+                  <button type="button" class="ev-filter-btn" data-ev-filter="plus">EV≥1.0</button>
+                </div>
+                <button type="button" id="clear-ev-odds-btn" class="ev-clear-btn" hidden>クリア</button>
+                <label for="trifecta-head-filter" class="sr-only">1着艇で絞り込む</label>
+                <select id="trifecta-head-filter" class="mini-select">
+                  <option value="all">全艇頭</option>
+                  <option value="1">1着 1枠</option>
+                  <option value="2">1着 2枠</option>
+                  <option value="3">1着 3枠</option>
+                  <option value="4">1着 4枠</option>
+                  <option value="5">1着 5枠</option>
+                  <option value="6">1着 6枠</option>
+                </select>
+              </div>
+            </div>
+            <div id="ticket-coverage" hidden>
+              <div class="coverage-options num" role="group" aria-label="表示点数と合計確率"></div>
+              <p class="coverage-caption num" aria-live="polite"></p>
+            </div>
+            <div id="race-trifecta-grid" class="combo-grid num"></div>
+            <div class="section-heading" style="margin-top:18px;">
+              <h2>2連単 理論確率 TOP6</h2>
+            </div>
+            <div id="race-exacta-grid" class="combo-grid num"></div>
+          </div>
+        </div>
+        <details class="card card-pad race-editor" id="race-editor">
+          <summary>6艇の詳細・展示入力を編集</summary>
 
           <div id="quick-exh-panel" class="quick-exh-panel" hidden>
             <div class="quick-exh-head">
@@ -347,7 +396,6 @@
               </form>
             </div>
           </details>
-        </section>
 
         <div class="hero-intro">
           <div>
@@ -368,6 +416,7 @@
             <div class="env-controls">
               <label class="sr-only" for="race-stadium-select">競艇場</label>
               <select id="race-stadium-select" class="mini-select" style="min-width:220px;"></select>
+              <label class="sr-only" for="race-season-select">季節</label>
               <select id="race-season-select" class="mini-select">
                 <option value="">季節：通年</option>
                 <option value="spring">春</option>
@@ -375,6 +424,7 @@
                 <option value="autumn">秋</option>
                 <option value="winter">冬</option>
               </select>
+              <label class="sr-only" for="race-wind-select">風速区分</label>
               <select id="race-wind-select" class="mini-select">
                 <option value="">風速：標準</option>
                 <option value="0-1m(無〜微風)">風 0〜1m</option>
@@ -406,53 +456,12 @@
 
           <div id="race-slots" class="race-lineup-grid"></div>
         </div>
+        </details>
 
         <p id="race-venue-status" role="status" class="section-sub" hidden></p>
-        <section id="race-forecast-summary" class="card card-pad forecast-summary" aria-label="予想の要点" hidden></section>
         <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・波乱警戒ポイント" hidden></section>
         <section id="race-result-review" class="card card-pad result-review-card" aria-label="確定結果とモデル答え合わせ" hidden></section>
 
-        <div class="race-results-grid">
-          <div class="card card-pad">
-            <div class="section-heading">
-              <h2>6艇 相対1着確率 &amp; 理論単勝オッズ</h2>
-              <span class="section-sub">1着率の6艇合計は100% · 理論オッズ = 1 ÷ 予測確率</span>
-            </div>
-            <div id="race-table-wrap" class="table-wrap"></div>
-          </div>
-
-          <div class="card card-pad">
-            <div class="section-heading">
-              <h2 id="trifecta-title">3連単 理論確率 TOP15</h2>
-              <div class="combo-toolbar">
-                <div class="ev-filter-bar" role="group" aria-label="EV絞り込み">
-                  <button type="button" class="ev-filter-btn is-active" data-ev-filter="all">すべて</button>
-                  <button type="button" class="ev-filter-btn" data-ev-filter="entered">入力済</button>
-                  <button type="button" class="ev-filter-btn" data-ev-filter="plus">EV≥1.0</button>
-                </div>
-                <button type="button" id="clear-ev-odds-btn" class="ev-clear-btn" hidden>クリア</button>
-                <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
-                  <option value="all">全艇頭</option>
-                  <option value="1">1着 1枠</option>
-                  <option value="2">1着 2枠</option>
-                  <option value="3">1着 3枠</option>
-                  <option value="4">1着 4枠</option>
-                  <option value="5">1着 5枠</option>
-                  <option value="6">1着 6枠</option>
-                </select>
-              </div>
-            </div>
-            <div id="ticket-coverage" hidden>
-              <div class="coverage-options num" role="group" aria-label="表示点数と合計確率"></div>
-              <p class="coverage-caption num" aria-live="polite"></p>
-            </div>
-            <div id="race-trifecta-grid" class="combo-grid num"></div>
-            <div class="section-heading" style="margin-top:18px;">
-              <h2>2連単 理論確率 TOP6</h2>
-            </div>
-            <div id="race-exacta-grid" class="combo-grid num"></div>
-          </div>
-        </div>
       </section>
 
       <!-- VIEW 3: 24 STADIUMS HEATMAP -->
@@ -581,6 +590,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261220-3"></script>
+  <script type="module" src="./app.js?v=20261220-4"></script>
 </body>
 </html>

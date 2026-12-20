@@ -1,5 +1,6 @@
 """Use observed race inputs for numerical parity only. No result enters the scorer."""
 import argparse
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
@@ -22,18 +23,22 @@ def main():
         url = "https://raw.githubusercontent.com/boatraceopenapi/api/4b0498f1dd320c27f9546abd0953c13342262811/docs/v1/2026/20261220.json"
         with urlopen(url, timeout=20) as response:
             path.write_bytes(response.read(4_000_001))
-    print("Source SHA-256:", hashlib.sha256(path.read_bytes()).hexdigest())
+    checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+    if checksum != "ee43bb842978e765f2df25654a276be2572b3905b1610299fff099f68e447833":
+        cli_error = "Real race input fixture failed its SHA-256 check"
+        parser.error(cli_error)
+    print("Source SHA-256:", checksum)
     rows = json.loads(subprocess.check_output(["node", "scripts/boat_parity_inputs.mjs", path, "2026-12-20"]))
     model = json.loads(args.model.read_bytes())
     fixtures = []
     for index, row in enumerate(rows):
-        for count in ([6] if index < 50 else [3]):
-            slots = row["slots"]
+        for count in ([6] if index < 50 else [3, 2, 4, 5]):
+            slots = deepcopy(row["slots"])
             for i, slot in enumerate(slots):
                 if (i - index) % 6 >= count:
                     slot[3] = None
             p = race_prediction(model, slots, row["contexts"])
-            fixtures.append({**row, "tickets": p.tolist(), "probabilities": rank.marginal(p[None])[0].tolist()})
+            fixtures.append({**row, "slots": slots, "tickets": p.tolist(), "probabilities": rank.marginal(p[None])[0].tolist()})
     output = args.work / "real-boat-parity.json"
     output.write_text(json.dumps(fixtures, allow_nan=False))
     subprocess.run(["node", "scripts/verify_parity.mjs", output, args.model], check=True)

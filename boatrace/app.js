@@ -67,6 +67,7 @@ const RACE_DAY_CACHE = new Map();
 const RACE_DAY_CACHE_MAX = 5;
 let raceDayRequest = 0;
 let followingToday = true;
+let previewEnabled = true;
 let venues;
 const waiting = new Map();
 let startProgram;
@@ -719,7 +720,16 @@ function inputValue(el) {
   return Number.isFinite(el.valueAsNumber) && el.validity.valid ? el.valueAsNumber : null;
 }
 
+function displayedRaceCourses() {
+  const slots = appState.raceSlots.map((s, i) => [
+    i + 1, i + 1, null, null, null, null, null, null, null, null, null,
+    [s.manualCourse ? s.course : previewEnabled ? s.previewCourse : null],
+  ]);
+  return effectiveLiveCourses(slots).map(course => course + 1);
+}
+
 function renderRaceSlots() {
+  const displayedCourses = displayedRaceCourses();
   const wrap = document.getElementById("race-slots");
   wrap.replaceChildren();
   appState.raceSlots.forEach((slot, idx) => {
@@ -796,7 +806,7 @@ function renderRaceSlots() {
       ${priorHtml}
       <div class="race-slot-meta">
         <label class="slot-mini-field"><span>進入</span><select class="mini-select" data-slot="course" aria-label="${frame}枠の進入コース">
-          ${[1, 2, 3, 4, 5, 6].map(c => `<option value="${c}" ${c === (slot.course ?? frame) ? "selected" : ""}>${c}C</option>`).join("")}
+          ${[1, 2, 3, 4, 5, 6].map(c => `<option value="${c}" ${c === displayedCourses[idx] ? "selected" : ""}>${c}C</option>`).join("")}
         </select></label>
         <label class="slot-mini-field"><span>モーター率</span><input type="number" inputmode="decimal" step="any" min="0" max="100" data-slot="motor" value="${slot.motor ?? ""}" placeholder="35.0" aria-label="${frame}枠のモーター2連対率" /><span>%</span></label>
         <label class="slot-mini-field"><span>ボート率</span><input type="number" inputmode="decimal" step="any" min="0" max="100" data-slot="hullRate" value="${slot.hullRate ?? ""}" placeholder="35.0" aria-label="${frame}枠のボート2連対率" /><span>%</span></label>
@@ -819,13 +829,15 @@ function renderRaceSlots() {
     el.querySelector('[data-slot="course"]').onchange = ({ target }) => {
       userEditedRaceSlots = true;
       const course = Number(target.value);
-      const other = appState.raceSlots.findIndex((s, i) => (s.course ?? i + 1) === course);
-      if (other >= 0 && other !== idx) {
-        appState.raceSlots[other].course = slot.course ?? frame;
-        wrap.children[other].querySelector('[data-slot="course"]').value = appState.raceSlots[other].course;
-      }
-      slot.course = course;
-      appState.raceSlots.forEach(s => { s.manualCourse = true; });
+      const original = displayedRaceCourses();
+      const other = original.indexOf(course);
+      if (other !== -1 && other !== idx) original[other] = original[idx];
+      original[idx] = course;
+      appState.raceSlots.forEach((s, i) => {
+        s.manualCourse = true;
+        s.course = original[i];
+        wrap.children[i].querySelector('[data-slot="course"]').value = original[i];
+      });
       renderRaceSimulation();
     };
     for (const field of ["motor", "hullRate", "exh"]) {
@@ -1055,7 +1067,7 @@ function renderRaceSimulation() {
     ];
   });
   const times = slots.map(s => s[3]).filter(v => v !== null);
-  const fraction = liveFraction(times.length);
+  const fraction = previewEnabled ? liveFraction(times.length) : 0;
   const fastest = fraction > 0 ? Math.min(...times) : null;
   const weather = inputValue(document.getElementById("race-wind-speed"));
   const wave = inputValue(document.getElementById("race-wave-height"));
@@ -1214,13 +1226,19 @@ function renderRaceSimulation() {
   const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
   const [lead, next] = ranked;
   const mass = race.trifecta.slice(0, 15).reduce((sum, [, p]) => sum + p, 0);
+  const beforeMass = before.trifecta.slice(0, 15).reduce((sum, [, p]) => sum + p, 0);
+  const delta = (mass - beforeMass) * 100;
+  const previewButton = document.getElementById("preview-mode-btn");
+  previewButton.hidden = !activeR || (!times.length && activeR.preview?.exhCount !== 6);
+  previewButton.setAttribute("aria-pressed", String(previewEnabled));
+  previewButton.textContent = previewEnabled ? "展示反映　出走表のみに切替" : "出走表のみ　展示反映に切替";
   const percent = p => (100 * p).toFixed(1) + "%";
   summary.innerHTML = `
     <div class="section-heading"><h2>予想の要点</h2></div>
     <div class="meta-strip num">
       <span class="meta-chip">${lead.i + 1}号艇 ${escapeHTML(racers[lead.i].name)} <strong>${percent(lead.p)}</strong></span>
       <span class="meta-chip">2番手との差 <strong>${((lead.p - next.p) * 100).toFixed(1)}pt</strong></span>
-      <span class="meta-chip">標準 TOP15 <strong>${percent(mass)}</strong></span>
+      <span class="meta-chip">標準 TOP15 <strong>${percent(mass)}</strong>${fraction > 0 ? ` <span class="forecast-delta">${delta >= 0 ? "+" : ""}${delta.toFixed(1)}pt</span>` : ""}</span>
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
@@ -1681,6 +1699,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
   appState.raceTitle = race.title || "";
   appState.raceSeason = seasonFor(date);
   if (!keepInputs) {
+    previewEnabled = true;
     appState.raceWind = "";
     appState.trifectaHead = "all";
     appState.evFilter = "all";
@@ -1703,7 +1722,9 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     const ocr = ocrEntries[i];
     const prev = prevSlotsByFrame.get(frame);
     const sameReg = prev && prev.reg === b.reg;
-    const apiExh = sameReg && keptApi && (prev.exhSource === "api" || (prev.exh == null && !prev.exhCleared));
+    const automatic = race.preview?.exhCount === 6 && !race.result && !race.scratchedRace;
+    const apiExh = (automatic || keptApi) && (!sameReg ||
+      (prev.exhSource === "api" || (prev.exh == null && !prev.exhCleared)));
     const keptExh = apiExh ? (b.previewExh ?? null) : sameReg && prev.exh != null ? prev.exh : null;
     const keptExhSrc = apiExh ? "api" : keptExh !== null ? "manual" : null;
     return {
@@ -2082,7 +2103,7 @@ function initRaceDaySelector() {
     courses.forEach((course, i) => {
       appState.raceSlots[i].manualCourse = false;
       appState.raceSlots[i].apiCourse = true;
-      appState.raceSlots[i].course = course;
+      appState.raceSlots[i].previewCourse = course;
     });
     renderRaceSlots();
     renderRaceSimulation();
@@ -2907,9 +2928,14 @@ async function init() {
       }
     };
 
+    document.getElementById("preview-mode-btn").onclick = () => {
+      previewEnabled = !previewEnabled;
+      renderRaceSlots();
+      renderRaceSimulation();
+    };
     document.getElementById("go-today-races").onclick = () => {
       switchView("race");
-      document.getElementById("today-races").scrollIntoView({ block: "start" });
+      scrollBelowHeader(document.getElementById("today-races"));
     };
     document.getElementById("view-race").addEventListener("input", ({ target }) => {
       if (!target.dataset.evKey) return;
@@ -3082,7 +3108,7 @@ async function init() {
       if ([3, 4, 5, 6, 7].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
           report?.history?.[1] === latest && model.version === report.model_version &&
           (!MODEL || MODEL.model_id === model.model_id) &&
-          (!history?.as_of || history.as_of === latest || history?.champion?.as_of === latest)) {
+          (!history?.champion || history.champion.as_of === latest)) {
         for (const racer of racerById.values()) {
           racer.features = features.racers[racer.reg];
           if (features.recent) racer.recent = features.recent[racer.reg];

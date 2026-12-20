@@ -2400,3 +2400,23 @@ tr.is-refund-row td {
 .forecast-summary { margin-block: 12px; }
 .forecast-summary .section-sub { margin-top: 8px; margin-bottom: 0; }
 .forecast-summary .meta-strip { gap: 8px; }
+
+.race-editor > summary {
+  cursor: pointer;
+  min-height: 44px;
+  align-content: center;
+  font-weight: 700;
+}
+.race-editor > .hero-intro { margin-top: 16px; }
+.forecast-delta { color: var(--teal); white-space: nowrap; font-weight: 700; }
+
+@media (max-width: 640px) {
+  .header-inner { padding: 4px 10px; gap: 4px 8px; }
+  .site-header .brand-sub { display: none; }
+  .site-header .brand { gap: 5px; min-width: 0; }
+  .site-header .main-nav { padding-top: 3px; overflow-x: auto; white-space: nowrap; }
+  .site-header .nav-btn, .header-actions > *, #view-race button,
+  #view-race select, #view-race summary { min-height: 44px; }
+  #view-race input:not([type=checkbox]), #view-race select { font-size: 16px; }
+  #view-race .race-results-grid > * { min-width: 0; }
+}

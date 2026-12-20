@@ -2,6 +2,7 @@ import { publicRevision } from "./public-version.mjs?v=1";
 const repository = "https://github.com/imakurudev-eng/-";
 const jra = new URLSearchParams(globalThis.location?.search).get("app") === "jra";
 const app = jra ? "jra" : "boatrace";
+const detailCache = new Map();
 const raw = "https://raw.githubusercontent.com/imakurudev-eng/-/";
 let snapshot = null;
 const venues = (jra
@@ -305,17 +306,32 @@ async function renderDay() {
   status.textContent = day ? "開催日の記録を読み込んでいます。" : "";
   if (!day) return;
   try {
-    const results = await get(day + ".json");
+    let results = detailCache.get(day);
+    if (!results) {
+      results = await get(day + ".json");
+      if (seq !== detailRequest) return;
+      detailCache.set(day, results);
+    }
     if (seq !== detailRequest) return;
-    const rows = results.races.filter(row => row.group === byId("mode").value);
+    const all = results.races.filter(row => row.group === byId("mode").value);
+    const filter = byId("venue");
+    const previous = filter.value;
+    const codes = [...new Set([...all.map(r => r.forecast.venue), ...(results.missing || []).map(r => r.venue)])].sort();
+    filter.replaceChildren(new Option("全場", ""), ...codes.map(code => new Option(venues[Number(code) - 1], code)));
+    filter.value = codes.includes(previous) ? previous : "";
+    const state = byId("state").value;
+    const rows = all.filter(row => (!filter.value || row.forecast.venue === filter.value) &&
+      (!state || row.result.status === state));
     rows.sort((a,b) => Number(a.forecast.venue) - Number(b.forecast.venue) || a.forecast.number - b.forecast.number);
     status.textContent = rows.length ? count(rows.length) + "を記録" : "この区分の予想記録はありません。";
     if (results.latest_observation) status.textContent += "　最終観測 " + jst(results.latest_observation) + " JST";
     for (const row of rows) renderRace(out, row);
-    if (results.missing?.length) {
+    const missing = (results.missing || []).filter(row => (!state || state === "unrecorded") &&
+      (!filter.value || row.venue === filter.value));
+    if (missing.length) {
       const missed = add(out, "details", "", "missing");
-      add(missed, "summary", "未記録 " + count(results.missing.length) + " の理由");
-      for (const item of results.missing) valueRow(missed, raceName(item), reason(item.reason));
+      add(missed, "summary", "未記録 " + count(missing.length) + " の理由");
+      for (const item of missing) valueRow(missed, raceName(item), reason(item.reason));
     }
   } catch {
     if (seq !== detailRequest) return;
@@ -326,6 +342,7 @@ async function renderDay() {
 }
 
 async function load() {
+  detailCache.clear();
   byId("retry").hidden = true;
   byId("status").textContent = "集計を読み込んでいます。";
   try {
@@ -347,6 +364,9 @@ async function load() {
 if (typeof document !== "undefined") {
   const name = jra ? "TURFRATE" : "BOATRATE";
   document.title = "予想実績 | " + name;
+  byId("filters").hidden = jra;
+  byId("boat-timing").hidden = jra;
+  byId("venue").onchange = byId("state").onchange = renderDay;
   document.body.dataset.app = app;
   byId("name").textContent = name;
   if (jra) {
@@ -365,6 +385,6 @@ if (typeof document !== "undefined") {
   byId("period").onchange = byId("mode").onchange = renderPeriod;
   byId("day").onchange = renderDay;
   byId("retry").onclick = load;
-  byId("day-retry").onclick = renderDay;
+  byId("day-retry").onclick = () => { detailCache.delete(byId("day").value); renderDay(); };
   load();
 }

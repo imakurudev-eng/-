@@ -972,7 +972,7 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                     race_meta = [race_meta[0], None, None, None, None, *race_meta[5:]]
                 elif idx % 12 == 6:
                     # Simulate manual lineup without extended program stats
-                    slots = [[*s[:10], None, s[11]] for s in slots]
+                    slots = [[*s[:10], None, *s[11:]] for s in slots]
             contexts = [history.context(fan, day, jcd, r[1], grade, r[0], r[0], race_meta) for r in entries]
             if n_valid >= len(x0):
                 new_cap = max(len(x0) + 1024, int(len(x0) * 1.2))

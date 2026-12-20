@@ -68,11 +68,12 @@ def update_history(work: Path, output: Path):
         runs_by_day[as_of] = run_entry
     runs = [runs_by_day[d] for d in sorted(runs_by_day)[-90:]]
 
+    running = json.loads((output / "model_params.json").read_bytes())
     payload = {
         "as_of": as_of,
         "model_version": report.get("model_version", 5),
         "promotion": promo,
-        "champion": {"as_of": as_of, "version": report.get("model_version", 5),
+        "champion": {"as_of": running["as_of"], "version": running["version"],
                      "daily_through": daily[-1]["date"] if daily else None},
         "challenger": report.get("challenger") or {"as_of": as_of, "promoted": run_entry["promoted"]},
         "assets": report.get("assets") or {},

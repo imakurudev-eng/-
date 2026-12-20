@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
   <title>予想実績 | BOATRATE・TURFRATE</title>
   <link rel="stylesheet" href="./style.css?v=20261219-4">
   <link rel="stylesheet" href="./forecast-records.css?v=20261220-1">
-  <script type="module" src="./forecast-records.mjs?v=20261220-3"></script>
+  <script type="module" src="./forecast-records.mjs?v=20261220-4"></script>
 </head>
 <body>
   <header class="records-header">
@@ -76,11 +77,21 @@
           <h2 id="detail-heading">レースごとの記録</h2>
           <select id="records-day" aria-label="開催日" class="mini-select" disabled><option value="">開催日を選択</option></select>
         </div>
+        <div id="records-filters" class="filters" hidden>
+          <label>開催場 <select id="records-venue" class="mini-select"><option value="">全場</option></select></label>
+          <label>状態 <select id="records-state" class="mini-select">
+            <option value="">すべて</option><option value="graded">照合済み</option>
+            <option value="pending">結果待ち</option><option value="field_changed">出走変更</option>
+            <option value="special_result">同着・返還等</option><option value="unrecorded">未記録</option>
+          </select></label>
+        </div>
         <p id="records-detail-status" role="status"></p>
         <button type="button" id="records-day-retry" class="chip-btn" hidden>この日を再読み込み</button>
         <div id="records-detail"></div>
       </section>
     </div>
+    <p id="records-boat-timing" class="section-sub" hidden>競艇の結果は公式結果ファイルを受け取った後に照合します。22:00 JST以降が目安です。</p>
+    <p class="section-sub">予想確率と過去の実績は、将来の的中や回収率を保証しません。</p>
     <footer class="records-row">
       <a href="https://github.com/imakurudev-eng/-/blob/main/docs/race-records.md">集計方法</a>
       <a href="https://github.com/imakurudev-eng/-/tree/race-records">予想記録と照合データ</a>
