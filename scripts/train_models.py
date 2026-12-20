@@ -1012,7 +1012,7 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                         pre_ext[i][8] = fan.age_at(entry[1], iso)
                     pre_state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], pre_meta) for r in card]
                     if tracker:
-                        supplemental = ratings.race_features(card, before.get("header", program.get("header", "")),
+                        supplemental = ratings.race_features(card, before.get("header", ""),
                             lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day))
                         for i, (entry, pre_slot, live_slot) in enumerate(zip(card, pre_slots, captured)):
                             if len(entry) >= 15:

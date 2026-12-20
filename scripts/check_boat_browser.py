@@ -64,7 +64,7 @@ with sync_playwright() as pw:
         ),
     )
     p.route(
-        "**/" + token + "/docs/v1/**",
+        "**/boatraceopenapi/api/*/docs/v1/**",
         lambda r: r.fulfill(json=raw, headers={"access-control-allow-origin": "*"}),
     )
     app = (
@@ -104,8 +104,12 @@ with sync_playwright() as pw:
     odds.fill("3.7")
     odds_key = odds.get_attribute("data-ev-key")
     p.locator("#clear-exh-btn").click()
-    p.locator("#today-refresh-btn").click()
-    p.wait_for_function("!document.querySelector('#today-refresh-btn').disabled")
+    token = "f" * 40
+    preview["2"]["exhibition_time"] += 0.01
+    p.clock.fast_forward(181_000)
+    p.wait_for_function(
+        """document.getElementById("today-freshness").textContent.includes("14:43")"""
+    )
     assert p.locator("#quick-exh-1").input_value() == ""
     assert p.locator(f'[data-ev-key="{odds_key}"]').first.input_value() == "3.7"
     assert p.locator("#data-reload-warning").is_hidden()

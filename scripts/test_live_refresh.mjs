@@ -95,3 +95,15 @@ test("an unverified Pages copy adds new evidence without downgrading old confirm
   assert.match(liveStatus(merged, first(merged), Date.now()), /予備配信/);
   assert.equal(first(reconcileDay(merged, { ...oldAlias, venues: before.venues })).result.payouts.trifecta[0].amount, 1800);
 });
+
+test("a GitHub 403 still lets the dated Pages file add a result", async t => {
+  const earlier = day({ ...race, result: null });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.includes("branches/gh-pages")) return new Response(null, { status: 403 });
+    return Response.json(payload(race), { headers: { "last-modified": new Date(stamp + 1000).toUTCString() } });
+  });
+  const next = await loadRaceDay(date, { previous: earlier, forceRefresh: true });
+  const merged = reconcileDay(earlier, next);
+  assert.equal(first(merged).result.payouts.trifecta[0].amount, 1800);
+  assert.match(liveStatus(merged, first(merged), Date.now()), /版未確認/);
+});

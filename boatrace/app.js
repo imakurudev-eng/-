@@ -1,13 +1,14 @@
 import { ratingFeatures } from "./ratings.mjs";
-const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
-function dataAsset(name) {
-  return "./data/" + (/^[a-f0-9]{16}$/.test(dataGeneration) ? "generation/" + dataGeneration + "/" : "") + name + ".json";
-}
 import { publicRevision } from "./public-version.mjs?v=2";
 import { venueData } from "./venue-data.mjs?v=20261219-3";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-3";
+
+const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
+function dataAsset(name) {
+  return "./data/" + (/^[a-f0-9]{16}$/.test(dataGeneration) ? "generation/" + dataGeneration + "/" : "") + name + ".json";
+}
 
 /* BOATRATE — Client-side Zero-Leakage Hierarchical Bayes Predictor & 24-Stadium Explorer */
 "use strict";

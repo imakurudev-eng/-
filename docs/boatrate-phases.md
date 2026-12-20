@@ -44,7 +44,15 @@ python scripts/evaluate_boat_v7.py --db .work/boatrace_history.sqlite \
 
 最近14日間の実績は `race-records` の `boatrace/index.json` で確認する。結果照合済み件数、予測対象の構成、取得率と欠測、TOP15的中率、同一レースの平均予測確率を確認する。安定版の同一レース予測が取得できる場合は開催日単位の比較を使う。取得障害などで比較不能な場合は自動判定を保留する。
 
-復旧はGitHubの直前安定リリースを取得し、変更セットとして次の整合するファイルを戻す。番組表と実績には当時の記録を残し、過去の予想を新モデルで差し替えない。
+```bash
+git fetch origin race-records
+git show FETCH_HEAD:boatrace/index.json | jq '
+  .days[:14] | map({day, target, recorded: .official.recorded, graded: .official.graded,
+  TOP15: .official.top15, expected_TOP15: .official.predicted_mass})
+'
+```
+
+復旧はGitHubの直前安定コミットを取得し、変更セットとして次の整合するファイルを戻す。番組表と実績には当時の記録を残し、過去の予想を新モデルで差し替えない。
 
 ```bash
 git restore --source "$BOAT_PREVIOUS_GOOD_SHA" -- \
