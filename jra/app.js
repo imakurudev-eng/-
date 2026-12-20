@@ -1,3 +1,4 @@
+import { publicRevision } from "../boatrace/public-version.mjs?v=1";
 import { quotedTickets } from "./ticket-index.mjs?v=20261219-3";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
@@ -521,6 +522,25 @@ function renderTodayRaceButtons(autoSelect) {
 
 // Raw GitHub serves a small, independent static file between full Pages deployments.
 const weightURL = "https://raw.githubusercontent.com/imakurudev-eng/-/jra-weights/weights.json";
+let lastFeedRevisionCheck = 0;
+
+async function loadWeightFeed(manual = false) {
+  const now = Date.now();
+  // On manual refresh always check the current publication. Keep passive checks inexpensive.
+  if (manual || now - lastFeedRevisionCheck >= 5 * 60000) {
+    lastFeedRevisionCheck = now;
+    const revision = await publicRevision("jra-weights");
+    if (revision) {
+      const feed = await fetchJson(weightURL.replace("/jra-weights/", "/" + revision + "/"));
+      if (feed?.date === jstDate() && feed.races && typeof feed.races === "object" && !Array.isArray(feed.races)) {
+        return { feed, confirmed: true };
+      }
+    }
+  }
+  const feed = await fetchJson(weightURL + "?t=" + (manual ? now : Math.floor(now / 60000)), { cache: "no-store" });
+  return { feed, confirmed: false };
+}
+
 let refreshing = false;
 let checkingWeights = false;
 let lastManualCheck = "";
@@ -542,6 +562,10 @@ function showRaceTimes(ar) {
     const day = jstDate(stamp);
     const prefix = day === jstDate() ? "" : day.slice(5).replace("-", "/") + " ";
     info.push("馬体重 " + officialCount(race) + "/" + race.horses.length + "頭・" + prefix + jstClock(stamp) + " 取得");
+  }
+  if (date === jstDate() && !race.result && raceStart(date, race) > Date.now() &&
+      Date.now() - Date.parse(TODAY?.updated_at?.replace(" JST", "+09:00").replace(" ", "T")) >= 90 * 60000) {
+    info.push("出馬表の更新待ち・馬体重は別配信");
   }
   if (TODAY?.index_source === "cached_links") info.push("登録済みの公式リンクから再取得");
   if (lastManualCheck) info.push(lastManualCheck);
@@ -626,7 +650,7 @@ async function checkWeights(force = false) {
   checkingWeights = true;
   lastWeightCheck = now;
   try {
-    const feed = await fetchJson(weightURL + "?t=" + (force ? now : Math.floor(now / 60000)), { cache: "no-store" });
+    const { feed } = await loadWeightFeed(force);
     weightFetchFailed = !feed?.races;
     updateWeights(TODAY, feed);
     applyLatestWeights();
@@ -2137,9 +2161,9 @@ async function refreshAllData() {
   try {
     // Always wait for the independent weight feed, even when automatic polling is busy,
     // or a previously selected race has ended. Never replace the model with a partial set.
-    const [bundle, feed] = await Promise.all([
+    const [bundle, { feed, confirmed }] = await Promise.all([
       fetchAllPayloads(true).catch(error => ({ error })),
-      fetchJson(weightURL + "?refresh=" + Date.now(), { cache: "no-store" }),
+      loadWeightFeed(true),
     ]);
     const feedOK = feed?.date === jstDate() && feed.races && typeof feed.races === "object" && !Array.isArray(feed.races);
     const prev = appState.activeRace;
@@ -2220,8 +2244,10 @@ async function refreshAllData() {
     const active = !ar?.isPreset && ar?.date === jstDate() ? ar.race : null;
     const message = refreshMessage(oldRace, active, TODAY?.updated_at !== prevUpdated, !!feedOK);
     if (active && !feedOK) lastManualCheck = checked + " 馬体重の配信未確認";
+    if (active && feedOK && !confirmed) lastManualCheck = checked + " 予備配信・最新版未確認";
     showWeightStatus();
-    showToast(checked + " 確認・" + message + keptNote);
+    const caution = active && feedOK && !confirmed ? "・最新版未確認" : "";
+    showToast(checked + " 確認・" + message + caution + keptNote);
   } catch (err) {
     lastManualCheck = jstClock(Date.now()) + " 出馬表の更新失敗";
     showWeightStatus();
@@ -2327,6 +2353,9 @@ async function init() {
     };
 
     setInterval(() => checkWeights(), 60000);
+    window.addEventListener("pageshow", e => {
+      if (e.persisted) checkWeights(true);
+    });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
         applyLatestWeights();

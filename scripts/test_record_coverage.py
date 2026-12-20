@@ -101,3 +101,11 @@ class CoverageTest(unittest.TestCase):
                 {"result": graded, "forecast": {"mass": .1}},
                 {"result": {"status": "pending"}, "forecast": {"mass": .9}}]
         self.assertEqual(tally(rows)["predicted_mass"], .5)
+
+    @patch.dict("os.environ", WEIGHTS_REVISION="f" * 40)
+    def test_pinned_weight_revision(self):
+        with patch("race_records.public_bytes", return_value=b'{"date":"2026-12-20","races":{}}') as fetch:
+            hashes = {}
+            self.assertEqual(weight_feed(self.day, hashes)["date"], self.day)
+            self.assertTrue(fetch.call_args.args[0].endswith("/" + "f"*40 + "/weights.json"))
+            self.assertEqual(len(hashes["weights.json"]), 64)

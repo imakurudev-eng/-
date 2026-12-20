@@ -161,6 +161,38 @@ def publish(path, feed, before, notify):
             print(f"::warning::JRA weights published but race-records dispatch failed: {exc}", flush=True)
 
 
+def recovery_needed(published, jobs, now):
+    """Allow a delayed card pipeline to finish, including work queued by the previous watcher."""
+    stamp = datetime.strptime(published, "%Y-%m-%d %H:%M JST").replace(tzinfo=jra.JST)
+    if now - stamp < timedelta(minutes=90):
+        return False
+    return all(job["status"] == "completed"
+               and now - datetime.fromisoformat(job["createdAt"]) >= timedelta(minutes=30)
+               for job in jobs)
+
+
+def check_card_publication(day, now):
+    """Check the current main branch, not the old checkout of a multi-hour weight collector."""
+    try:
+        def read(*args):
+            return subprocess.check_output(["gh", *args], text=True, timeout=15).strip()
+
+        stamp = read("api", "-H", "Accept: application/vnd.github.raw+json",
+                     "repos/{owner}/{repo}/contents/jra/data/today_races.json?ref=main",
+                     "--jq", ".updated_at")
+        if not recovery_needed(stamp, [], now):
+            return
+        jobs = json.loads(read("run", "list", "--workflow", "jra-pipeline.yml", "--branch", "main",
+                               "--limit", "5", "--json", "createdAt,status"))
+        if not recovery_needed(stamp, jobs, now):
+            return
+        subprocess.run(["gh", "workflow", "run", "jra-pipeline.yml", "--ref", "main",
+                        "-f", "phase=racecard"], check=True, timeout=20)
+        print(f"Requested JRA racecard recovery for {day}. Previous publication: {stamp}", flush=True)
+    except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        print(f"::warning::Could not verify or request the JRA racecard refresh: {exc}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--publish", type=Path, required=True, help="Dedicated jra-weights checkout")
@@ -189,6 +221,7 @@ def main():
     if now < watch_from(day, cards):
         return
 
+    next_card_check = 0
     stop = time.monotonic() + 3 * 3600
     while time.monotonic() < stop:
         now = datetime.now(jra.JST)
@@ -206,6 +239,9 @@ def main():
             publish(path, feed, before, args.notify)
         if args.once or jra._RATE_BLOCKED:
             return
+        if args.notify and cycle >= next_card_check:
+            check_card_publication(day, datetime.now(jra.JST))
+            next_card_check = cycle + 15 * 60
         # Align the last check with T-3 even when a five-minute cycle would miss it.
         delay = cycle + INTERVAL - time.monotonic()
         now = datetime.now(jra.JST)

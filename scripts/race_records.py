@@ -227,7 +227,11 @@ def jra_exclusion(card, day, now, latest_history):
 def weight_feed(day, hashes):
     # Same public feed as the browser. A fresh URL avoids missing a just-pushed observation.
     try:
-        raw = public_bytes(f"{WEIGHTS}?t={int(datetime.now(UTC).timestamp() * 1000)}")
+        revision = os.environ.get("WEIGHTS_REVISION", "")
+        if re.fullmatch(r"[0-9a-f]{40}", revision):
+            raw = public_bytes(WEIGHTS.replace("/jra-weights/", "/" + revision + "/"))
+        else:
+            raw = public_bytes(f"{WEIGHTS}?t={int(datetime.now(UTC).timestamp() * 1000)}")
         feed = json.loads(raw)
         if (not isinstance(feed, dict) or not isinstance(feed.get("date"), str)
                 or date.fromisoformat(feed["date"]) > date.fromisoformat(day)

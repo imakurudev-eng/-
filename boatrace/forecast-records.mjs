@@ -1,7 +1,9 @@
+import { publicRevision } from "./public-version.mjs?v=1";
 const repository = "https://github.com/imakurudev-eng/-";
 const jra = new URLSearchParams(globalThis.location?.search).get("app") === "jra";
 const app = jra ? "jra" : "boatrace";
-const base = "https://raw.githubusercontent.com/imakurudev-eng/-/race-records/" + app + "/";
+const raw = "https://raw.githubusercontent.com/imakurudev-eng/-/";
+let snapshot = null;
 const venues = (jra
   ? "札幌 函館 福島 新潟 東京 中山 中京 京都 阪神 小倉"
   : "桐生 戸田 江戸川 平和島 多摩川 浜名湖 蒲郡 常滑 津 三国 びわこ 住之江 尼崎 鳴門 丸亀 児島 宮島 徳山 下関 若松 芦屋 福岡 唐津 大村"
@@ -49,9 +51,18 @@ function valueRow(parent, label, value, cls = "") {
 }
 
 async function get(name) {
-  // Raw GitHub can otherwise keep an earlier index for minutes even on reload.
-  const url = base + name + "?t=" + Math.floor(Date.now() / 60000);
-  const response = await fetch(url, { signal: AbortSignal.timeout(10000), cache: "no-store" });
+  // The day detail and the summary must come from the same publication.
+  const index = name === "index.json";
+  if (index) snapshot = await publicRevision("race-records");
+  const request = version => fetch(raw + version + "/" + app + "/" + name,
+    { signal: AbortSignal.timeout(10000), cache: version === "race-records" ? "no-store" : "default" });
+  let response;
+  if (snapshot) {
+    try { response = await request(snapshot); } catch { /* allow fallback on first load */ }
+    if (!response?.ok && !index) throw new Error("snapshot unavailable");
+    if (!response?.ok) snapshot = null;
+  }
+  if (!snapshot) response = await request("race-records");
   if (!response.ok) throw new Error("data unavailable");
   return response.json();
 }
@@ -322,7 +333,8 @@ async function load() {
     days = index.days;
     const timestamp = index.updated_at ?? days.find(d => d.latest_observation)?.latest_observation;
     const updated = index.updated_at ? "集計更新 " : "最終観測 ";
-    byId("updated").textContent = timestamp ? updated + jst(timestamp) + " JST" : "";
+    byId("updated").textContent = (timestamp ? updated + jst(timestamp) + " JST" : "")
+      + (snapshot ? "" : "　最新版の確認待ち");
     renderPeriod();
     byId("period").disabled = byId("mode").disabled = false;
   } catch {

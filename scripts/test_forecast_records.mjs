@@ -37,3 +37,16 @@ test("compare TOP15 rates for the same graded races and count older results only
   assert.equal(result.missing_pay, 1);
   assert.equal(result.field_changed, 1);
 });
+
+test("resolve an immutable publication and tolerate blocked or invalid revision responses", async () => {
+  const { publicRevision } = await import("../boatrace/public-version.mjs");
+  const sha = "f".repeat(40);
+  const read = async url => {
+    assert.match(url, /commits\/race-records$/);
+    return { ok: true, text: async () => sha + "\n" };
+  };
+  assert.equal(await publicRevision("race-records", read), sha);
+  assert.equal(await publicRevision("jra-weights", async () => { throw Error("offline"); }), null);
+  assert.equal(await publicRevision("jra-weights", async () => ({ ok: false })), null);
+  assert.equal(await publicRevision("jra-weights", async () => ({ ok: true, text: async () => "../bad" })), null);
+});

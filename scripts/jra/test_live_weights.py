@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-from live_weights import current_start, due, needs_record, observation, publish, scheduled, watch_from
+from live_weights import check_card_publication, recovery_needed, current_start, due, needs_record, observation, publish, scheduled, watch_from
 
 
 DAY = "2026-12-20"
@@ -123,3 +123,27 @@ class TestRecordDispatch(unittest.TestCase):
             with patch("builtins.print") as log:
                 self.publish_mock(run)
             self.assertIn("::warning::", log.call_args.args[0])
+
+
+class TestCardRecovery(unittest.TestCase):
+    now = datetime.fromisoformat("2026-12-20T12:37:00+09:00")
+
+    def test_delayed_refresh_skips_duplicates(self):
+        old = "2026-12-20 08:07 JST"
+        self.assertTrue(recovery_needed(old, [], self.now))
+        self.assertFalse(recovery_needed("2026-12-20 11:08 JST", [], self.now))
+        self.assertTrue(recovery_needed("2026-12-20 11:07 JST", [], self.now))
+        for status, start in [("in_progress", "01:20"), ("queued", "01:20"), ("completed", "03:20")]:
+            job = {"status": status, "createdAt": DAY + "T" + start + ":00Z"}
+            self.assertFalse(recovery_needed(old, [job], self.now))
+
+    @patch("live_weights.subprocess.run")
+    @patch("live_weights.subprocess.check_output")
+    def test_recovery_requests_only_the_card_workflow(self, command, run):
+        command.side_effect = ["2026-12-20 08:07 JST", "[]", subprocess.TimeoutExpired("gh", 15)]
+        with patch("builtins.print") as log:
+            check_card_publication(DAY, self.now)
+            check_card_publication(DAY, self.now)
+            self.assertIn("warning", log.call_args.args[0])
+        run.assert_called_once_with(["gh", "workflow", "run", "jra-pipeline.yml", "--ref", "main",
+                                     "-f", "phase=racecard"], check=True, timeout=20)

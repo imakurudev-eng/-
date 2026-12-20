@@ -56,6 +56,16 @@ jobs:
           python -m unittest discover -s scripts -p test_race_records.py
           python -m unittest discover -s scripts -p test_record_coverage.py
           python -m unittest discover -s scripts -p test_outcome_retention.py
+      - name: Resolve the current weight publication without relying on CDN expiry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if revision=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/jra-weights" --jq '.object.sha') &&
+             [[ "$revision" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "WEIGHTS_REVISION=$revision" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Weight branch revision unavailable. Using the public branch URL."
+          fi
       - name: Publish forecasts before scoring
         env:
           TRIGGER: ${{ inputs.trigger }}
