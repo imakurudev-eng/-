@@ -919,7 +919,6 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
             entries, finish = join
             if sum(f[4] is not None for f in finish.values()) < 2:
                 counters["without_exhibition"] += 1
-                continue
             grade = meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries])
             p_rec = json.loads(p_raw) if p_raw else None
             if p_rec:
@@ -963,7 +962,7 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                 for ti, col in enumerate(TARGET_VARYING_COLS):
                     x_t[n_valid, bi, 0, ti] = row1[col]
                     x_t[n_valid, bi, 1, ti] = row2[col]
-            if snapshots and promotion_start <= iso < cutoff:
+            if snapshots and promotion_start <= iso:
                 race_key = (iso, jcd, rno)
                 deadline = jst_deadline_utc(iso, program.get("deadline"))
                 b_rows = snapshots["B"].get(race_key, ())
@@ -982,18 +981,24 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None):
                                 for i, r in enumerate(card)]
                     pre_grade = meet_grade(before["title"], [fan.racer(r[1], r[0], iso)[2] for r in card])
                     state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], meta) for r in card]
-                    verified.append((n_valid, np.asarray(race_features(captured, state, use_exhibition=True), dtype=np.float32),
-                                     effective_live_courses(captured)))
+                    pre_ext, _, pre_meta = unpack_enrichment(card, {"cl": before["deadline"]}, rno=rno)
+                    pre_slots = [[*slot[:3], None, *slot[4:10], pre_ext[i], None] for i, slot in enumerate(captured)]
+                    for i, entry in enumerate(card):
+                        pre_ext[i][8] = fan.age_at(entry[1], iso)
+                    pre_state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], pre_meta) for r in card]
+                    pre_rows = np.asarray(race_features(pre_slots, pre_state, use_exhibition=False), dtype=np.float64)
+                    live_rows = (np.asarray(race_features(captured, state, use_exhibition=True), dtype=np.float64)
+                                 if sum(slot[3] is not None for slot in captured) >= 3 else None)
+                    verified.append((n_valid, pre_rows, effective_live_courses(captured), live_rows))
             labels[n_valid] = [finish[r[1]][2] if isinstance(finish[r[1]][2], int) else 7 for r in entries]
             dates.append(iso)
             pv_courses[n_valid] = effective_live_courses(slots)
             n_valid += 1
             if iso >= cutoff and jcd not in examples and len(examples) < 5:
                 examples[jcd] = (slots, contexts)
-        # Frozen holdout state. Even earlier holdout labels cannot change a test feature.
-        if iso < cutoff:
-            for jcd, result in results:
-                history.add(fan, day, jcd, result)
+        # Evaluation reproduces production: freeze within the race day and roll only afterward.
+        for jcd, result in results:
+            history.add(fan, day, jcd, result)
     x_compact = CompactFeatureTensor(x0[:n_valid], x_t[:n_valid])
     labels_out = labels[:n_valid]
     pv_out = pv_courses[:n_valid]
@@ -1466,6 +1471,8 @@ def evaluate_boat_promotion(
     cutoff,
     *,
     min_races=1500,
+    live_rows=None,
+    min_live=500,
 ):
     """Compare incumbent Champion vs Challenger on strictly mutually-untouched same-race window."""
     if champion_model["as_of"] > candidate_model["as_of"]:
@@ -1499,21 +1506,25 @@ def evaluate_boat_promotion(
             details,
         )
 
-    promo_rows = _mask_to_rows(promo_mask)
+    promo_rows = np.flatnonzero(promo_mask)
     x_p = x.slice_rows(promo_rows) if isinstance(x, CompactFeatureTensor) else x[promo_rows]
-    live_count = int(np.sum(live_fraction(_exh_present_count(x_p)) > 0))
+    kept_live = [i for i in promo_rows if live_rows is not None and live_rows[i] is not None]
+    live_count = len(kept_live)
     details["n_live"] = live_count
-    if live_count < min_races:
-        return False, f"hold_insufficient_live_inputs ({live_count}R < {min_races}R)", details
-    y_p = place[promo_rows]
-    d_p = dates[promo_rows]
-    c_p = pv_courses[promo_rows]
-    details["window"] = [str(d_p[0]), str(d_p[-1])]
+    details["live_status"] = "strict" if live_count >= min_live else "monitoring"
+    details["window"] = [str(dates[promo_rows[0]]), str(dates[promo_rows[-1]])]
 
     failures = []
     for mode in ("pre", "live"):
-        ch = score_boat_model(champion_model, x_p, y_p, c_p, mode)
-        ca = score_boat_model(candidate_model, x_p, y_p, c_p, mode)
+        if mode == "pre":
+            x_mode, active = x_p, promo_rows
+        elif kept_live:
+            x_mode, active = np.asarray([live_rows[i] for i in kept_live]), kept_live
+        else:
+            continue
+        y_p, d_p, c_p = place[active], dates[active], pv_courses[active]
+        ch = score_boat_model(champion_model, x_mode, y_p, c_p, mode)
+        ca = score_boat_model(candidate_model, x_mode, y_p, c_p, mode)
         win_ci = rank.loss_interval(ca["win_loss"] - ch["win_loss"], d_p)
         tri_ci = rank.loss_interval(ca["tri_loss"] - ch["tri_loss"], d_p)
 
@@ -1532,6 +1543,8 @@ def evaluate_boat_promotion(
             "cand_top15_gap": round(ca_t15_gap, 6),
         }
 
+        if mode == "live" and live_count < min_live:
+            continue
         if ca_w["log_loss"] - ch_w["log_loss"] > 0.0015 or win_ci[0] > 0:
             failures.append(f"{mode}.win_ll({ca_w['log_loss']:.5f}>{ch_w['log_loss']:.5f},ci={win_ci})")
         if ca_w["ece"] > 0.012 or ca_w["ece"] - ch_w["ece"] > 0.004:
@@ -1545,20 +1558,21 @@ def evaluate_boat_promotion(
 
     if failures:
         return False, "regression_guard: " + "; ".join(failures), details
-    lv = details["modes"]["live"]
-    return True, f"promoted_independent ({n_promo}R live_3t={lv['cand_3t_ll']:.5f} vs {lv['champ_3t_ll']:.5f})", details
+    pre = details["modes"]["pre"]
+    return True, (f"promoted_independent ({n_promo}R pre_3t={pre['cand_3t_ll']:.5f} "
+                  f"vs {pre['champ_3t_ll']:.5f}; live={details['live_status']}:{live_count})"), details
 
 
 def train(db, fan, champion_eval=None, champion_model=None):
     first, last = db.execute("SELECT MIN(race_date),MAX(race_date) FROM ingested WHERE kind='K'").fetchone()
     if first is None:
         raise RuntimeError("History is empty")
-    cutoff = (date.fromisoformat(last) - timedelta(days=59)).isoformat()
-    start = date.fromisoformat(cutoff)
-    promo_start = (start - timedelta(days=30)).isoformat()
-    validation = (start - timedelta(days=60)).isoformat()
-    calibration = (start - timedelta(days=90)).isoformat()
-    base_end = (start - timedelta(days=120)).isoformat()
+    start = date.fromisoformat(last) + timedelta(days=1)
+    cutoff = (start - timedelta(days=30)).isoformat()
+    promo_start = cutoff
+    validation = (start - timedelta(days=45)).isoformat()
+    calibration = (start - timedelta(days=75)).isoformat()
+    base_end = (start - timedelta(days=90)).isoformat()
     x, place, dates, pv_courses, counts, examples, verified = dataset(db, fan, cutoff, base_end, promo_start)
     # Release FanHistory lookup caches now that feature extraction is complete.
     fan.term_totals.cache_clear()
@@ -1566,7 +1580,7 @@ def train(db, fan, champion_eval=None, champion_model=None):
     gc.collect()
     train_mask, test_mask = dates < base_end, dates >= cutoff
     if train_mask.sum() < 1000 or test_mask.sum() < 1000:
-        raise RuntimeError("Insufficient paired races for the fixed 60-day test")
+        raise RuntimeError("Insufficient paired races for the 30-day evaluation")
     print(f"BOATRATE v6 ({len(FEATURES)} features): {len(dates):,} races ({first}..{last}) | "
           f"train={train_mask.sum():,} test={test_mask.sum():,} | tide={counts['with_tide']:,}", flush=True)
     train_rows, test_rows = _mask_to_rows(train_mask), _mask_to_rows(test_mask)
@@ -1895,13 +1909,15 @@ def train(db, fan, champion_eval=None, champion_model=None):
             champion_model.get("features") != model["features"] or champion_model.get("prior") != model["prior"]
         ):
             promoted, guard_reason = False, "hold_incompatible_champion"
+        elif test_mask.sum() < 3500:
+            promoted, guard_reason = False, f"hold_insufficient_independent_total ({test_mask.sum()}R < 3500R)"
         else:
             indices = np.array([row[0] for row in verified], dtype=np.intp)
-            eligible_x = np.asarray([row[1] for row in verified], dtype=np.float32)
+            eligible_x = np.asarray([row[1] for row in verified], dtype=np.float64)
             eligible_courses = np.asarray([row[2] for row in verified], dtype=np.int64)
             promoted, guard_reason, promo_details = evaluate_boat_promotion(
                 champion_model, model, eligible_x, place[indices], dates[indices],
-                eligible_courses, cutoff
+                eligible_courses, start.isoformat(), live_rows=[row[3] for row in verified]
             )
             if promoted:
                 model["promotion_used_until"] = promo_details["window"][1]

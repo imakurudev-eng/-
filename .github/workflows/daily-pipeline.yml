@@ -47,6 +47,8 @@ on:
       - 'scripts/train_models.py'
       - 'scripts/rank_model.py'
       - 'scripts/verify_parity.mjs'
+      - 'scripts/verify_boat_real_parity.py'
+      - 'scripts/boat_parity_inputs.mjs'
       - 'scripts/jra/**'
       - 'scripts/stage_web_assets.sh'
       - 'scripts/stage_venues.py'
@@ -190,6 +192,7 @@ jobs:
         run: |
           python -m pip install -r scripts/requirements.txt
           python scripts/train_models.py --champion-eval boatrace/data/model_eval.json
+          python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/candidate-real" --model .work/model_params.json
           python scripts/export_web_json.py
           python scripts/update_eval_history.py
       # GitHub sometimes starts the 23:45 JST job several hours late.
@@ -310,6 +313,7 @@ jobs:
           python -m unittest discover -s scripts -p test_model_parity.py
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
+          python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/deployed-real"
           if [ -f jra/data/model_params.json ]; then
             node --check jra/app.js
             node --check jra/race-model.mjs
