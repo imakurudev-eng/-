@@ -169,14 +169,36 @@ def season(day):
     return SEASONS[(day.month % 12) // 3]
 
 
-def meet_grade(title, genders):
-    if re.search(r"\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|ボートレースメモリアル|ボートレースクラシック|グランドチャンピオン|チャレンジカップ|ボートレースオールスター", title, re.I):
+def meet_grade(title, genders, grade_number=None):
+    if grade_number == 1:
         return "SG"
-    if re.search(r"G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズチャンピオン", title, re.I):
+    if grade_number in (2, 6):
         return "G1"
-    if re.search(r"女子|レディース|オールレディース|ヴィーナス|クイーンズ", title) or genders == ["F"] * 6:
+    if re.search(r"\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|ボートレースメモリアル|ボートレースクラシック|グランドチャンピオン|チャレンジカップ|ボートレースオールスター", title or "", re.I):
+        return "SG"
+    if re.search(r"G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズチャンピオン", title or "", re.I):
+        return "G1"
+    if re.search(r"女子|レディース|オールレディース|ヴィーナス|クイーンズ", title or "") or genders == ["F"] * 6:
         return "women"
     return "general"
+
+
+def resolve_grade_p(grade_number, grade="general"):
+    if grade_number in (1, 2, 6):
+        return 1.0
+    if grade_number in (3, 4):
+        return 0.5
+    if grade_number is None:
+        return 1.0 if grade in ("SG", "G1") else 0.0
+    return 0.0
+
+
+def resolve_ext_weight_age(model_version, has_openapi, openapi_weight, openapi_age, b_weight, b_age, fan_age):
+    if model_version >= 7 and (b_weight is not None or b_age is not None):
+        return b_weight, (b_age if b_age is not None else fan_age)
+    if has_openapi:
+        return openapi_weight, (openapi_age if openapi_age is not None else fan_age)
+    return None, fan_age
 
 
 def is_high_class_subtitle(sub):
@@ -850,15 +872,15 @@ def load_tides(db):
     }
 
 
-def unpack_enrichment(entries, p_rec, rno=6, t_arr=None):
+def unpack_enrichment(entries, p_rec, rno=6, t_arr=None, *, grade="general", model_version=6, age_lookup=None):
     """Align strictly pre-race kind='P' enrichment + kind='T' tide + B-file class to sorted entries."""
     cl_str = p_rec.get("cl") if p_rec else None
     cl_hr = int(cl_str[:2]) if (cl_str and len(cl_str) >= 2 and cl_str[:2].isdigit()) else 14
     is_night = 1.0 if cl_hr >= 18 else 0.0
     is_morn = 1.0 if cl_hr <= 11 else 0.0
     rno_norm = (rno - 6.5) / 5.5
-    gp_raw = p_rec.get("g") if p_rec else 5
-    grade_p = 1.0 if gp_raw in (1, 2, 6) else (0.5 if gp_raw in (3, 4) else 0.0)
+    gp_raw = p_rec.get("g") if p_rec else None
+    grade_p = resolve_grade_p(gp_raw, grade)
     if t_arr and 0 <= cl_hr < 24 and t_arr[cl_hr] is not None:
         tlv = round(float(t_arr[cl_hr]), 4)
         h_prev = max(0, cl_hr - 1)
@@ -872,17 +894,29 @@ def unpack_enrichment(entries, p_rec, rno=6, t_arr=None):
     for r in entries:
         cls_ord = CLASS_MAP.get(r[3], -0.33)
         pb = p_by_reg.get(r[1])
+        b_age = r[13] if len(r) >= 15 else None
+        b_weight = r[14] if len(r) >= 15 else None
+        fan_age = age_lookup(r[1]) if age_lookup is not None else None
+        ext_w, ext_a = resolve_ext_weight_age(
+            model_version,
+            pb is not None,
+            pb[3] if pb else None,
+            pb[2] if pb else None,
+            b_weight,
+            b_age,
+            fan_age,
+        )
         if pb:
-            exts.append([pb[4], pb[5], pb[6], pb[7], pb[8], pb[9], pb[10], pb[3], pb[2], cls_ord])
+            exts.append([pb[4], pb[5], pb[6], pb[7], pb[8], pb[9], pb[10], ext_w, ext_a, cls_ord])
             pvs.append([pb[11], pb[12], pb[14], pb[15], pb[16], pb[17]])
         else:
-            exts.append([None, None, None, None, None, None, None, None, None, cls_ord])
+            exts.append([None, None, None, None, None, None, None, ext_w, ext_a, cls_ord])
             pvs.append(None)
     pv_env = (p_rec.get("pv") if p_rec else None) or [None] * 6
     race_meta = [
-        is_high_class_subtitle(p_rec.get("sub")) if p_rec else 0,
+        is_high_class_subtitle(p_rec.get("sub")) if (p_rec and p_by_reg) else 0,
         pv_env[0], pv_env[1], pv_env[2], pv_env[5],
-        tlv, tslp, is_night, is_morn, round(rno_norm, 6), grade_p,
+        tlv, tslp, is_night, is_morn, rno_norm, grade_p,
     ]
     return exts, pvs, race_meta
 
@@ -930,14 +964,19 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                 rating_updates.append((jcd, entries, finish))
             if sum(f[4] is not None for f in finish.values()) < 2:
                 counters["without_exhibition"] += 1
-            grade = meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries])
             p_rec = json.loads(p_raw) if p_raw else None
             if p_rec:
                 counters["with_enrichment"] += 1
+            grade = meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries],
+                               grade_number=p_rec.get("g") if p_rec else None)
             t_arr = tides.get((iso, jcd))
             if t_arr:
                 counters["with_tide"] += 1
-            exts, pvs, race_meta = unpack_enrichment(entries, p_rec, rno=rno, t_arr=t_arr)
+            age_fn = lambda reg, _iso=iso: fan.age_at(reg, _iso)
+            exts, pvs, race_meta = unpack_enrichment(
+                entries, p_rec, rno=rno, t_arr=t_arr,
+                grade=grade, model_version=version, age_lookup=age_fn,
+            )
             slots = [
                 [r[0], r[0], r[5], finish[r[1]][4], r[7], r[9], r[10], r[11], r[12], r[8], exts[i], pvs[i]]
                 for i, r in enumerate(entries)
@@ -947,22 +986,25 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
             # Deterministically mask partial exhibition / beforeinfo / ext-program in training
             # so manual browser inputs stay accurately calibrated.
             if tracker:
-                supplemental = ratings.race_features(entries, program.get("header", ""),
+                live_header = program.get("header") or (p_rec.get("sub") if p_rec else "") or ""
+                supplemental = ratings.race_features(entries, live_header,
                     lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day),
                     mask_motor=iso < base_end and n_valid % 10 == 0)
                 for i, slot in enumerate(slots):
-                    entry = entries[i]
-                    if len(entry) >= 15:
-                        slot[10][7:9] = [entry[14], entry[13]]
                     slot.append(supplemental[i])
                 if iso < base_end and n_valid % 2 == 0:
                     # Train on the same B-only context available before any preview publication.
-                    ext_b, _, meta_b = unpack_enrichment(entries, {"cl": program.get("deadline")}, rno)
-                    for i, slot in enumerate(slots):
-                        ext_b[i][7:9] = slot[10][7:9] if len(entries[i]) >= 15 else [None, fan.age_at(entries[i][1], iso)]
-                    only_b = [[*slot[:3], None, *slot[4:10], ext_b[i], None, slot[12]]
+                    b_grade = meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries])
+                    ext_b, _, meta_b = unpack_enrichment(
+                        entries, {"cl": program.get("deadline")}, rno,
+                        grade=b_grade, model_version=version, age_lookup=age_fn,
+                    )
+                    b_sup = ratings.race_features(entries, program.get("header", ""),
+                        lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day),
+                        mask_motor=iso < base_end and n_valid % 10 == 0)
+                    only_b = [[*slot[:3], None, *slot[4:10], ext_b[i], None, b_sup[i]]
                               for i, slot in enumerate(slots)]
-                    context_b = [history.context(fan, day, jcd, r[1], grade, r[0], r[0], meta_b) for r in entries]
+                    context_b = [history.context(fan, day, jcd, r[1], b_grade, r[0], r[0], meta_b) for r in entries]
                     alternate = np.asarray(race_features(only_b, context_b, use_exhibition=False), dtype=np.float64)
                     pre_alternatives[n_valid] = (alternate[:, 0, :], alternate[:, 1:, TARGET_VARYING_COLS])
             if iso < base_end:
@@ -1005,26 +1047,33 @@ def dataset(db, fan, cutoff, base_end, promotion_start=None, *, version=6):
                     # No same-race result fields enter this replay, including K exhibition times.
                     card = before["boats"]
                     pre_info = {**(preview or {}), "cl": before["deadline"]}
-                    ext, pv, meta = unpack_enrichment(card, pre_info, rno=rno, t_arr=tide)
+                    live_grade = meet_grade(
+                        before["title"], [fan.racer(r[1], r[0], iso)[2] for r in card],
+                        grade_number=preview.get("g") if preview else None,
+                    )
+                    ext, pv, meta = unpack_enrichment(
+                        card, pre_info, rno=rno, t_arr=tide,
+                        grade=live_grade, model_version=version, age_lookup=age_fn,
+                    )
                     exhibit = {b[1]: b[13] for b in preview["b"]} if preview else {}
                     captured = [[r[0], r[0], r[5], exhibit.get(r[1]), r[7], r[9], r[10], r[11], r[12], r[8], ext[i], pv[i]]
                                 for i, r in enumerate(card)]
+                    state = [history.context(fan, day, jcd, r[1], live_grade, r[0], r[0], meta) for r in card]
                     pre_grade = meet_grade(before["title"], [fan.racer(r[1], r[0], iso)[2] for r in card])
-                    state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], meta) for r in card]
-                    pre_ext, _, pre_meta = unpack_enrichment(card, {"cl": before["deadline"]}, rno=rno)
+                    pre_ext, _, pre_meta = unpack_enrichment(
+                        card, {"cl": before["deadline"]}, rno=rno,
+                        grade=pre_grade, model_version=version, age_lookup=age_fn,
+                    )
                     pre_slots = [[*slot[:3], None, *slot[4:10], pre_ext[i], None] for i, slot in enumerate(captured)]
-                    for i, entry in enumerate(card):
-                        pre_ext[i][8] = fan.age_at(entry[1], iso)
                     pre_state = [history.context(fan, day, jcd, r[1], pre_grade, r[0], r[0], pre_meta) for r in card]
                     if tracker:
-                        supplemental = ratings.race_features(card, before.get("header", ""),
+                        pre_sup = ratings.race_features(card, before.get("header", ""),
                             lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day))
-                        for i, (entry, pre_slot, live_slot) in enumerate(zip(card, pre_slots, captured)):
-                            if len(entry) >= 15:
-                                pre_slot[10][7:9] = [entry[14], entry[13]]
-                                live_slot[10][7:9] = pre_slot[10][7:9]
-                            pre_slot.append(supplemental[i])
-                            live_slot.append(supplemental[i])
+                        live_sup = ratings.race_features(card, before.get("header") or (preview.get("sub") if preview else "") or "",
+                            lambda reg: fan.racer(reg, 1, iso)[2], tracker.racer, lambda no: tracker.motor(jcd, no, day))
+                        for i, (pre_slot, live_slot) in enumerate(zip(pre_slots, captured)):
+                            pre_slot.append(pre_sup[i])
+                            live_slot.append(live_sup[i])
                     pre_rows = np.asarray(race_features(pre_slots, pre_state, use_exhibition=False), dtype=np.float64)
                     live_rows = (np.asarray(race_features(captured, state, use_exhibition=True), dtype=np.float64)
                                  if sum(slot[3] is not None for slot in captured) >= 3 else None)

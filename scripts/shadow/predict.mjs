@@ -2,8 +2,9 @@
 import fs from 'node:fs'
 import {predictRace as frozenBoat} from '../../boatrace/frozen/race-model-v6.mjs'
 import {motorDayResets, ratingFeatures} from '../../boatrace/ratings.mjs'
+import {HIGH_CLASS_RE, resolveExtWeightAge, resolveGradeP, resolveRaceGrade} from '../../boatrace/live-race.mjs'
 import {CLASS_MAP, assembleModelContext, predictRace as boat} from '../../boatrace/race-model.mjs'
-import {COND_CODE, GRADE_ORD, SEX_CODE, SURF_CODE, logPrizeVal, predictRace as turf} from '../../jra/race-model.mjs'
+import {COND_CODE, GRADE_ORD, SEX_CODE, SURF_CODE, logPrizeVal, predictRace as turf} from '../../jra/frozen/race-model-v3.mjs'
 
 const {app, races, candidate} = JSON.parse(fs.readFileSync(0, 'utf8'))
 const read = name => JSON.parse(fs.readFileSync(app+'/data/'+name+'.json'))
@@ -39,12 +40,13 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,froz
   const season = ['winter','spring','summer','autumn'][Math.floor(Number(day.slice(5,7))%12/3)]
   const hour = Number(clock.slice(0,2))
   const env = preview?.pv ?? []
-  const g = preview?.g
-  const meta = [+(!!preview && /優勝|準優|ドリーム|選抜|特選|特別/.test(preview.sub)),
+  const g = preview?.g ?? null
+  const effGrade = g === 1 ? 'SG' : ([2, 6].includes(g) ? 'G1' : grade)
+  const meta = [+(!!preview && HIGH_CLASS_RE.test(preview.sub || '')),
     env[0]??null,env[1]??null,env[2]??null,env[5]??null,0,0,+(hour>=18),+(hour<=11),
-    (number-6.5)/5.5,preview ? ([1,2,6].includes(g) ? 1 : [3,4].includes(g) ? .5 : 0) : +['SG','G1'].includes(grade)]
+    (number-6.5)/5.5,resolveGradeP(g, effGrade)]
   const ratings = targetModel.version === 7 ?
-    ratingFeatures(entries, header, id => racers.get(id)?.[5], features, venue,
+    ratingFeatures(entries, header || preview?.sub || '', id => racers.get(id)?.[5], features, venue,
       motorDayResets(features, venue, day, table?.date === day ? table.venues[venue]?.flatMap(r => r[3]) : null)) : null
   const slots = [], ctx = [], missing = []
   for (const e of entries) {
@@ -57,16 +59,21 @@ function boatPre({day,venue,number,entries,grade,clock,ids,board_only=false,froz
       features:features.racers[id],recent:features.recent[id],tactical:features.tactical[id]} : {reg:id}
     const pb = preview?.b[frame - 1]
     const level = (frozen_grade ? CLASS_MAP[a?.[4]] : CLASS_MAP[e[3]] ?? CLASS_MAP[a?.[4]]) ?? -.33
-    const ext = pb ? [pb[4],pb[5],pb[6],pb[7],pb[8],pb[9],pb[10],pb[3],pb[2],level] :
-      [...Array(8).fill(null), a?.[6]??null, level]
-    if (targetModel.version === 7 && e.length >= 15) {
-      ext[7] = e[14]
-      ext[8] = e[13]
-    }
+    const [extWeight, extAge] = resolveExtWeightAge({
+      modelVersion: targetModel.version ?? 6,
+      hasOpenApiProgram: Boolean(pb),
+      openapiWeight: pb?.[3] ?? null,
+      openapiAge: pb?.[2] ?? null,
+      bWeight: e.length >= 15 ? (e[14] ?? null) : null,
+      bAge: e.length >= 15 ? (e[13] ?? null) : null,
+      fanAge: a?.[6] ?? null,
+    })
+    const ext = pb ? [pb[4],pb[5],pb[6],pb[7],pb[8],pb[9],pb[10],extWeight,extAge,level] :
+      [...Array(7).fill(null), extWeight, extAge, level]
     const pv = pb ? [pb[11],pb[12],pb[14],pb[15],pb[16],pb[17]] : null
     slots.push([frame,frame,e[5],pb?.[13]??null,e[7],e[9],e[10],e[11],e[12],e[8],ext,pv,
       ...(ratings ? [ratings[frame - 1]] : [])])
-    ctx.push(assembleModelContext(r,stadium,frame,frame,season,grade,null,null,
+    ctx.push(assembleModelContext(r,stadium,frame,frame,season,effGrade,null,null,
       local[id]?.[venue],a?.[3]===branches[Number(venue)-1],direct.counts[id]?.[venue]?.[frame-1],meta))
   }
   const tickets = (frozen_grade ? frozenBoat : boat)(targetModel,slots,ctx).trifecta.map(([code,p])=>[...code.split('-').map(x=>Number(x)-1),p])

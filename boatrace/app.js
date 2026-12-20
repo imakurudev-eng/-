@@ -4,7 +4,7 @@ import { publicRevision } from "./public-version.mjs?v=2";
 import { venueData } from "./venue-data.mjs?v=20261219-3";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-4";
+import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -745,12 +745,8 @@ function getSlotRacer(slot) {
   return racer || { reg: slot.reg, name: `登録番号 ${slot.reg}`, grade: "—" };
 }
 
-function raceGrade(title, racers) {
-  if (/\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|ボートレースメモリアル|ボートレースクラシック|グランドチャンピオン|チャレンジカップ|ボートレースオールスター/i.test(title)) return "SG";
-  if (/G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズチャンピオン/i.test(title)) return "G1";
-  if (/女子|レディース|オールレディース|ヴィーナス|クイーンズ/.test(title) ||
-      racers.every(racer => racer.gender === "F")) return "women";
-  return "general";
+function raceGrade(title, racers, gradeNumber = null) {
+  return resolveRaceGrade(title, racers.map(r => r.gender), gradeNumber);
 }
 
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave, raceMeta) {
@@ -1099,12 +1095,14 @@ function renderRaceSimulation() {
 
   const racers = appState.raceSlots.map(getSlotRacer);
   const pvRace = activeR?.preview;
+  const hasOpenApiProgram = Boolean(activeR?.hasOpenApiProgram);
   const sub = activeR?.subtitle || "";
-  const isHighClass = /優勝|準優|ドリーム|選抜|特選|特別/.test(sub) ? 1 : 0;
+  const isHighClass = hasOpenApiProgram && HIGH_CLASS_RE.test(sub) ? 1 : 0;
   const currentCards = OFFICIAL_TODAY_RAW?.date === ACTIVE_RACE?.date ?
     OFFICIAL_TODAY_RAW?.venues?.[ACTIVE_RACE?.jcd] : null;
   const cardHeader = currentCards?.find(r => r[0] === activeR?.rno)?.[4] ??
-    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno];
+    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno] ??
+    activeR?.header;
   const motorResets = MODEL?.version === 7 ?
     motorDayResets(BOAT_FEATURES, stadium.jcd, ACTIVE_RACE?.date, currentCards?.flatMap(r => r[3])) : null;
   const currentRatings = MODEL?.version === 7 ? ratingFeatures(appState.raceSlots.map((s, i) =>
@@ -1112,10 +1110,19 @@ function renderRaceSimulation() {
     cardHeader || activeR?.subtitle || "", reg => racerById.get(reg)?.gender, BOAT_FEATURES, stadium.jcd, motorResets) : null;
   const slots = appState.raceSlots.map((s, i) => {
     const clsOrd = CLASS_MAP[racers[i].grade] ?? -0.33;
+    const [extWeight, extAge] = resolveExtWeightAge({
+      modelVersion: MODEL?.version ?? 6,
+      hasOpenApiProgram,
+      openapiWeight: s.weight ?? null,
+      openapiAge: s.age ?? null,
+      bWeight: s.bWeight ?? null,
+      bAge: s.bAge ?? null,
+      fanAge: racers[i].age ?? null,
+    });
     const ext = [
       s.flying ?? null, s.late ?? null, s.avgSt ?? null,
       s.natTop3 ?? null, s.locTop3 ?? null, s.motorTop3 ?? null,
-      s.hullTop3 ?? null, s.weight ?? null, s.age ?? racers[i].age ?? null,
+      s.hullTop3 ?? null, extWeight, extAge,
       clsOrd,
     ];
     const hasExt = ext.some(v => v !== null);
@@ -1145,7 +1152,7 @@ function renderRaceSimulation() {
   const fastest = fraction > 0 ? Math.min(...times) : null;
   const weather = inputValue(document.getElementById("race-wind-speed"));
   const wave = inputValue(document.getElementById("race-wave-height"));
-  const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers);
+  const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers, activeR?.gradeNumber ?? null);
   const legacyWind = appState.raceWind ? WIND_VALUES[Object.keys(DATA.wind).indexOf(appState.raceWind)] : null;
   const hasMatchEnv = ACTIVE_ENV?.tide && ACTIVE_RACE?.jcd === stadium.jcd;
   const tideLv = hasMatchEnv ? (ACTIVE_ENV.tide.levelAtHour ?? 0) : 0;
@@ -1155,8 +1162,7 @@ function renderRaceSimulation() {
   const isNight = clHr >= 18 ? 1 : 0;
   const isMorn = clHr <= 11 ? 1 : 0;
   const rnoNorm = activeR?.rno != null ? (activeR.rno - 6.5) / 5.5 : 0;
-  const gNum = activeR?.gradeNumber;
-  const gradeP = [1, 2, 6].includes(gNum) ? 1.0 : ([3, 4].includes(gNum) ? 0.5 : (grade === "SG" || grade === "G1" ? 1.0 : 0.0));
+  const gradeP = resolveGradeP(activeR?.gradeNumber ?? null, grade);
   const raceMeta = [
     isHighClass,
     weather ?? pvRace?.windSpeed ?? null,
@@ -1855,6 +1861,8 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       avgSt: b.avgSt,
       age: b.age,
       weight: b.weight,
+      bAge: b.bAge ?? null,
+      bWeight: b.bWeight ?? null,
       natWr: b.natWr,
       natTop2: b.natTop2,
       natTop3: b.natTop3,
