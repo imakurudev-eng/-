@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from race_records import settle_day, weight_feed, tally
+from urllib.error import HTTPError
+
+from race_records import settle_day, weight_feed, tally, verified_files, public_bytes
 
 
 class CoverageTest(unittest.TestCase):
@@ -54,8 +56,34 @@ class CoverageTest(unittest.TestCase):
         daily = json.loads((self.ledger / "jra" / (self.day + ".json")).read_bytes())
         self.assertEqual((len(daily["missing"]), len(daily["races"])), (2, 0))
 
-    def test_outage_and_normal_day_change(self):
-        with patch("race_records.url_bytes", side_effect=[TimeoutError(), b"[]",
+    def test_later_outage_cannot_change_a_closed_race(self):
+        self.write(1, "pre")
+        self.write(2, "pre")
+        for run, reason in [(1, "late"), (2, "version_mismatch")]:
+            file = self.folder / f"{run}-1.json"
+            meta = json.loads(file.read_bytes())
+            meta.update(forecasts={}, targets=["06-2"], reasons={"06-2": reason}, seen=self.day + f"T00:0{run}:00Z")
+            file.write_text(json.dumps(meta))
+        self.assertEqual(self.settle()["reasons"], {"late": 1})
+
+    @patch("race_records.time.sleep")
+    def test_retry_temporary_errors_but_respect_rate_limits(self, sleep):
+        def error(code):
+            return HTTPError("https://example.org", code, "test", {}, None)
+        with patch("race_records.url_bytes", side_effect=[error(503), b"ok", error(429)]) as fetch:
+            self.assertEqual(public_bytes("example"), b"ok")
+            with self.assertRaises(HTTPError):
+                public_bytes("example")
+            self.assertEqual(fetch.call_count, 3)
+        sleep.assert_called_once_with(1)
+        reasons = {"06-2": "late"}
+        with patch("race_records.matching_pages", side_effect=error(503)):
+            self.assertEqual(verified_files("jra", [], reasons), {})
+        self.assertEqual(reasons["06-2"], "capture_failed")
+
+    @patch("race_records.time.sleep")
+    def test_outage_and_normal_day_change(self, _sleep):
+        with patch("race_records.url_bytes", side_effect=[TimeoutError(), TimeoutError(), b"[]",
                    b'{"date":"2026-12-19","races":{"old":1}}']):
             self.assertIsNone(weight_feed(self.day, {}))
             self.assertIsNone(weight_feed(self.day, {}))

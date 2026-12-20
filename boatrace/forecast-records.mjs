@@ -49,7 +49,9 @@ function valueRow(parent, label, value, cls = "") {
 }
 
 async function get(name) {
-  const response = await fetch(base + name, { signal: AbortSignal.timeout(10000), cache: "no-cache" });
+  // Raw GitHub can otherwise keep an earlier index for minutes even on reload.
+  const url = base + name + "?t=" + Math.floor(Date.now() / 60000);
+  const response = await fetch(url, { signal: AbortSignal.timeout(10000), cache: "no-store" });
   if (!response.ok) throw new Error("data unavailable");
   return response.json();
 }

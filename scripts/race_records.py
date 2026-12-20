@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -62,12 +63,25 @@ def url_bytes(url, headers=None):
         return response.read(12_000_001)
 
 
+def public_bytes(url):
+    """One bounded retry for temporary network failures, without masking rate limits."""
+    try:
+        return url_bytes(url)
+    except HTTPError as exc:
+        if exc.code not in (500, 502, 503, 504):
+            raise
+    except OSError:
+        pass
+    time.sleep(1)
+    return url_bytes(url)
+
+
 def matching_pages(app, names):
     hashes = {}
     for name in names:
         local = (ROOT / app / name).read_bytes()
         version = sha(local)
-        if url_bytes(PAGES + app + "/" + name + "?v=" + version[:16]) != local:
+        if public_bytes(PAGES + app + "/" + name + "?v=" + version[:16]) != local:
             raise ValueError(f"{app}/{name}: waiting for matching Pages publication")
         hashes[name] = version
     return hashes
@@ -134,7 +148,7 @@ def verified_files(app, names, reasons):
     except (OSError, ValueError) as exc:
         print(f"::warning::Pages verification deferred: {exc}", flush=True)
         for key in reasons:
-            reasons[key] = "version_mismatch"
+            reasons[key] = "version_mismatch" if isinstance(exc, ValueError) else "capture_failed"
         return {}
 
 
@@ -213,7 +227,7 @@ def jra_exclusion(card, day, now, latest_history):
 def weight_feed(day, hashes):
     # Same public feed as the browser. A fresh URL avoids missing a just-pushed observation.
     try:
-        raw = url_bytes(f"{WEIGHTS}?t={int(datetime.now(UTC).timestamp() * 1000)}")
+        raw = public_bytes(f"{WEIGHTS}?t={int(datetime.now(UTC).timestamp() * 1000)}")
         feed = json.loads(raw)
         if (not isinstance(feed, dict) or not isinstance(feed.get("date"), str)
                 or date.fromisoformat(feed["date"]) > date.fromisoformat(day)
@@ -518,10 +532,10 @@ def settle_day(ledger, app, path, cache, *, quick=False):
             if prefer:
                 selected[key] = (choice, group, forecast, meta, completed)
         for key, reason in reasons.items():
-            # Later polls often see a finished race. Keep the specific earlier failure.
-            priority = 3 if reason in ("record_late", "proof_missing") else (
-                1 if reason in ("late", "already_finished") else 2)
-            failures[key] = max(failures.get(key, (0,)), (priority, seen, reason))
+            # Preserve the first observed blocker. A network outage after a race has
+            # closed cannot have caused the miss. Proof failures take precedence.
+            priority = 2 if reason in ("record_late", "proof_missing") else 1
+            failures[key] = max(failures.get(key, (0,)), (priority, -seen.timestamp(), -meta["run"], -meta["attempt"], reason))
     if old_count != len(receipts):
         checked_write(proofs, receipts)
     outcomes = {}
