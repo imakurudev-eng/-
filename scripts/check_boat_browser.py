@@ -16,6 +16,7 @@ parser.add_argument(
     required=True,
     help="Pinned archive from verify_boat_real_parity.py",
 )
+parser.add_argument("--width", type=int, choices=(320, 390), default=390)
 args = parser.parse_args()
 root = args.site
 raw = json.loads(args.race_json.read_bytes())
@@ -40,7 +41,7 @@ with sync_playwright() as pw:
         args=["--no-sandbox"],
     )
     p = b.new_page(
-        viewport={"width": 390, "height": 844},
+        viewport={"width": args.width, "height": 844},
         timezone_id="Asia/Tokyo",
         is_mobile=True,
         ignore_https_errors=True,
@@ -117,7 +118,7 @@ with sync_playwright() as pw:
         "[document.documentElement.scrollWidth,document.querySelector('.site-header').getBoundingClientRect().height]"
     )
     print("mobile width and header", width, height)
-    assert width <= 390 and height <= 110
+    assert width <= args.width and height <= 110
     p.route(
         "**/generation/*/racer_features.json",
         lambda r: r.fulfill(json={"as_of": "2000-01-01"}),

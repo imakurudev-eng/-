@@ -2420,3 +2420,13 @@ tr.is-refund-row td {
   #view-race input:not([type=checkbox]), #view-race select { font-size: 16px; }
   #view-race .race-results-grid > * { min-width: 0; }
 }
+
+@media (max-width: 360px) {
+  .site-header .brand-name { font-size: 14px; }
+  .site-header .brand-mark { width: 30px; height: 30px; }
+  .site-header .header-actions { gap: 4px; }
+  .site-header .header-actions .chip-btn { padding-inline: 7px; }
+  .race-editor .toolbar { flex-wrap: wrap; }
+  .race-editor .env-controls { min-width: 0; width: 100%; }
+  #race-stadium-select { min-width: 0; width: 100%; }
+}
