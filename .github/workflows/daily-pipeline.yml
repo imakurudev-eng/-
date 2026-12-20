@@ -263,17 +263,17 @@ jobs:
               for attempt in 1 2 3; do
                 git reset --hard origin/main
                 python - <<'PY'
-                import json
-                import shutil
-                remote = "boatrace/data/today_races.json"
-                local = ".work/morning/today_races.json"
-                def revision(path):
-                    with open(path) as f:
-                        data = json.load(f)
-                    return data["date"], data["fetched_at"]
-                if revision(remote) > revision(local):
-                    shutil.copyfile(remote, local)
-                PY
+          import json
+          import shutil
+          remote = "boatrace/data/today_races.json"
+          local = ".work/morning/today_races.json"
+          def revision(path):
+              with open(path) as f:
+                  data = json.load(f)
+              return data["date"], data["fetched_at"]
+          if revision(remote) > revision(local):
+              shutil.copyfile(remote, local)
+          PY
                 python scripts/shadow/export_board.py --directory .work/morning
                 cp .work/morning/{today_races,program_scores}.json boatrace/data/
                 python scripts/check_web_size.py
