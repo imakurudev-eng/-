@@ -5,6 +5,6 @@
   "engines": {
     "boatrace/race-model.mjs": "acd1ec357281da9e1056b2963ce520f60b01af3936dd8a0ff81a35397b0f8dd2",
     "boatrace/ratings.mjs": "4af9bf9f023e1122a262fd5bacd9fa0d5599b7048fb4e46b472503ac91629b15",
-    "scripts/shadow/predict.mjs": "7a2f2ea6e143ac86ea4416cca78b896c8cf62df69fc3dc0b66f2dbd10ca1efb4"
+    "scripts/shadow/predict.mjs": "f94c48e1009051ca886baf1ba635a82eb4ad9d3f37a0f30de44929a309c4b818"
   }
 }

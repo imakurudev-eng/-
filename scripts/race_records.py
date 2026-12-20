@@ -633,9 +633,21 @@ def settle_day(ledger, app, path, cache, *, quick=False):
     return index
 
 
+def has_unsettled(summary):
+    """Return True when a day summary is missing or still has pending or unconfirmed payouts."""
+    if not summary:
+        return True
+    return any(
+        (summary.get(group) or {}).get("pending", 0) > 0
+        or (summary.get(group) or {}).get("missing_pay", 0) > 0
+        for group in ("official", "reference")
+    )
+
+
 def settle(ledger, day, *, quick=False, retry_day=None):
     cache = {}
     recent = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
+    unsettled_lookback = (date.fromisoformat(day) - timedelta(days=14)).isoformat()
     for app in APPS:
         folder = ledger / "observations" / app
         if not folder.is_dir():
@@ -647,9 +659,18 @@ def settle(ledger, day, *, quick=False, retry_day=None):
         for path in sorted(folder.iterdir()):
             if not path.is_dir() or path.name > day:
                 continue
-            if path.name == day or (not quick and (
-                    path.name >= recent or path.name == retry_day or path.name not in summaries)):
-                summaries[path.name] = settle_day(ledger, app, path, cache, quick=quick)
+            is_past = path.name < day
+            past_unsettled = is_past and path.name >= unsettled_lookback and has_unsettled(summaries.get(path.name))
+            should_settle = (
+                path.name == day
+                or path.name == retry_day
+                or past_unsettled
+                or (not quick and (path.name >= recent or path.name not in summaries))
+            )
+            if should_settle:
+                # Always fetch official outcomes for unsettled past days or explicit retries.
+                day_quick = quick and not past_unsettled and path.name != retry_day
+                summaries[path.name] = settle_day(ledger, app, path, cache, quick=day_quick)
         days = [summaries[d] for d in sorted(summaries, reverse=True)]
         if days != prior or not index.get("updated_at"):
             checked_write(index_path, {"updated_at": iso_now(), "days": days})

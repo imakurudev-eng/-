@@ -137,6 +137,44 @@ function parseHHMM(closedAt) {
   return m ? m[1].padStart(5, "0") : null;
 }
 
+export const HIGH_CLASS_RE = /優勝|準優|ドリーム|選抜|特選|特別/;
+
+export function resolveRaceGrade(title, genders = [], gradeNumber = null) {
+  if (gradeNumber === 1) return "SG";
+  if (gradeNumber === 2 || gradeNumber === 6) return "G1";
+  const text = String(title || "");
+  if (/\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|ボートレースメモリアル|ボートレースクラシック|グランドチャンピオン|チャレンジカップ|ボートレースオールスター/i.test(text)) return "SG";
+  if (/G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズチャンピオン/i.test(text)) return "G1";
+  if (/女子|レディース|オールレディース|ヴィーナス|クイーンズ/.test(text) ||
+      (genders.length === 6 && genders.every(g => g === "F"))) return "women";
+  return "general";
+}
+
+export function resolveGradeP(gradeNumber, grade) {
+  if ([1, 2, 6].includes(gradeNumber)) return 1.0;
+  if ([3, 4].includes(gradeNumber)) return 0.5;
+  if (gradeNumber == null) return (grade === "SG" || grade === "G1") ? 1.0 : 0.0;
+  return 0.0;
+}
+
+export function resolveExtWeightAge({
+  modelVersion = 6,
+  hasOpenApiProgram = false,
+  openapiWeight = null,
+  openapiAge = null,
+  bWeight = null,
+  bAge = null,
+  fanAge = null,
+}) {
+  if (modelVersion >= 7 && (bWeight != null || bAge != null)) {
+    return [bWeight ?? null, bAge ?? fanAge ?? null];
+  }
+  if (hasOpenApiProgram) {
+    return [openapiWeight ?? null, openapiAge ?? fanAge ?? null];
+  }
+  return [null, fanAge ?? null];
+}
+
 function modelGradeFromOpenApi(gradeNumber, title) {
   if (gradeNumber === 1) return "SG";
   if (gradeNumber === 2 || gradeNumber === 6) return "G1";
@@ -224,18 +262,26 @@ function parseResult(resObj) {
   };
 }
 
-function buildOfficialSeriesMap(officialToday) {
+function buildOfficialProgramMap(officialToday) {
   const map = new Map();
   if (!officialToday?.venues) return map;
   for (const [jcd, races] of Object.entries(officialToday.venues)) {
     const code = padJcd(jcd);
     for (const race of races) {
-      const [rno, , , boats] = race;
+      const [rno, , , boats, header] = race;
       const byFrame = new Map();
       for (const b of boats || []) {
-        byFrame.set(b[0], { reg: b[1], series: b[8] || "" });
+        byFrame.set(b[0], {
+          reg: b[1],
+          series: b[8] || "",
+          bAge: finiteOrNull(b[13]),
+          bWeight: finiteOrNull(b[14]),
+        });
       }
-      map.set(`${code}:${rno}`, byFrame);
+      map.set(`${code}:${rno}`, {
+        byFrame,
+        header: header || officialToday.headers?.[code]?.[rno] || "",
+      });
     }
   }
   return map;
@@ -246,7 +292,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
   if (!stadiumsObj || typeof stadiumsObj !== "object") return null;
 
   let detectedDate = null;
-  const officialSeries = officialToday?.date === requestedDate ? buildOfficialSeriesMap(officialToday) : new Map();
+  const officialPrograms = officialToday?.date === requestedDate ? buildOfficialProgramMap(officialToday) : new Map();
   const venues = {};
 
   const sortedStadiumKeys = Object.keys(stadiumsObj).sort((a, b) => Number(a) - Number(b));
@@ -270,7 +316,8 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
         (row.race_number == null || Number(row.race_number) === rno);
       const pv = belongs(r.preview) ? r.preview : null;
       const pvRacers = pv?.racers || {};
-      const seriesMap = officialSeries.get(`${jcd}:${rno}`);
+      const officialRace = officialPrograms.get(`${jcd}:${rno}`);
+      const seriesMap = officialRace?.byFrame;
 
       const boats = [];
       for (let frame = 1; frame <= 6; frame++) {
@@ -283,6 +330,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
           ? pvb.course_number
           : null;
         const previewExh = finiteOrNull(pvb?.exhibition_time);
+        const offBoat = seriesMap?.get(frame)?.reg === Number(b.number) ? seriesMap.get(frame) : null;
         boats.push({
           frame,
           course: frame,
@@ -292,6 +340,8 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
           branch: b.branch_number_source || "",
           age: finiteOrNull(b.age),
           weight: finiteOrNull(pvb?.weight) ?? finiteOrNull(b.weight),
+          bAge: offBoat?.bAge ?? null,
+          bWeight: offBoat?.bWeight ?? null,
           weightAdj: finiteOrNull(pvb?.weight_adjustment),
           flying: finiteOrNull(b.flying_count),
           late: finiteOrNull(b.late_count),
@@ -308,7 +358,7 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
           hullNo: finiteOrNull(b.boat_number),
           hullRate: finiteOrNull(b.boat_top_2_percent),
           hullTop3: finiteOrNull(b.boat_top_3_percent),
-          series: seriesMap?.get(frame)?.reg === Number(b.number) ? seriesMap.get(frame).series : "",
+          series: offBoat ? offBoat.series : "",
           previewCourse,
           previewExh: previewExh !== null && previewExh >= 5 && previewExh <= 9 ? previewExh : null,
           previewSt: pvb?.start_timing_source || null,
@@ -347,6 +397,8 @@ export function normalizeOpenApiDay(payload, requestedDate, { updatedAt = null, 
         deadline: parseHHMM(r.closed_at),
         title: r.title || "",
         subtitle: r.subtitle || "",
+        header: officialRace?.header || r.subtitle || "",
+        hasOpenApiProgram: true,
         dayLabel: r.day_number_source || "",
         gradeNumber: finiteOrNull(r.grade_number),
         gradeLabel: GRADE_LABEL[r.grade_number] || "一般",
@@ -411,8 +463,10 @@ export function normalizeOfficialToday(officialToday) {
         name: b[2],
         grade: b[3] || "—",
         branch: "",
-        age: finiteOrNull(b[13]),
-        weight: finiteOrNull(b[14]),
+        age: null,
+        weight: null,
+        bAge: finiteOrNull(b[13]),
+        bWeight: finiteOrNull(b[14]),
         weightAdj: null,
         flying: null,
         late: null,
@@ -438,11 +492,14 @@ export function normalizeOfficialToday(officialToday) {
         propeller: null,
         parts: [],
       }));
+      const raceHeader = header || officialToday.headers?.[jcd]?.[rno] || "";
       list.push({
         rno,
         deadline: deadline || null,
         title: title || "",
-        subtitle: header || officialToday.headers?.[jcd]?.[rno] || "",
+        subtitle: raceHeader,
+        header: raceHeader,
+        hasOpenApiProgram: false,
         dayLabel: "",
         gradeLabel: "",
         modelGrade: "",

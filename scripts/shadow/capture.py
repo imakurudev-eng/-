@@ -65,6 +65,8 @@ def check_pages(app, *, v7=False):
                 "racer_features",
             )
         ]
+        if v7:
+            files.append("ratings.mjs")
     hashes = {}
     partitioned = False
     if app == "boatrace":
@@ -77,6 +79,8 @@ def check_pages(app, *, v7=False):
     for name in files:
         if app == "boatrace" and name == "race-model.mjs" and not v7:
             path = "frozen/race-model-v6.mjs"
+        elif app == "jra" and name == "race-model.mjs":
+            path = "frozen/race-model-v3.mjs"
         else:
             path = name
         raw = (ROOT / app / path).read_bytes()

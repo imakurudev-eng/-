@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aggregate, coverage, filterDays } from "../boatrace/forecast-records.mjs";
+import { aggregate, coverage, coverageHeadline, filterDays, settledAggregate } from "../boatrace/forecast-records.mjs";
 
 test("a new JST day shifts the inclusive seven-day window without including future days", () => {
   const days = ["13", "14", "19", "20", "21"].map(day => ({ day: "2026-12-" + day }));
@@ -38,6 +38,29 @@ test("compare TOP15 rates for the same graded races and count older results only
   assert.equal(result.field_changed, 1);
 });
 
+test("settledAggregate exposes confirmed past-day ROI even while today has pending races", () => {
+  const selected = [
+    { day: "2026-12-21", official: { recorded: 144, graded: 0, stake: 0, confirmed_return: 0, pending: 144, missing_pay: 0 } },
+    { day: "2026-12-20", official: { recorded: 156, graded: 152, win: 80, top15: 100, stake: 228000, confirmed_return: 191560, pending: 0, missing_pay: 0 } },
+    { day: "2026-12-19", official: { recorded: 20, graded: 19, stake: 28500, confirmed_return: 20000, pending: 0, missing_pay: 1 } },
+  ];
+  const settled = settledAggregate(selected, "official");
+  assert.equal(settled.days, 1);
+  assert.equal(settled.from, "2026-12-20");
+  assert.equal(settled.to, "2026-12-20");
+  assert.equal(settled.graded, 152);
+  assert.equal(settled.stake, 228000);
+  assert.equal(settled.confirmed_return, 191560);
+});
+
+test("JRA coverage headline separates official deadline-confirmed records from reference records", () => {
+  const jraOnlyRef = coverageHeadline({ target: 35, official: 0, reference: 35 }, true);
+  assert.match(jraOnlyRef, /公式締切確認済み 0 \/ 35R（0\.00%）/);
+  assert.match(jraOnlyRef, /参考 35R/);
+  const boat = coverageHeadline({ target: 156, official: 156, reference: 0 }, false);
+  assert.equal(boat, "全記録 156 / 156R（100.00%）");
+});
+
 test("resolve an immutable publication and tolerate blocked or invalid revision responses", async () => {
   const { publicRevision } = await import("../boatrace/public-version.mjs");
   const sha = "f".repeat(40);
@@ -50,3 +73,4 @@ test("resolve an immutable publication and tolerate blocked or invalid revision 
   assert.equal(await publicRevision("jra-weights", async () => ({ ok: false })), null);
   assert.equal(await publicRevision("jra-weights", async () => ({ ok: true, text: async () => "../bad" })), null);
 });
+

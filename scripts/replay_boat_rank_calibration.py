@@ -42,9 +42,11 @@ def replay(db, model, first_day):
                 continue
             entries, finish = pair
             grade = boat.meet_grade(program["title"], [fan.racer(r[1], r[0], iso)[2] for r in entries])
-            ext, _, meta = boat.unpack_enrichment(entries, {"cl": program.get("deadline")}, number)
-            for i, entry in enumerate(entries):
-                ext[i][8] = fan.age_at(entry[1], iso)
+            ext, _, meta = boat.unpack_enrichment(
+                entries, {"cl": program.get("deadline")}, number,
+                grade=grade, model_version=model.get("version", 6),
+                age_lookup=lambda reg, _iso=iso: fan.age_at(reg, _iso),
+            )
             slots = [[r[0], r[0], r[5], None, r[7], r[9], r[10], r[11], r[12], r[8], ext[i], None]
                      for i, r in enumerate(entries)]
             contexts = [history.context(fan, day, venue, r[1], grade, r[0], r[0], meta) for r in entries]

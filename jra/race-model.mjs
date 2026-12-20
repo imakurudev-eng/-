@@ -75,8 +75,15 @@ function softmax(values) {
   return out;
 }
 
-export function evalTrees(trees, row) {
+export function evalTrees(trees, row, featureScale = null) {
   if (!trees || !trees.length) return 0;
+  if (featureScale != null) {
+    const quantized = new Float64Array(row.length);
+    for (let i = 0; i < row.length; i++) {
+      quantized[i] = Math.fround(Math.floor(row[i] * featureScale + 0.5) / featureScale);
+    }
+    row = quantized;
+  }
   let total = 0;
   for (let t = 0; t < trees.length; t++) {
     const [feat, thresh, left, right, vals] = trees[t];
@@ -531,7 +538,7 @@ export function predictRace(model, raceCtx, entries, snaps, liveWeight = false, 
   for (let i = 0; i < n; i++) {
     const row = X[i];
     const lin = dot(row, blk.w);
-    const gb = evalTrees(blk.trees, row);
+    const gb = evalTrees(blk.trees, row, blk.feature_scale ?? null);
     rawLin[i] = lin;
     rawGbdt[i] = gb;
     winLogits[i] = lin + gb;

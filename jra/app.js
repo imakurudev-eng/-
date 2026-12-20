@@ -14,7 +14,7 @@ import {
   logPrizeVal,
   predictRace,
   predictSingle,
-} from "./race-model.mjs?v=20261210-1";
+} from "./race-model.mjs?v=20261221-1";
 
 const JYO_NAMES = {
   "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",

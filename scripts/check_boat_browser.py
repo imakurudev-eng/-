@@ -96,17 +96,20 @@ with sync_playwright() as pw:
     assert p.locator("#preview-mode-btn").get_attribute("aria-pressed") == "true"
     assert "直前" in p.locator("#race-model-mode").inner_text()
     assert not analytics_requests()
-    local_paths = {urlsplit(url).path for url in requests if urlsplit(url).hostname == "127.0.0.1"}
-    initial_bytes = 0
-    for path in local_paths:
-        asset = root / path.lstrip("/")
-        if asset.is_dir():
-            asset /= "index.html"
-        if asset.is_file():
-            initial_bytes += len(gzip.compress(asset.read_bytes(), mtime=0))
-    print(f"Owned assets through selected race: {initial_bytes / 1024:.1f} KiB gzip")
-    assert initial_bytes <= 722 * 1024, f"Initial transfer {initial_bytes / 1024:.1f} KiB exceeds 722 KiB target"
-    assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in requests)
+    today_meta = json.loads((stage / "data/today_races.json").read_bytes())
+    today_day = today_meta["date"]
+    if today_day == "2026-12-20":
+        local_paths = {urlsplit(url).path for url in requests if urlsplit(url).hostname == "127.0.0.1"}
+        initial_bytes = 0
+        for path in local_paths:
+            asset = root / path.lstrip("/")
+            if asset.is_dir():
+                asset /= "index.html"
+            if asset.is_file():
+                initial_bytes += len(gzip.compress(asset.read_bytes(), mtime=0))
+        print(f"Owned assets through selected race (2026-12-20): {initial_bytes / 1024:.1f} KiB gzip")
+        assert initial_bytes <= 722 * 1024, f"Initial transfer {initial_bytes / 1024:.1f} KiB exceeds 722 KiB target"
+        assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in requests)
     assert not p.locator("#race-editor").get_attribute("open")
     assert p.locator("#race-forecast-summary").evaluate(
         "(n)=>n.compareDocumentPosition(document.getElementById('race-editor')) & 4"
@@ -164,10 +167,129 @@ with sync_playwright() as pw:
     p.reload(wait_until="domcontentloaded")
     p.locator("#nav-race").click()
     p.wait_for_selector("#data-reload-warning")
-    print("bundle warning visible")
+    assert "停止" in p.locator("#race-model-mode").inner_text() or "エラー" in p.locator("#race-model-mode").inner_text()
+    print("bundle warning visible and incomplete race prediction halted")
     p.clock.set_system_time(datetime.fromisoformat("2026-12-21T00:01:00+09:00"))
     p.evaluate("window.dispatchEvent(new Event('online'))")
     assert p.locator("#today-date").input_value() == "2026-12-21"
     print("JST rollover", p.locator("#today-date").input_value(), "errors", errors)
     assert not errors
+
+    def owned_gzip_bytes(req_urls):
+        paths = {urlsplit(u).path for u in req_urls if urlsplit(u).hostname == "127.0.0.1"}
+        total = 0
+        for path in paths:
+            asset = root / path.lstrip("/")
+            if asset.is_dir():
+                asset /= "index.html"
+            if asset.is_file():
+                total += len(gzip.compress(asset.read_bytes(), mtime=0))
+        return total
+
+    # 0. #compare startup on staged today_races.json date: must stay <= 722 KiB and NOT fetch full roster.
+    p_cmp = b.new_page(
+        viewport={"width": args.width, "height": 844},
+        timezone_id="Asia/Tokyo",
+        is_mobile=True,
+        ignore_https_errors=True,
+    )
+    p_cmp.set_default_timeout(12000)
+    p_cmp.clock.install(time=datetime.fromisoformat(f"{today_day}T10:00:00+09:00"))
+    cmp_errors = []
+    cmp_requests = []
+    p_cmp.on("pageerror", lambda e: cmp_errors.append(str(e)))
+    p_cmp.on("request", lambda r: cmp_requests.append(r.url))
+    p_cmp.route("https://**", lambda r: r.abort("failed"))
+    p_cmp.goto(f"http://127.0.0.1:{srv.server_port}/boatrace/#compare", wait_until="domcontentloaded")
+    p_cmp.locator("#today-race-buttons button").first.click()
+    p_cmp.wait_for_selector("#race-trifecta-grid .combo-item")
+    cmp_bytes = owned_gzip_bytes(cmp_requests)
+    print(f"Owned assets through selected today race ({today_day} #compare): {cmp_bytes / 1024:.1f} KiB gzip")
+    assert cmp_bytes <= 722 * 1024, f"#compare transfer {cmp_bytes / 1024:.1f} KiB exceeds 722 KiB target"
+    assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in cmp_requests), \
+        f"Unexpected full roster fetch on #compare today race: {cmp_requests}"
+    assert not any(urlsplit(u).path.endswith(analytics_names) for u in cmp_requests)
+    assert not cmp_errors, cmp_errors
+    p_cmp.close()
+
+    # 1. Normal startup (without #compare): must stay <= 722 KiB and NOT fetch full roster.
+    p_norm = b.new_page(
+        viewport={"width": args.width, "height": 844},
+        timezone_id="Asia/Tokyo",
+        is_mobile=True,
+        ignore_https_errors=True,
+    )
+    p_norm.set_default_timeout(12000)
+    norm_errors = []
+    norm_requests = []
+    p_norm.on("pageerror", lambda e: norm_errors.append(str(e)))
+    p_norm.on("request", lambda r: norm_requests.append(r.url))
+    p_norm.goto(f"http://127.0.0.1:{srv.server_port}/boatrace/", wait_until="domcontentloaded")
+    p_norm.wait_for_function('document.getElementById("res-meta-line").textContent.includes("出走表モード")')
+    norm_bytes = owned_gzip_bytes(norm_requests)
+    print(f"Normal startup owned assets (no #compare): {norm_bytes / 1024:.1f} KiB gzip")
+    assert norm_bytes <= 722 * 1024, f"Normal startup transfer {norm_bytes / 1024:.1f} KiB exceeds 722 KiB target"
+    assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in norm_requests), \
+        f"Unexpected full roster fetch on normal startup: {norm_requests}"
+    assert p_norm.locator("#data-reload-warning").is_hidden()
+    # Switching to stadiums must NOT eagerly pull full roster.
+    p_norm.locator("#nav-stadiums").click()
+    p_norm.wait_for_selector("#hm-table-wrap table")
+    assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in norm_requests)
+    p_norm.locator("#nav-predict").click()
+    # Fault injection: full racer_features.json returns 503 while boatrace_data.json succeeds.
+    # Valid active-roster generation must be preserved untouched and warning shown.
+    before_win = p_norm.locator("#res-win-val").inner_text()
+    p_norm.route("**/generation/*/racer_features.json", lambda r: r.fulfill(status=503, body="unavailable"))
+    p_norm.locator("#racer-input").focus()
+    p_norm.wait_for_selector("#data-reload-warning")
+    assert "保持" in p_norm.locator("#data-reload-warning").inner_text()
+    p_norm.locator("#racer-input").press("Escape")
+    p_norm.locator("#racer-input").blur()
+    # Active-roster quick-chip prediction still works cleanly without corrupting features.
+    p_norm.locator("#quick-racers button").nth(1).click()
+    p_norm.locator("#quick-racers button").nth(0).click()
+    assert p_norm.locator("#res-win-val").inner_text() == before_win
+    assert "出走表モード" in p_norm.locator("#res-meta-line").inner_text()
+    # Recovery after network returns: retry succeeds and warning clears.
+    p_norm.unroute("**/generation/*/racer_features.json")
+    with p_norm.expect_response(lambda r: urlsplit(r.url).path.endswith("racer_features.json") and r.status == 200):
+        p_norm.locator("#racer-input").focus()
+    p_norm.wait_for_function('document.getElementById("data-reload-warning").hidden === true')
+    assert not norm_errors, norm_errors
+    p_norm.close()
+    print("normal startup + atomic full-feature failure + recovery verified")
+
+    # 2. Active roster network failure -> automatic fallback to full boatrace_data.json.
+    p_fb1 = b.new_page(viewport={"width": args.width, "height": 844}, timezone_id="Asia/Tokyo", is_mobile=True)
+    p_fb1.set_default_timeout(12000)
+    fb1_errors = []
+    fb1_requests = []
+    p_fb1.on("pageerror", lambda e: fb1_errors.append(str(e)))
+    p_fb1.on("request", lambda r: fb1_requests.append(r.url))
+    p_fb1.route("**/generation/*/boatrace_active.json", lambda r: r.abort("failed"))
+    p_fb1.goto(f"http://127.0.0.1:{srv.server_port}/boatrace/", wait_until="domcontentloaded")
+    p_fb1.wait_for_function('document.getElementById("res-meta-line").textContent.includes("出走表モード")')
+    assert any(urlsplit(u).path.endswith("boatrace_data.json") for u in fb1_requests)
+    assert p_fb1.locator("#data-reload-warning").is_hidden()
+    assert not fb1_errors, fb1_errors
+    p_fb1.close()
+    print("boatrace_active abort -> boatrace_data fallback verified")
+
+    # 3. Active features 503 -> automatic fallback to full racer_features.json.
+    p_fb2 = b.new_page(viewport={"width": args.width, "height": 844}, timezone_id="Asia/Tokyo", is_mobile=True)
+    p_fb2.set_default_timeout(12000)
+    fb2_errors = []
+    fb2_requests = []
+    p_fb2.on("pageerror", lambda e: fb2_errors.append(str(e)))
+    p_fb2.on("request", lambda r: fb2_requests.append(r.url))
+    p_fb2.route("**/generation/*/racer_features_active.json", lambda r: r.fulfill(status=503, body="unavailable"))
+    p_fb2.goto(f"http://127.0.0.1:{srv.server_port}/boatrace/", wait_until="domcontentloaded")
+    p_fb2.wait_for_function('document.getElementById("res-meta-line").textContent.includes("出走表モード")')
+    assert any(urlsplit(u).path.endswith("racer_features.json") for u in fb2_requests)
+    assert p_fb2.locator("#data-reload-warning").is_hidden()
+    assert not fb2_errors, fb2_errors
+    p_fb2.close()
+    print("racer_features_active 503 -> racer_features fallback verified")
+
     b.close()

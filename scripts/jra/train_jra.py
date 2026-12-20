@@ -935,6 +935,14 @@ class WalkForwardState:
             self.par_mid[(surf, dist)][1] += 1.0
 
 
+def _sum_f64(values) -> float:
+    """IEEE-754 left-to-right float64 sum matching JavaScript accumulation order (avoids Python 3.12 Neumaier drift)."""
+    total = 0.0
+    for val in values:
+        total += val
+    return total
+
+
 def build_race_features(
     race_ctx: list[float],
     entries: list[list],
@@ -963,7 +971,7 @@ def build_race_features(
     log_inv_n = math.log(1.0 / max(1, n))
 
     wts = [float(e[4]) if e[4] is not None else 56.0 for e in entries]
-    mean_wt = sum(wts) / n
+    mean_wt = _sum_f64(wts) / n
 
     h_top3s = [float(sn["h"][2]) for sn in snaps]
     h_speeds = [float(sn["h"][9]) for sn in snaps]
@@ -975,15 +983,15 @@ def build_race_features(
     h_cspeeds = [float(sn["h"][19]) if len(sn["h"]) > 19 else 0.0 for sn in snaps]
     h_pops = [float(sn["tr"][7]) if len(sn["tr"]) > 7 else 0.0 for sn in snaps]
 
-    mean_h_t3 = sum(h_top3s) / n
-    mean_sp = sum(h_speeds) / n
-    mean_mg = sum(h_margins) / n
-    mean_l3 = sum(h_l3s) / n
-    mean_jw = sum(j_wins) / n
-    n_front = sum(front_rates)
-    mean_elo = sum(h_elos) / n
-    mean_csp = sum(h_cspeeds) / n
-    mean_pop = sum(h_pops) / n
+    mean_h_t3 = _sum_f64(h_top3s) / n
+    mean_sp = _sum_f64(h_speeds) / n
+    mean_mg = _sum_f64(h_margins) / n
+    mean_l3 = _sum_f64(h_l3s) / n
+    mean_jw = _sum_f64(j_wins) / n
+    n_front = _sum_f64(front_rates)
+    mean_elo = _sum_f64(h_elos) / n
+    mean_csp = _sum_f64(h_cspeeds) / n
+    mean_pop = _sum_f64(h_pops) / n
 
     order_idx = sorted(range(n), key=lambda k: entries[k][0])
     gate_rank = [0] * n
@@ -1293,19 +1301,30 @@ def _serialize_lgb_trees(booster: lgb.Booster, scale: float = 1.0) -> list[list]
     return trees
 
 
-def eval_trees_batch(trees: list[list], X: np.ndarray) -> np.ndarray:
+GBDT_FEATURE_SCALE = 1 << 20
+
+
+def quantize_tree_features(X: np.ndarray, feature_scale: int | None) -> np.ndarray:
+    if feature_scale is None:
+        return np.asarray(X, dtype=np.float64)
+    snapped = np.floor(np.asarray(X, dtype=np.float64) * feature_scale + 0.5) / feature_scale
+    return snapped.astype(np.float32).astype(np.float64)
+
+
+def eval_trees_batch(trees: list[list], X: np.ndarray, feature_scale: int | None = None) -> np.ndarray:
     out = np.zeros(len(X), dtype=np.float64)
     if not trees:
         return out
+    Xq = quantize_tree_features(X, feature_scale)
     for feat, thresh, left, right, vals in trees:
-        nodes = np.zeros(len(X), dtype=np.int64)
-        active = np.ones(len(X), dtype=bool)
+        nodes = np.zeros(len(Xq), dtype=np.int64)
+        active = np.ones(len(Xq), dtype=bool)
         while active.any():
             idx = np.where(active)[0]
             cur = nodes[idx]
             f_idx = np.array([feat[c] for c in cur])
             th = np.array([thresh[c] for c in cur])
-            go_left = X[idx, f_idx] <= th
+            go_left = Xq[idx, f_idx] <= th
             nxt = np.where(go_left, [left[c] for c in cur], [right[c] for c in cur])
             nodes[idx] = nxt
             done_mask = nxt < 0
@@ -1470,9 +1489,9 @@ def fit_residual_softmax_gbdt(
     es_sizes = [len(x) for x in es_X_list]
     cal_sizes = [len(x) for x in cal_X_list]
 
-    fit_X = np.vstack(fit_X_list).copy()
-    es_X = np.vstack(es_X_list).copy()
-    cal_X = np.vstack(cal_X_list)
+    fit_X = quantize_tree_features(np.vstack(fit_X_list), GBDT_FEATURE_SCALE).astype(np.float32)
+    es_X = quantize_tree_features(np.vstack(es_X_list), GBDT_FEATURE_SCALE).astype(np.float32)
+    cal_X = quantize_tree_features(np.vstack(cal_X_list), GBDT_FEATURE_SCALE)
     cal_init = np.concatenate(cal_init_list)
 
     # Guard against partial-pedigree survivorship splits in trees when historical pedigree coverage < 85%
@@ -1694,10 +1713,15 @@ def evaluate_win_predictions(races_meta: list[dict], probs_list: list[np.ndarray
     }
 
 
-def predict_race_win(X: np.ndarray, w: np.ndarray, trees: list[list]) -> tuple[np.ndarray, np.ndarray]:
+def predict_race_win(
+    X: np.ndarray,
+    w: np.ndarray,
+    trees: list[list],
+    feature_scale: int | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
     logits = X @ w
     if trees:
-        logits = logits + eval_trees_batch(trees, X)
+        logits = logits + eval_trees_batch(trees, X, feature_scale=feature_scale)
     logits = logits - float(np.mean(logits))
     m = float(np.max(logits))
     e = np.exp(logits - m)
@@ -1728,6 +1752,7 @@ def score_jra_model(model_params: dict, races: list[dict], mode: str) -> dict:
     x_key = "X_live" if mode == "live" else "X_pre"
     w = np.asarray(blk["w"], dtype=np.float64)
     trees = blk.get("trees") or []
+    feature_scale = blk.get("feature_scale")
     b2, w2 = float(blk["b2"]), np.asarray(blk["w2"], dtype=np.float64)
     b3, w3 = float(blk["b3"]), np.asarray(blk["w3"], dtype=np.float64)
     heads = blk["rank_heads"]
@@ -1736,7 +1761,7 @@ def score_jra_model(model_params: dict, races: list[dict], mode: str) -> dict:
     X_all = np.vstack(X_list)
     lin_all = X_all @ w
     if trees:
-        lin_all = lin_all + eval_trees_batch(trees, X_all)
+        lin_all = lin_all + eval_trees_batch(trees, X_all, feature_scale=feature_scale)
     s2_all = b2 + X_all @ w2
     s3_all = b3 + X_all @ w3
 
@@ -2109,8 +2134,8 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                     spec,
                 )
             w_scaled = np.round(temp * w_lin, 8)
-            ca_probs = [predict_race_win(x, w_scaled, trees)[1] for x in ca_X_list]
-            te_probs = [predict_race_win(x, w_scaled, trees)[1] for x in te_X_list]
+            ca_probs = [predict_race_win(x, w_scaled, trees, feature_scale=GBDT_FEATURE_SCALE)[1] for x in ca_X_list]
+            te_probs = [predict_race_win(x, w_scaled, trees, feature_scale=GBDT_FEATURE_SCALE)[1] for x in te_X_list]
             ca_m_ev = evaluate_win_predictions(cal_races, ca_probs)
             te_m_ev = evaluate_win_predictions(te_races, te_probs)
             cands[eng_name] = {
@@ -2168,7 +2193,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         X_all = np.vstack(X_list)
         lin_all = X_all @ w_win
         if trees:
-            lin_all = lin_all + eval_trees_batch(trees, X_all)
+            lin_all = lin_all + eval_trees_batch(trees, X_all, feature_scale=GBDT_FEATURE_SCALE)
         s2_all = b2 + X_all @ w2
         s3_all = b3 + X_all @ w3
         items = []
@@ -2225,8 +2250,8 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
         flush=True,
     )
 
-    pre_te_probs = [predict_race_win(d["X_pre"], w_pre, pre_trees)[1] for d in te_races]
-    live_te_probs = [predict_race_win(d["X_live"], w_live, live_trees)[1] for d in te_races]
+    pre_te_probs = [predict_race_win(d["X_pre"], w_pre, pre_trees, feature_scale=GBDT_FEATURE_SCALE)[1] for d in te_races]
+    live_te_probs = [predict_race_win(d["X_live"], w_live, live_trees, feature_scale=GBDT_FEATURE_SCALE)[1] for d in te_races]
     ablation_eval["pre_deployed"] = evaluate_win_predictions(te_races, pre_te_probs)
     ablation_eval["live_deployed"] = evaluate_win_predictions(te_races, live_te_probs)
     fav_acc = round(float(np.mean([d["fav_hit"] for d in te_races])), 5)
@@ -2271,6 +2296,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             "b3": b3_pre,
             "w3": [round(float(x), 8) for x in w3_pre],
             "trees": pre_trees,
+            "feature_scale": GBDT_FEATURE_SCALE,
             "rank_heads": pre_heads,
         },
         "live": {
@@ -2281,6 +2307,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
             "b3": b3_live,
             "w3": [round(float(x), 8) for x in w3_live],
             "trees": live_trees,
+            "feature_scale": GBDT_FEATURE_SCALE,
             "rank_heads": live_heads,
         },
         "rank_active": rank_active,
@@ -2311,7 +2338,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     model_params["model_id"] = hashlib.sha256(json.dumps(model_params, sort_keys=True).encode()).hexdigest()
     job_summary("JRA promotion", promo_reason)
 
-    # Build Parity Test Fixtures
+    # Build Parity Test Fixtures from the exact serialized model_params payload
     parity_fixtures = []
     pick_idxs = np.linspace(0, len(te_races) - 1, min(10, len(te_races)), dtype=int).tolist()
     for pi in pick_idxs:
@@ -2321,13 +2348,15 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
                 e[8] is not None and 340 <= e[8] <= 640 for e in d["entries"]
             )
             X = build_race_features(d["race_ctx"], d["entries"], d["snaps"], live_weight=eff_live)
-            w_u = w_live if eff_live else w_pre
-            t_u = live_trees if eff_live else pre_trees
-            b2_u, w2_u = (b2_live, w2_live) if eff_live else (b2_pre, w2_pre)
-            b3_u, w3_u = (b3_live, w3_live) if eff_live else (b3_pre, w3_pre)
-            h_u = live_heads if eff_live else pre_heads
+            blk = model_params["live" if eff_live else "pre"]
+            w_u = np.asarray(blk["w"], dtype=np.float64)
+            t_u = blk["trees"]
+            fs_u = blk.get("feature_scale")
+            b2_u, w2_u = float(blk["b2"]), np.asarray(blk["w2"], dtype=np.float64)
+            b3_u, w3_u = float(blk["b3"]), np.asarray(blk["w3"], dtype=np.float64)
+            h_u = blk["rank_heads"]
 
-            wl, wp = predict_race_win(X, w_u, t_u)
+            wl, wp = predict_race_win(X, w_u, t_u, feature_scale=fs_u)
             s2 = b2_u + X @ w2_u
             s2 = s2 - float(np.mean(s2))
             s3 = b3_u + X @ w3_u
@@ -2480,7 +2509,7 @@ def run_verify_model(model_path: Path, work_dir: Path):
             X = build_race_features(race_ctx, entries, snaps, live_weight=eff_live)
             blk = mp["live"] if eff_live else mp["pre"]
             w_u = np.asarray(blk["w"], dtype=np.float64)
-            wl, wp = predict_race_win(X, w_u, blk["trees"])
+            wl, wp = predict_race_win(X, w_u, blk["trees"], feature_scale=blk.get("feature_scale"))
             s2 = float(blk["b2"]) + X @ np.asarray(blk["w2"], dtype=np.float64)
             s2 = s2 - float(np.mean(s2))
             s3 = float(blk["b3"]) + X @ np.asarray(blk["w3"], dtype=np.float64)

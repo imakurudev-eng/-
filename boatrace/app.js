@@ -5,7 +5,7 @@ import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-4";
+import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -80,6 +80,7 @@ let partialRoster = false;
 let activeRosterDate = null;
 let activeCoveredIds = new Set();
 let fullRosterLoaded = false;
+let featureBundleFailed = false;
 let ensureFullRoster;
 
 let venues;
@@ -441,12 +442,19 @@ function attachRacerAutocomplete(inputEl, listEl, onSelect) {
     inputEl.select();
     renderList("");
     if (partialRoster) {
-      ensureFullRoster?.().then(() => {
-        if (document.activeElement === inputEl) renderList(inputEl.value);
+      ensureFullRoster?.().then(ok => {
+        if (ok && document.activeElement === inputEl) renderList(inputEl.value);
       });
     }
   });
-  inputEl.addEventListener("input", debouncedRender);
+  inputEl.addEventListener("input", () => {
+    debouncedRender();
+    if (partialRoster && inputEl.value.trim()) {
+      ensureFullRoster?.().then(ok => {
+        if (ok && document.activeElement === inputEl) renderList(inputEl.value);
+      });
+    }
+  });
   inputEl.addEventListener("blur", () => {
     debouncedRender.cancel();
     setTimeout(closeList, 140);
@@ -542,6 +550,20 @@ function renderSinglePrediction() {
   const r = racerById.get(appState.racerId);
   const s = stadiumById.get(appState.jcd);
   if (!r || !s || !venueReady("predict", s.jcd)) return;
+  if (featureBundleFailed) {
+    document.getElementById("res-title").textContent = `${r.name} × ${s.name} × ${appState.course}コース`;
+    document.getElementById("res-win-val").textContent = "—";
+    document.getElementById("res-top2-val").textContent = "—";
+    document.getElementById("res-top3-val").textContent = "—";
+    document.getElementById("res-verdict").textContent =
+      "特徴量またはモデルの取得に失敗したため、不完全な状態での予測を停止しています。ページを再読み込みしてください。";
+    document.getElementById("factor-list").innerHTML = "";
+    return;
+  }
+  if (partialRoster && !activeCoveredIds.has(r.reg)) {
+    ensureFullRoster?.();
+    return;
+  }
 
   const res = predictOne(r, appState.jcd, appState.course, {
     season: appState.season,
@@ -747,12 +769,8 @@ function getSlotRacer(slot) {
   return racer || { reg: slot.reg, name: `登録番号 ${slot.reg}`, grade: "—" };
 }
 
-function raceGrade(title, racers) {
-  if (/\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|ボートレースメモリアル|ボートレースクラシック|グランドチャンピオン|チャレンジカップ|ボートレースオールスター/i.test(title)) return "SG";
-  if (/G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズチャンピオン/i.test(title)) return "G1";
-  if (/女子|レディース|オールレディース|ヴィーナス|クイーンズ/.test(title) ||
-      racers.every(racer => racer.gender === "F")) return "women";
-  return "general";
+function raceGrade(title, racers, gradeNumber = null) {
+  return resolveRaceGrade(title, racers.map(r => r.gender), gradeNumber);
 }
 
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave, raceMeta) {
@@ -1067,6 +1085,32 @@ function renderRaceSimulation() {
     document.getElementById("view-race").classList.remove("venue-pending");
     document.getElementById("race-venue-status").hidden = true;
   } else {
+    const haltIncompleteRace = (modeLabel, message) => {
+      document.getElementById("race-model-mode").textContent = modeLabel;
+      lastBoatSim = null;
+      lastBoatUpset = null;
+      applyBoatUpsetPill();
+      updateBoatEvFilterBadges(null);
+      tableWrap.innerHTML = `<div class="scratch-banner">${escapeHTML(message)}</div>`;
+      document.getElementById("ticket-coverage").hidden = true;
+      triGrid.innerHTML = "";
+      exGrid.innerHTML = "";
+      document.getElementById("race-forecast-summary").hidden = true;
+      document.getElementById("preview-mode-btn").hidden = true;
+      const tacticsPanel = document.getElementById("race-tactics-panel");
+      if (tacticsPanel) tacticsPanel.hidden = true;
+    };
+    if (featureBundleFailed) {
+      haltIncompleteRace(
+        "特徴量取得エラー（予測停止）",
+        "特徴量またはモデルデータの取得に失敗したため、不完全な状態での予測を停止しています。ページを再読み込みしてください。"
+      );
+      return;
+    }
+    if (!MODEL && DATA.meta?.model_as_of) {
+      document.getElementById("race-model-mode").textContent = "モデル・特徴量読込中…";
+      return;
+    }
     const needsFull = partialRoster && (
       !ACTIVE_RACE ||
       ACTIVE_RACE.date !== activeRosterDate ||
@@ -1074,7 +1118,14 @@ function renderRaceSimulation() {
     );
     if (needsFull) {
       document.getElementById("race-model-mode").textContent = "全選手データ読込中…";
-      ensureFullRoster?.();
+      ensureFullRoster?.().then(ok => {
+        if (!ok && appState.view === "race") {
+          haltIncompleteRace(
+            "特徴量取得エラー（予測停止）",
+            "全選手の特徴量データを取得できなかったため、このレースの予測を停止しています。正常な当日選手データは保持されており、当日開催レースの予想は引き続き利用できます。"
+          );
+        }
+      });
       return;
     }
     if (!venueReady("race", stadium.jcd)) return;
@@ -1101,12 +1152,14 @@ function renderRaceSimulation() {
 
   const racers = appState.raceSlots.map(getSlotRacer);
   const pvRace = activeR?.preview;
+  const hasOpenApiProgram = Boolean(activeR?.hasOpenApiProgram);
   const sub = activeR?.subtitle || "";
-  const isHighClass = /優勝|準優|ドリーム|選抜|特選|特別/.test(sub) ? 1 : 0;
+  const isHighClass = hasOpenApiProgram && HIGH_CLASS_RE.test(sub) ? 1 : 0;
   const currentCards = OFFICIAL_TODAY_RAW?.date === ACTIVE_RACE?.date ?
     OFFICIAL_TODAY_RAW?.venues?.[ACTIVE_RACE?.jcd] : null;
   const cardHeader = currentCards?.find(r => r[0] === activeR?.rno)?.[4] ??
-    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno];
+    OFFICIAL_TODAY_RAW?.headers?.[ACTIVE_RACE?.jcd]?.[activeR?.rno] ??
+    activeR?.header;
   const motorResets = MODEL?.version === 7 ?
     motorDayResets(BOAT_FEATURES, stadium.jcd, ACTIVE_RACE?.date, currentCards?.flatMap(r => r[3])) : null;
   const currentRatings = MODEL?.version === 7 ? ratingFeatures(appState.raceSlots.map((s, i) =>
@@ -1114,10 +1167,19 @@ function renderRaceSimulation() {
     cardHeader || activeR?.subtitle || "", reg => racerById.get(reg)?.gender, BOAT_FEATURES, stadium.jcd, motorResets) : null;
   const slots = appState.raceSlots.map((s, i) => {
     const clsOrd = CLASS_MAP[racers[i].grade] ?? -0.33;
+    const [extWeight, extAge] = resolveExtWeightAge({
+      modelVersion: MODEL?.version ?? 6,
+      hasOpenApiProgram,
+      openapiWeight: s.weight ?? null,
+      openapiAge: s.age ?? null,
+      bWeight: s.bWeight ?? null,
+      bAge: s.bAge ?? null,
+      fanAge: racers[i].age ?? null,
+    });
     const ext = [
       s.flying ?? null, s.late ?? null, s.avgSt ?? null,
       s.natTop3 ?? null, s.locTop3 ?? null, s.motorTop3 ?? null,
-      s.hullTop3 ?? null, s.weight ?? null, s.age ?? racers[i].age ?? null,
+      s.hullTop3 ?? null, extWeight, extAge,
       clsOrd,
     ];
     const hasExt = ext.some(v => v !== null);
@@ -1147,7 +1209,7 @@ function renderRaceSimulation() {
   const fastest = fraction > 0 ? Math.min(...times) : null;
   const weather = inputValue(document.getElementById("race-wind-speed"));
   const wave = inputValue(document.getElementById("race-wave-height"));
-  const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers);
+  const grade = document.getElementById("race-grade").value || raceGrade(appState.raceTitle || "", racers, activeR?.gradeNumber ?? null);
   const legacyWind = appState.raceWind ? WIND_VALUES[Object.keys(DATA.wind).indexOf(appState.raceWind)] : null;
   const hasMatchEnv = ACTIVE_ENV?.tide && ACTIVE_RACE?.jcd === stadium.jcd;
   const tideLv = hasMatchEnv ? (ACTIVE_ENV.tide.levelAtHour ?? 0) : 0;
@@ -1157,8 +1219,7 @@ function renderRaceSimulation() {
   const isNight = clHr >= 18 ? 1 : 0;
   const isMorn = clHr <= 11 ? 1 : 0;
   const rnoNorm = activeR?.rno != null ? (activeR.rno - 6.5) / 5.5 : 0;
-  const gNum = activeR?.gradeNumber;
-  const gradeP = [1, 2, 6].includes(gNum) ? 1.0 : ([3, 4].includes(gNum) ? 0.5 : (grade === "SG" || grade === "G1" ? 1.0 : 0.0));
+  const gradeP = resolveGradeP(activeR?.gradeNumber ?? null, grade);
   const raceMeta = [
     isHighClass,
     weather ?? pvRace?.windSpeed ?? null,
@@ -1857,6 +1918,8 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
       avgSt: b.avgSt,
       age: b.age,
       weight: b.weight,
+      bAge: b.bAge ?? null,
+      bWeight: b.bWeight ?? null,
       natWr: b.natWr,
       natTop2: b.natTop2,
       natTop3: b.natTop3,
@@ -2279,7 +2342,13 @@ function initScreenshot() {
     review.hidden = true;
     status.textContent = "画像を端末内で読み取り中…";
     try {
-      if (partialRoster) await ensureFullRoster?.();
+      if (partialRoster) {
+        const ok = await ensureFullRoster?.();
+        if (!ok) {
+          status.textContent = "全選手の特徴量データを取得できないため、OCR結果からの予測を停止しました。";
+          return;
+        }
+      }
       const known = new Set(racerById.keys());
       const { recognizeScreenshot } = await import("./screenshot-ocr.mjs");
       const { entries, observed } = await recognizeScreenshot(file, known, value => {
@@ -2341,7 +2410,10 @@ function initScreenshot() {
 async function applyPasteText() {
   const raw = document.getElementById("race-paste-area").value.trim();
   if (!raw) return;
-  if (partialRoster) await ensureFullRoster?.();
+  if (partialRoster) {
+    const ok = await ensureFullRoster?.();
+    if (!ok) return;
+  }
   const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 6);
   let matched = 0;
   lines.forEach((line, idx) => {
@@ -2509,8 +2581,13 @@ function renderRankings() {
 
   document.getElementById("rank-table-wrap").innerHTML = `<table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
   document.querySelectorAll("#rank-table-wrap [data-rk-reg]").forEach(tr => {
-    tr.onclick = () => {
+    tr.onclick = async () => {
       const rid = Number(tr.dataset.rkReg);
+      if (partialRoster && !racerById.has(rid)) {
+        const ok = await ensureFullRoster?.();
+        if (!ok || !racerById.has(rid)) return;
+      }
+      if (!racerById.has(rid)) return;
       if (tr.dataset.rkCrs) appState.course = Number(tr.dataset.rkCrs);
       if (tr.dataset.rkJcd) selectMainStadium(tr.dataset.rkJcd);
       renderCourseButtons();
@@ -2876,7 +2953,6 @@ function switchView(viewName) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   if (viewName === "race") startProgram();
-  else ensureFullRoster?.();
   if (viewName === "analytics") loadBuildAnalytics?.();
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
@@ -2916,6 +2992,18 @@ function showToast(msg) {
   el.classList.add("is-show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("is-show"), 2200);
+}
+
+function showDataWarning(msg) {
+  const el = document.getElementById("data-reload-warning");
+  if (!el) return;
+  if (msg) el.textContent = msg;
+  el.hidden = false;
+}
+
+function clearDataWarning() {
+  const el = document.getElementById("data-reload-warning");
+  if (el) el.hidden = true;
 }
 
 function initTheme() {
@@ -3003,7 +3091,14 @@ async function init() {
   initScrollTopButton();
   try {
     const useActive = Boolean(activeRosterMeta && /^[a-f0-9]{16}$/.test(dataGeneration));
-    let resp = useActive ? await fetch(dataAsset("boatrace_active")) : null;
+    let resp = null;
+    if (useActive) {
+      try {
+        resp = await fetch(dataAsset("boatrace_active"));
+      } catch {
+        resp = null;
+      }
+    }
     if (!resp || !resp.ok) resp = await fetch(dataAsset("boatrace_data"));
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     DATA = await resp.json();
@@ -3229,7 +3324,10 @@ async function init() {
 
     document.querySelectorAll(".race-preset-btn").forEach(btn => {
       btn.onclick = async () => {
-        if (partialRoster) await ensureFullRoster?.();
+        if (partialRoster) {
+          const ok = await ensureFullRoster?.();
+          if (!ok) return;
+        }
         const p = btn.dataset.preset;
         const setLineup = (jcd, ids) => {
           appState.raceJcd = jcd;
@@ -3304,23 +3402,40 @@ async function init() {
         return null;
       }
     };
+    const featuresValidFor = (features, expectedAsOf, version) => Boolean(
+      features?.racers &&
+      features.as_of === expectedAsOf &&
+      (version !== 7 || (features.ratings && features.motors && features.rated_day))
+    );
     let fullRosterRequest;
     let pendingFullFeatures = null;
     ensureFullRoster = () => {
-      if (fullRosterLoaded) return Promise.resolve();
+      if (fullRosterLoaded) return Promise.resolve(true);
       if (fullRosterRequest) return fullRosterRequest;
       fullRosterRequest = Promise.all([optional("boatrace_data"), optional("racer_features")]).then(([full, fullFeatures]) => {
-        if (!full?.racers) {
+        const expectedModelAsOf = DATA.meta.model_as_of;
+        const expectedFeatAsOf = DATA.meta.features_as_of ?? expectedModelAsOf;
+        const fullMetaOk = Boolean(
+          Array.isArray(full?.racers) && full.racers.length > 0 &&
+          (!expectedModelAsOf || full.meta?.model_as_of === expectedModelAsOf) &&
+          (!expectedFeatAsOf || (full.meta?.features_as_of ?? full.meta?.model_as_of) === expectedFeatAsOf)
+        );
+        const fullFeatOk = !expectedFeatAsOf || featuresValidFor(fullFeatures, expectedFeatAsOf, MODEL?.version ?? null);
+        if (!fullMetaOk || !fullFeatOk) {
           fullRosterRequest = null;
-          return;
+          const msg = !fullFeatOk
+            ? "全選手の特徴量データを取得できなかったため、正常な当日選手データを保持しています。不完全な状態での予測は行いません。"
+            : "全選手データの取得に失敗したため、正常な当日選手データを保持しています。";
+          showDataWarning(msg);
+          showToast(msg);
+          return false;
         }
         addRacerRows(full.racers);
         if (full.meta) DATA.meta = { ...DATA.meta, ...full.meta, active_only: false };
         if (requestedUrlRacer && racerById.has(requestedUrlRacer) && appState.racerId !== requestedUrlRacer) {
           appState.racerId = requestedUrlRacer;
         }
-        const latest = DATA.meta.model_as_of;
-        if (fullFeatures?.as_of === (DATA.meta.features_as_of ?? latest)) {
+        if (fullFeatures?.racers) {
           applyRacerFeatures(fullFeatures);
           if (MODEL) {
             if (MODEL.version === 7) BOAT_FEATURES = bindRatingState(fullFeatures);
@@ -3330,16 +3445,21 @@ async function init() {
         }
         partialRoster = false;
         fullRosterLoaded = true;
+        if (!featureBundleFailed) clearDataWarning();
         lastBeforeCache = null;
         lastBoatSim = null;
         viewDirty.predict = true;
         viewDirty.race = true;
-        viewDirty.heatmap = true;
         viewDirty.analytics = true;
         flushView(appState.view);
+        return true;
       }).catch(err => {
         fullRosterRequest = null;
         console.error("Full roster load failed", err);
+        const msg = "全選手データの取得に失敗したため、正常な当日選手データを保持しています。";
+        showDataWarning(msg);
+        showToast(msg);
+        return false;
       });
       return fullRosterRequest;
     };
@@ -3351,7 +3471,6 @@ async function init() {
       fetchAndRenderRaceDay(getJstDate());
     };
     if (appState.view === "race") startProgram();
-    else if (partialRoster) ensureFullRoster();
     if (partialRoster && requestedUrlRacer && !racerById.has(requestedUrlRacer)) ensureFullRoster();
     initScreenshot();
 
@@ -3377,16 +3496,26 @@ async function init() {
 
     // Venue history is loaded separately for the active selection.
     (async () => {
+      const latest = DATA.meta.model_as_of;
+      const expectedFeatAsOf = DATA.meta.features_as_of ?? latest;
       const featureAsset = partialRoster ? "racer_features_active" : "racer_features";
       let [model, features] = await Promise.all([
         optional("model_params"),
-        optional(featureAsset).then(f => f || (partialRoster ? optional("racer_features") : null)),
+        optional(featureAsset).then(f => {
+          if (featuresValidFor(f, expectedFeatAsOf, null)) return f;
+          return partialRoster ? optional("racer_features") : f;
+        }),
       ]);
-      const latest = DATA.meta.model_as_of;
-      if ([3, 4, 5, 6, 7].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
-          (!MODEL || MODEL.model_id === model.model_id)) {
+      const validModel = Boolean(
+        [3, 4, 5, 6, 7].includes(model?.version) &&
+        model.as_of === latest &&
+        (!MODEL || MODEL.model_id === model.model_id)
+      );
+      const validFeat = validModel && featuresValidFor(features, expectedFeatAsOf, model.version);
+      if (validModel && validFeat) {
+        featureBundleFailed = false;
         applyRacerFeatures(features);
-        if (pendingFullFeatures?.as_of === (DATA.meta.features_as_of ?? latest)) {
+        if (pendingFullFeatures && featuresValidFor(pendingFullFeatures, expectedFeatAsOf, model.version)) {
           applyRacerFeatures(pendingFullFeatures);
           BOAT_FEATURES = model.version === 7 ? bindRatingState(pendingFullFeatures) : null;
           pendingFullFeatures = null;
@@ -3394,10 +3523,11 @@ async function init() {
           BOAT_FEATURES = model.version === 7 ? bindRatingState(features) : null;
         }
         MODEL = model;
+        clearDataWarning();
         programBoard.setModelMeta({
           version: MODEL.version,
           as_of: MODEL.as_of,
-          features_as_of: DATA.meta.features_as_of ?? latest,
+          features_as_of: expectedFeatAsOf,
         });
         document.getElementById("exh-select").hidden = true;
         refreshDataLabels();
@@ -3408,10 +3538,15 @@ async function init() {
         viewDirty.analytics = true;
         flushView(appState.view);
       } else if (latest) {
-        document.getElementById("data-reload-warning").hidden = false;
+        featureBundleFailed = true;
+        MODEL = null;
+        BOAT_FEATURES = null;
+        showDataWarning("特徴量またはモデルデータの取得に失敗したため、不完全な状態での予測を停止しています。ページを再読み込みしてください。");
         document.getElementById("eval-footnote").textContent = "検証結果の更新を確認中です。ページを再読み込みしてください。";
+        viewDirty.predict = true;
+        viewDirty.race = true;
         viewDirty.analytics = true;
-        if (appState.view === "analytics") flushView("analytics");
+        flushView(appState.view);
       }
       features = null;
       model = null;

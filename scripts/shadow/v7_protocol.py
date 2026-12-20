@@ -66,15 +66,22 @@ def cross_check_official_preview(day, venue, number, preview, *, fetcher=None):
     """Politely cross-check third-party preview exhibition & courses against official boatrace.jp."""
     ymd = day.replace("-", "")
     url = f"{OFFICIAL_BEFOREINFO}?rno={int(number)}&jcd={venue}&hd={ymd}"
-    try:
-        if fetcher is not None:
-            html = fetcher(url)
-        else:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; BOATRATE-Audit/1.0)"})
-            with urllib.request.urlopen(req, timeout=8) as res:
-                html = res.read().decode("utf-8", errors="ignore")
-        fetched = stamp(datetime.now(UTC))
-    except Exception:
+    html = None
+    fetched = None
+    for attempt in range(2 if fetcher is None else 1):
+        try:
+            if fetcher is not None:
+                html = fetcher(url)
+            else:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; BOATRATE-Audit/1.0)"})
+                with urllib.request.urlopen(req, timeout=15) as res:
+                    html = res.read().decode("utf-8", errors="ignore")
+            fetched = stamp(datetime.now(UTC))
+            break
+        except Exception:
+            if attempt == 0 and fetcher is None:
+                time.sleep(0.5)
+    if html is None:
         return {"source": url, "fetched": None, "status": "unavailable",
                 "exh_matched": None, "course_matched": None, "official_courses": None}
 
@@ -109,6 +116,29 @@ def cross_check_official_preview(day, venue, number, preview, *, fetcher=None):
         "course_matched": crs_ok,
         "official_courses": o_crs,
     }
+
+
+def check_v7_feature_state(features, day=None):
+    """Fail loudly if racer_features.json lacks required causal v7 state."""
+    if not isinstance(features, dict):
+        raise RuntimeError("racer_features.json is not a JSON object")
+    missing = [
+        key for key in ("ratings", "motors", "rated_day", "motor_last_days", "motor_venue_days", "motor_zero_majority")
+        if not features.get(key)
+    ]
+    if missing:
+        raise RuntimeError(
+            f"racer_features.json missing required v7 state fields: {', '.join(missing)}"
+        )
+    if not isinstance(features["ratings"], dict) or not isinstance(features["motors"], dict):
+        raise RuntimeError("racer_features.json ratings/motors must be non-empty objects")
+    rated_day = date.fromisoformat(str(features["rated_day"])).isoformat()
+    as_of = str(features.get("as_of") or "")
+    if day is not None:
+        if not as_of or as_of >= day:
+            raise RuntimeError(f"racer_features.json as_of ({as_of!r}) is not strictly before {day}")
+        if rated_day > day:
+            raise RuntimeError(f"racer_features.json rated_day ({rated_day}) exceeds target day {day}")
 
 
 def motor_exchange_provenance(features, venue, race_day, venue_entries, race_entries):
@@ -171,7 +201,8 @@ def capture_v7(day, out):
     if not config["start"] <= day <= config["end"]:
         print("Outside the pinned v7 prospective window")
         return
-    if {p: digest((ROOT / p).read_bytes()) for p in ENGINES} != config["engines"]:
+    engine_hashes = {p: digest((ROOT / p).read_bytes()) for p in ENGINES}
+    if engine_hashes != config["engines"]:
         raise ValueError("v7 inference code differs from the pinned version")
     raw_model = CANDIDATE.read_bytes()
     if digest(raw_model) != config["candidate_sha256"]:
@@ -181,8 +212,22 @@ def capture_v7(day, out):
         raise ValueError("Candidate training overlaps the prospective window")
     data = json.loads((ROOT / "boatrace/data/today_races.json").read_bytes())
     features = json.loads((ROOT / "boatrace/data/racer_features.json").read_bytes())
-    if not features.get("ratings") or not features.get("motors") or not features.get("rated_day"):
-        print("Waiting for the first compatible daily data export")
+    # Never exit 0 silently when v7 rating/motor state is absent during the prospective window.
+    check_v7_feature_state(features, day=day)
+    base = json.loads((ROOT / "boatrace/data/boatrace_data.json").read_bytes())
+    local_aff = json.loads((ROOT / "boatrace/data/local_affinity.json").read_bytes())
+    local_cnt = json.loads((ROOT / "boatrace/data/local_course_counts.json").read_bytes())
+    causal_dates = {
+        "boatrace_data.meta.to": base.get("meta", {}).get("to"),
+        "racer_features.as_of": features.get("as_of"),
+        "local_course_counts.as_of": local_cnt.get("as_of"),
+        "local_affinity._as_of": local_aff.get("_as_of"),
+    }
+    bad_dates = {k: v for k, v in causal_dates.items() if not v or str(v) >= day}
+    if bad_dates:
+        raise RuntimeError(f"Causal BOATRATE history dates are not strictly before {day}: {bad_dates}")
+    if data.get("date") != day:
+        print(f"::warning::today_races.json date ({data.get('date')}) != target day ({day}); awaiting morning publication")
         return
     now = datetime.now(UTC)
     if not any(now <= parsed(r["deadline"]) - timedelta(minutes=LIVE_MINUTES)
@@ -190,6 +235,7 @@ def capture_v7(day, out):
         print("No opening cards published before cutoff")
         return
     hashes = check_pages("boatrace", v7=True)
+    hashes["predict.mjs"] = engine_hashes[ENGINES[2]]
     seen = datetime.now(UTC)
     rev, committed = subprocess.check_output(
         ["git", "show", "-s", "--format=%H %cI", "HEAD"], cwd=ROOT, text=True
@@ -230,23 +276,34 @@ def capture_v7(day, out):
     print(f"{EXPERIMENT}: {count}")
 
 
-def validate_v7(row, config, *, receipt=None, check_hash=True, protocol_sha=None):
+def validate_v7(row, config, *, receipt=None, check_hash=True, protocol_sha=None, require_receipt=False):
     race, pair = row["race"], row["pair"]
     if row.get("experiment") != EXPERIMENT or row["app"] != "boatrace":
         raise ValueError("Unexpected v7 experiment")
-    if check_hash and row.get("record_sha") != digest(encode({k: v for k, v in row.items() if k != "record_sha"})):
-        raise ValueError("Changed prediction record")
+    if check_hash:
+        body = {k: v for k, v in row.items() if k not in ("record_sha", "receipt")}
+        if row.get("record_sha") != digest(encode(body)):
+            raise ValueError("Changed prediction record")
+    files = row.get("files") or {}
     if (row["protocol_sha"] != (protocol_sha or digest(PROTOCOL.read_bytes()))
             or row["candidate_sha"] != config["candidate_sha256"]
-            or row["files"]["race-model.mjs"] != config["engines"][ENGINES[0]]
+            or files.get("race-model.mjs") != config["engines"][ENGINES[0]]
+            or ("ratings.mjs" in files and files["ratings.mjs"] != config["engines"][ENGINES[1]])
+            or ("predict.mjs" in files and files["predict.mjs"] != config["engines"][ENGINES[2]])
             or row["pair_sha"] != digest(encode(pair))):
         raise ValueError("Unexpected model, protocol, or predictions")
+    window_days = (date.fromisoformat(config["end"]) - date.fromisoformat(config["start"])).days + 1
+    if window_days < 30:
+        raise ValueError("v7 requires at least 30 consecutive calendar days")
     if not config["start"] <= race["day"] <= config["end"]:
         raise ValueError("Outside locked evaluation window")
     predicted, cutoff = parsed(row["predicted"]), parsed(race["cutoff"])
     if not parsed(race["fetched"]) <= parsed(row["committed"]) <= parsed(row["pages"]) <= predicted <= cutoff:
         raise ValueError("Unverified record time")
-    if receipt is not None and not predicted <= receipt <= cutoff:
+    eff_receipt = receipt if receipt is not None else (parsed(row["receipt"]) if row.get("receipt") else None)
+    if require_receipt and eff_receipt is None:
+        raise ValueError("Missing server receipt timestamp")
+    if eff_receipt is not None and not predicted <= eff_receipt <= cutoff:
         raise ValueError("Late workflow receipt")
     deadline = parsed(race["day"] + "T" + race["clock"] + "+09:00")
     if deadline != parsed(race["deadline"]) or [b[0] for b in race["entries"]] != list(range(1, 7)):
