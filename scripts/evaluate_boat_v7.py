@@ -74,7 +74,7 @@ def main():
         if (
             hashlib.sha256(raw).hexdigest() != protocol[kind + "_sha256"]
             or model["version"] != version
-            or max(model["as_of"], model.get("promotion_used_until", model["as_of"]))
+            or max(model["as_of"], (model.get("promotion_used_until") or model["as_of"]))
             >= str(start)
         ):
             cli.error(

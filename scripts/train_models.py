@@ -1515,6 +1515,7 @@ def evaluate_boat_promotion(
     min_races=1500,
     live_rows=None,
     min_live=500,
+    all_dates=None,
 ):
     """Compare incumbent Champion vs Challenger on strictly mutually-untouched same-race window."""
     if champion_model["as_of"] > candidate_model["as_of"]:
@@ -1541,6 +1542,12 @@ def evaluate_boat_promotion(
         "input_source": "observed_before_deadline",
         "modes": {},
     }
+    if all_dates is not None:
+        independent = int(((all_dates > barrier) & (all_dates < cutoff)).sum())
+        days = (date.fromisoformat(cutoff) - date.fromisoformat(barrier)).days - 1
+        details["independent_total"], details["independent_days"] = independent, days
+        if independent < 3500 or days < 30:
+            return False, f"hold_insufficient_independent_total ({independent}R, {days}d)", details
     if n_promo < min_races:
         return (
             False,
@@ -1973,7 +1980,7 @@ def train(db, fan, champion_eval=None, champion_model=None, *, version=6):
             eligible_courses = np.asarray([row[2] for row in verified], dtype=np.int64)
             promoted, guard_reason, promo_details = evaluate_boat_promotion(
                 champion_model, model, eligible_x, place[indices], dates[indices],
-                eligible_courses, start.isoformat(), live_rows=[row[3] for row in verified]
+                eligible_courses, start.isoformat(), live_rows=[row[3] for row in verified], all_dates=dates
             )
             if promoted:
                 model["promotion_used_until"] = promo_details["window"][1]
