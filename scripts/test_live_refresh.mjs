@@ -107,3 +107,13 @@ test("a GitHub 403 still lets the dated Pages file add a result", async t => {
   assert.equal(first(merged).result.payouts.trifecta[0].amount, 1800);
   assert.match(liveStatus(merged, first(merged), Date.now()), /版未確認/);
 });
+
+test("scratched non-podium boats do not erase already observed results", () => {
+  const prior = day(race);
+  const rest = { ...racers };
+  delete rest[6];
+  const update = day({ ...race, racers: rest, result: null }, 5000);
+  const row = first(reconcileDay(prior, update));
+  assert.equal(row.scratchedRace, true);
+  assert.equal(row.result.payouts.trifecta[0].amount, 1800);
+});

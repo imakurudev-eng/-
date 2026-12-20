@@ -1022,6 +1022,7 @@ function renderRaceSimulation() {
     triGrid.innerHTML = `<div class="section-sub" style="margin:0;">6艇揃いのレースのみ3連単を算出します。</div>`;
     exGrid.innerHTML = "";
     document.getElementById("race-forecast-summary").hidden = true;
+    document.getElementById("preview-mode-btn").hidden = true;
     const tacticsPanel = document.getElementById("race-tactics-panel");
     if (tacticsPanel) tacticsPanel.hidden = true;
     renderRaceResultReview(null, "欠場対象外");
@@ -1714,11 +1715,19 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     race.boats.every(boat => prevSlotsByFrame.get(boat.frame)?.reg === boat.reg) &&
     new Set(appState.raceSlots.map(slot => slot.course)).size === 6 &&
     appState.raceSlots.every(slot => Number.isInteger(slot.course) && slot.course >= 1 && slot.course <= 6);
-  if (!keepCourses) EV_ODDS.clear();
+  if (keepInputs) {
+    const replaced = new Set(race.boats.filter(b => {
+      const previous = prevSlotsByFrame.get(b.frame);
+      return (previous?.reg || previous?.lastReg) && (previous.reg || previous.lastReg) !== b.reg;
+    }).map(b => b.frame));
+    for (const key of EV_ODDS.keys()) {
+      if ((key.match(/[1-6]/g) || []).some(frame => replaced.has(Number(frame)))) EV_ODDS.delete(key);
+    }
+  }
   appState.raceSlots = [1, 2, 3, 4, 5, 6].map((frame, i) => {
     const b = boatByFrame.get(frame);
     if (!b) {
-      return { course: frame, reg: 0, name: "欠場", grade: "—", motor: null, hullRate: null, exh: null, exhSource: null };
+      return { course: frame, reg: 0, lastReg: prevSlotsByFrame.get(frame)?.reg || prevSlotsByFrame.get(frame)?.lastReg, name: "欠場", grade: "—", motor: null, hullRate: null, exh: null, exhSource: null };
     }
     const ocr = ocrEntries[i];
     const prev = prevSlotsByFrame.get(frame);
@@ -2500,6 +2509,10 @@ function renderAutoLoopDashboard() {
   }[name] || "CondLogit線形");
   const preTrees = MODEL?.pre_gbdt?.trees?.length ?? 0;
   const liveTrees = MODEL?.live_gbdt?.trees?.length ?? 0;
+  const challenger = hist.challenger?.pre;
+  const challengerMetrics = challenger?.candidates?.[challenger.selected];
+  const contender = Number.isFinite(challengerMetrics?.val_race_ce)
+    ? " ／ 選定時の単勝LogLoss " + challengerMetrics.val_race_ce.toFixed(4) : "";
 
   // Build 7-day rolling curves for live_top1 and live_t15
   const series = daily.map((row, idx) => {
@@ -2550,7 +2563,7 @@ function renderAutoLoopDashboard() {
       </div>
       <span class="alert-pill ${promo.promoted !== false ? "is-up" : "is-warn"}">v${hist.model_version ?? 5} · ${status}</span>
     </div>
-    <p class="section-sub" role="status">最新 Challenger 検証結果　${escapeHTML(decision + count)}</p>
+    <p class="section-sub" role="status">最新 Challenger 検証結果　${escapeHTML(decision + count + contender)}</p>
     <div class="autoloop-kpi-grid num">
       <div class="autoloop-kpi">
         <span class="autoloop-kpi-label">蓄積レース資産（自動収集）</span>

@@ -547,7 +547,15 @@ function gainsEvidence(old, race) {
 }
 
 function protectRace(old, race) {
-  if (!sameEntries(old, race)) return race;
+  if (!sameEntries(old, race)) {
+    const subset = race.boats.every(b => old.boats.some(a => a.frame === b.frame && a.reg === b.reg));
+    const podiumPresent = old.result?.boats.filter(b => b.place >= 1 && b.place <= 3)
+      .every(b => race.boats.some(a => a.frame === b.frame));
+    if (subset && podiumPresent && !race.result) {
+      return { ...race, result: old.result, refundFrames: old.refundFrames, finished: true, retained: true };
+    }
+    return race;
+  }
   const keep = () => ({ ...old, retained: true });
   if (old.result && !race.result) return keep();
   if (old.result && race.result) {
