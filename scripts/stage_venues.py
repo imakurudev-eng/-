@@ -57,14 +57,66 @@ def stage(root):
     for name in BUNDLE_NAMES:
         assets[name] = (data / name).read_bytes()
         bundle.update(hashlib.sha256(assets[name]).digest())
+    today_path = data / "today_races.json"
+    today_raw = today_path.read_bytes() if today_path.exists() else b""
+    if today_raw:
+        bundle.update(hashlib.sha256(today_raw).digest())
     tag = bundle.hexdigest()[:16]
     generation = data / "generation" / tag
     generation.mkdir(parents=True, exist_ok=True)
     for name, raw in assets.items():
         (generation / name).write_bytes(raw)
+
+    active_date = ""
+    if today_raw:
+        today_obj = json.loads(today_raw)
+        active_date = str(today_obj.get("date") or "")
+        venues_today = today_obj.get("venues") or {}
+        today_ids = sorted({
+            int(b[1]) for races in venues_today.values() for r in races for b in r[3]
+        })
+        quick_ids = {4320, 4238, 4418, 3941, 4502, 4571, 4926, 3415}
+        keep_ids = set(today_ids) | quick_ids
+        keep_strs = {str(i) for i in keep_ids}
+        active_venues = set(venues_today.keys())
+        if today_ids:
+            active_base = dict(base)
+            active_racers = [r for r in base["racers"] if r[0] in keep_ids]
+            active_base["racers"] = active_racers or base["racers"][:1]
+            active_base["meta"] = {
+                **base["meta"],
+                "active_only": True,
+                "active_date": active_date,
+                "active_ids": today_ids,
+            }
+            active_base_raw = json.dumps(active_base, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+            if len(gzip.compress(active_base_raw, mtime=0)) >= 500 * 1024:
+                raise ValueError("boatrace_active.json exceeds the JSON budget")
+            (generation / "boatrace_active.json").write_bytes(active_base_raw)
+
+            full_feat = json.loads(assets["racer_features.json"])
+            active_feat = {}
+            for k, v in full_feat.items():
+                if k in ("racers", "recent", "tactical", "ratings") and isinstance(v, dict):
+                    active_feat[k] = {rid: val for rid, val in v.items() if rid in keep_strs}
+                elif k in ("motors", "motor_last_days") and isinstance(v, dict):
+                    active_feat[k] = {mk: val for mk, val in v.items() if mk.split("-", 1)[0] in active_venues}
+                else:
+                    active_feat[k] = v
+            active_feat_raw = json.dumps(active_feat, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+            if len(gzip.compress(active_feat_raw, mtime=0)) >= 500 * 1024:
+                raise ValueError("racer_features_active.json exceeds the JSON budget")
+            (generation / "racer_features_active.json").write_bytes(active_feat_raw)
+        else:
+            active_date = ""
+
     html = html.replace(mark, f'name="venue-files" content="{" ".join(ids)}"')
     html = html.replace('name="boat-data-generation" content=""', f'name="boat-data-generation" content="{tag}"')
-    html = html.replace('./data/boatrace_data.json', f'./data/generation/{tag}/boatrace_data.json')
+    if active_date:
+        html = html.replace('name="boat-active-roster" content=""', f'name="boat-active-roster" content="{active_date}"')
+        html = html.replace('./data/boatrace_data.json', f'./data/generation/{tag}/boatrace_active.json')
+    else:
+        html = html.replace('./data/boatrace_data.json', f'./data/generation/{tag}/boatrace_data.json')
     html = html.replace('</head>', f'<meta name="boat-history-receipt" content="{receipt}" />\n</head>')
     page.write_text(html)
     for name in SOURCE_NAMES:

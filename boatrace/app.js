@@ -7,6 +7,7 @@ import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, h
 import { computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue } from "./live-race.mjs?v=20261220-4";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
+const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
 function dataAsset(name) {
   return "./data/" + (/^[a-f0-9]{16}$/.test(dataGeneration) ? "generation/" + dataGeneration + "/" : "") + name + ".json";
 }
@@ -74,6 +75,11 @@ let conditionalStarters = false;
 let detailedRace = true;
 let fullTickets = false;
 let loadBuildAnalytics;
+let partialRoster = false;
+let activeRosterDate = null;
+let activeCoveredIds = new Set();
+let fullRosterLoaded = false;
+let ensureFullRoster;
 
 let venues;
 const waiting = new Map();
@@ -432,6 +438,11 @@ function attachRacerAutocomplete(inputEl, listEl, onSelect) {
     debouncedRender.cancel();
     inputEl.select();
     renderList("");
+    if (partialRoster) {
+      ensureFullRoster?.().then(() => {
+        if (document.activeElement === inputEl) renderList(inputEl.value);
+      });
+    }
   });
   inputEl.addEventListener("input", debouncedRender);
   inputEl.addEventListener("blur", () => {
@@ -1053,7 +1064,19 @@ function renderRaceSimulation() {
     waiting.delete("race");
     document.getElementById("view-race").classList.remove("venue-pending");
     document.getElementById("race-venue-status").hidden = true;
-  } else if (!venueReady("race", stadium.jcd)) return;
+  } else {
+    const needsFull = partialRoster && (
+      !ACTIVE_RACE ||
+      ACTIVE_RACE.date !== activeRosterDate ||
+      appState.raceSlots.some(s => s.reg > 0 && !activeCoveredIds.has(s.reg))
+    );
+    if (needsFull) {
+      document.getElementById("race-model-mode").textContent = "全選手データ読込中…";
+      ensureFullRoster?.();
+      return;
+    }
+    if (!venueReady("race", stadium.jcd)) return;
+  }
 
   if (activeR?.scratchedRace && !conditionalStarters) {
     const miss = (activeR.missingFrames || []).map(f => `${f}枠`).join("・") || "一部枠";
@@ -1293,6 +1316,7 @@ function renderRaceSimulation() {
     wave: (wave ?? pvRace?.waveHeight ?? 0) >= 6 ? "高波" : null,
     outside: effCourses[lead.i] >= 3 ? "外コース本命" : null,
     course: pvRace?.hasCourseChange ? "展示で進入変更" : null,
+    deep_in: effCourses[0] === 0 && effCourses.slice(3).some(c => c <= 2) ? "深イン警戒" : null,
     motor: motorResets?.size > 0 ? "初下ろし機あり" : null,
     history: missingHistory.length > 0 ? "選手履歴不足" : null,
   };
@@ -2209,7 +2233,6 @@ function initScreenshot() {
   const status = document.getElementById("race-screenshot-status");
   const review = document.getElementById("ocr-review");
   const reviewFields = document.getElementById("ocr-review-fields");
-  const known = new Set(racerById.keys());
 
   function apply(entries) {
     const ids = entries.map(r => r.reg);
@@ -2254,6 +2277,8 @@ function initScreenshot() {
     review.hidden = true;
     status.textContent = "画像を端末内で読み取り中…";
     try {
+      if (partialRoster) await ensureFullRoster?.();
+      const known = new Set(racerById.keys());
       const { recognizeScreenshot } = await import("./screenshot-ocr.mjs");
       const { entries, observed } = await recognizeScreenshot(file, known, value => {
         if (value > 0) status.textContent = `画像を端末内で読み取り中… ${value}%`;
@@ -2311,9 +2336,10 @@ function initScreenshot() {
   };
 }
 
-function applyPasteText() {
+async function applyPasteText() {
   const raw = document.getElementById("race-paste-area").value.trim();
   if (!raw) return;
+  if (partialRoster) await ensureFullRoster?.();
   const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 6);
   let matched = 0;
   lines.forEach((line, idx) => {
@@ -2848,6 +2874,7 @@ function switchView(viewName) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   if (viewName === "race") startProgram();
+  else ensureFullRoster?.();
   if (viewName === "analytics") loadBuildAnalytics?.();
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
@@ -2926,41 +2953,65 @@ function populateStadiumDropdowns() {
   });
 }
 
+function addRacerRows(rows) {
+  for (const arr of rows || []) {
+    if (racerById.has(arr[0])) continue;
+    const r = unpackRacer(arr);
+    racerById.set(r.reg, r);
+    const nName = normSearch(r.name);
+    const nKana = normSearch(r.kana);
+    const nBranch = normSearch(r.branch);
+    searchIndex.push({
+      reg: r.reg,
+      regStr: String(r.reg),
+      name: r.name,
+      nName,
+      nKana,
+      grade: r.grade,
+      branch: r.branch,
+      gender: r.gender,
+      wr: r.wr1y,
+      haystack: `${r.reg}|${nName}|${nKana}|${nBranch}|${r.grade.toLowerCase()}`,
+    });
+  }
+}
+
+function applyRacerFeatures(features) {
+  if (!features?.racers) return;
+  for (const racer of racerById.values()) {
+    if (features.racers[racer.reg]) racer.features = features.racers[racer.reg];
+    if (features.recent?.[racer.reg]) racer.recent = features.recent[racer.reg];
+    if (features.tactical?.[racer.reg]) racer.tactical = features.tactical[racer.reg];
+  }
+}
+
 /* ---------- Bootstrap ---------- */
 async function init() {
   initTheme();
   initScrollTopButton();
   try {
-    const resp = await fetch(dataAsset("boatrace_data"));
+    const useActive = Boolean(activeRosterMeta && /^[a-f0-9]{16}$/.test(dataGeneration));
+    let resp = useActive ? await fetch(dataAsset("boatrace_active")) : null;
+    if (!resp || !resp.ok) resp = await fetch(dataAsset("boatrace_data"));
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     DATA = await resp.json();
+    if (DATA.meta?.active_only) {
+      partialRoster = true;
+      activeRosterDate = DATA.meta.active_date || activeRosterMeta;
+      activeCoveredIds = new Set(DATA.meta.active_ids || []);
+    } else {
+      fullRosterLoaded = true;
+    }
     venues = venueData(DATA.meta.features_as_of ?? DATA.meta.model_as_of,
       document.querySelector('meta[name="venue-files"]')?.content ?? "");
 
     DATA.stadiums.forEach(s => stadiumById.set(s.jcd, s));
     const firstRacerReg = DATA.racers[0]?.[0];
-    DATA.racers.forEach(arr => {
-      const r = unpackRacer(arr);
-      racerById.set(r.reg, r);
-      const nName = normSearch(r.name);
-      const nKana = normSearch(r.kana);
-      const nBranch = normSearch(r.branch);
-      searchIndex.push({
-        reg: r.reg,
-        regStr: String(r.reg),
-        name: r.name,
-        nName,
-        nKana,
-        grade: r.grade,
-        branch: r.branch,
-        gender: r.gender,
-        wr: r.wr1y,
-        haystack: `${r.reg}|${nName}|${nKana}|${nBranch}|${r.grade.toLowerCase()}`,
-      });
-    });
+    addRacerRows(DATA.racers);
     // Raw racer rows are unpacked into racerById and searchIndex; release duplicates.
     DATA.racers = null;
 
+    const requestedUrlRacer = Number(new URLSearchParams(window.location.search).get("r")) || null;
     readInitialUrl();
     populateStadiumDropdowns();
     document.getElementById("stadium-select").value = appState.jcd;
@@ -3164,7 +3215,8 @@ async function init() {
     document.getElementById("apply-paste-btn").onclick = applyPasteText;
 
     document.querySelectorAll(".race-preset-btn").forEach(btn => {
-      btn.onclick = () => {
+      btn.onclick = async () => {
+        if (partialRoster) await ensureFullRoster?.();
         const p = btn.dataset.preset;
         const setLineup = (jcd, ids) => {
           appState.raceJcd = jcd;
@@ -3239,6 +3291,46 @@ async function init() {
         return null;
       }
     };
+    let fullRosterRequest;
+    let pendingFullFeatures = null;
+    ensureFullRoster = () => {
+      if (fullRosterLoaded) return Promise.resolve();
+      if (fullRosterRequest) return fullRosterRequest;
+      fullRosterRequest = Promise.all([optional("boatrace_data"), optional("racer_features")]).then(([full, fullFeatures]) => {
+        if (!full?.racers) {
+          fullRosterRequest = null;
+          return;
+        }
+        addRacerRows(full.racers);
+        if (full.meta) DATA.meta = { ...DATA.meta, ...full.meta, active_only: false };
+        if (requestedUrlRacer && racerById.has(requestedUrlRacer) && appState.racerId !== requestedUrlRacer) {
+          appState.racerId = requestedUrlRacer;
+        }
+        const latest = DATA.meta.model_as_of;
+        if (fullFeatures?.as_of === (DATA.meta.features_as_of ?? latest)) {
+          applyRacerFeatures(fullFeatures);
+          if (MODEL) {
+            if (MODEL.version === 7) BOAT_FEATURES = bindRatingState(fullFeatures);
+          } else {
+            pendingFullFeatures = fullFeatures;
+          }
+        }
+        partialRoster = false;
+        fullRosterLoaded = true;
+        lastBeforeCache = null;
+        lastBoatSim = null;
+        viewDirty.predict = true;
+        viewDirty.race = true;
+        viewDirty.heatmap = true;
+        viewDirty.analytics = true;
+        flushView(appState.view);
+      }).catch(err => {
+        fullRosterRequest = null;
+        console.error("Full roster load failed", err);
+      });
+      return fullRosterRequest;
+    };
+
     let started = false;
     startProgram = () => {
       if (started || raceDayRequest) return;
@@ -3246,6 +3338,8 @@ async function init() {
       fetchAndRenderRaceDay(getJstDate());
     };
     if (appState.view === "race") startProgram();
+    else if (partialRoster) ensureFullRoster();
+    if (partialRoster && requestedUrlRacer && !racerById.has(requestedUrlRacer)) ensureFullRoster();
     initScreenshot();
 
     let analyticsRequest;
@@ -3270,16 +3364,22 @@ async function init() {
 
     // Venue history is loaded separately for the active selection.
     (async () => {
-      let [model, features] = await Promise.all([optional("model_params"), optional("racer_features")]);
+      const featureAsset = partialRoster ? "racer_features_active" : "racer_features";
+      let [model, features] = await Promise.all([
+        optional("model_params"),
+        optional(featureAsset).then(f => f || (partialRoster ? optional("racer_features") : null)),
+      ]);
       const latest = DATA.meta.model_as_of;
       if ([3, 4, 5, 6, 7].includes(model?.version) && model.as_of === latest && features?.as_of === (DATA.meta.features_as_of ?? latest) &&
           (!MODEL || MODEL.model_id === model.model_id)) {
-        for (const racer of racerById.values()) {
-          racer.features = features.racers[racer.reg];
-          if (features.recent) racer.recent = features.recent[racer.reg];
-          if (features.tactical) racer.tactical = features.tactical[racer.reg];
+        applyRacerFeatures(features);
+        if (pendingFullFeatures?.as_of === (DATA.meta.features_as_of ?? latest)) {
+          applyRacerFeatures(pendingFullFeatures);
+          BOAT_FEATURES = model.version === 7 ? bindRatingState(pendingFullFeatures) : null;
+          pendingFullFeatures = null;
+        } else {
+          BOAT_FEATURES = model.version === 7 ? bindRatingState(features) : null;
         }
-        BOAT_FEATURES = model.version === 7 ? bindRatingState(features) : null;
         MODEL = model;
         programBoard.setModelMeta({
           version: MODEL.version,

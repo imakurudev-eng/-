@@ -1,5 +1,8 @@
 """Capture and verify immutable BOATRATE v7 experiment inputs."""
 from datetime import UTC, date, datetime, timedelta
+import re
+import time
+import urllib.request
 
 from capture import HERE, ROOT, boat_cards, check_pages, digest, eligible, encode, parsed, predict, stamp
 from fetch_enrichment import OPENAPI_V1, _extract_day_previews, _fetch_json_with_meta
@@ -8,8 +11,16 @@ EXPERIMENT = "boat-v7-c5ultra-l5u"
 PROTOCOL = HERE / "v7-protocol.json"
 CANDIDATE = HERE / "v7-model.json"
 ENGINES = ("boatrace/race-model.mjs", "boatrace/ratings.mjs", "scripts/shadow/predict.mjs")
+OFFICIAL_BEFOREINFO = "https://www.boatrace.jp/owpc/pc/race/beforeinfo"
 PRE_MINUTES = 10
 LIVE_MINUTES = 2
+
+_TBODY_RE = re.compile(r'<tbody[^>]*class="[^"]*is-fs12[^"]*"[^>]*>([\s\S]*?)</tbody>', re.I)
+_TD_RE = re.compile(r"<td[^>]*>([\s\S]*?)</td>", re.I)
+_TAG_RE = re.compile(r"<[^>]+>")
+_START_RE = re.compile(
+    r'table1_boatImage1Number[^>]*>(\d)<[\s\S]*?table1_boatImage1Time[^>]*>([^<]+)<', re.I
+)
 
 
 def protocol():
@@ -28,15 +39,127 @@ def matched_preview(card, p):
             and sum(b[13] is not None for b in p["b"]) >= 3)
 
 
-def v7_cards(data, day, now, previews, preview_proof=None):
+def parse_official_beforeinfo(html):
+    """Extract 6-boat exhibition times and start-display courses from official boatrace.jp HTML."""
+    exh = [None] * 6
+    tbodies = _TBODY_RE.findall(html or "")
+    for i, tb in enumerate(tbodies[:6]):
+        tds = [re.sub(r"\s+", " ", _TAG_RE.sub(" ", td)).strip() for td in _TD_RE.findall(tb)]
+        if len(tds) > 4:
+            m = re.match(r"^(\d\.\d{2})$", tds[4])
+            if m:
+                exh[i] = float(m.group(1))
+    starts = _START_RE.findall(html or "")
+    courses = None
+    if len(starts) == 6:
+        frames = [int(f) for f, _ in starts]
+        if sorted(frames) == [1, 2, 3, 4, 5, 6]:
+            courses = [0] * 6
+            for course_idx, frame in enumerate(frames, 1):
+                courses[frame - 1] = course_idx
+    if not any(v is not None for v in exh) and courses is None:
+        return None
+    return {"exh": exh, "courses": courses}
+
+
+def cross_check_official_preview(day, venue, number, preview, *, fetcher=None):
+    """Politely cross-check third-party preview exhibition & courses against official boatrace.jp."""
+    ymd = day.replace("-", "")
+    url = f"{OFFICIAL_BEFOREINFO}?rno={int(number)}&jcd={venue}&hd={ymd}"
+    try:
+        if fetcher is not None:
+            html = fetcher(url)
+        else:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; BOATRATE-Audit/1.0)"})
+            with urllib.request.urlopen(req, timeout=8) as res:
+                html = res.read().decode("utf-8", errors="ignore")
+        fetched = stamp(datetime.now(UTC))
+    except Exception:
+        return {"source": url, "fetched": None, "status": "unavailable",
+                "exh_matched": None, "course_matched": None, "official_courses": None}
+
+    parsed_off = parse_official_beforeinfo(html)
+    if not parsed_off:
+        return {"source": url, "fetched": fetched, "status": "unavailable",
+                "exh_matched": None, "course_matched": None, "official_courses": None}
+
+    p_exh = [b[13] for b in preview["b"]]
+    p_crs = [b[11] for b in preview["b"]]
+    o_exh = parsed_off["exh"]
+    o_crs = parsed_off["courses"]
+
+    compared_exh = [
+        abs(pe - oe) <= 0.005
+        for pe, oe in zip(p_exh, o_exh)
+        if pe is not None and oe is not None
+    ]
+    exh_ok = bool(compared_exh) and all(compared_exh) if len(compared_exh) >= 3 else None
+    crs_ok = (p_crs == o_crs) if (o_crs is not None and all(c in range(1, 7) for c in p_crs)) else None
+    if exh_ok is False or crs_ok is False:
+        status = "mismatch"
+    elif exh_ok is True:
+        status = "matched"
+    else:
+        status = "unavailable"
+    return {
+        "source": url,
+        "fetched": fetched,
+        "status": status,
+        "exh_matched": exh_ok,
+        "course_matched": crs_ok,
+        "official_courses": o_crs,
+    }
+
+
+def motor_exchange_provenance(features, venue, race_day, venue_entries, race_entries):
+    """Mirror boatrace/ratings.mjs motorDayResets to record exact motor exchange provenance."""
+    if not features or not race_day or not venue_entries:
+        return [], False
+    anchor = date(1970, 1, 1)
+    day_num = (date.fromisoformat(race_day) - anchor).days
+    zeros = {}
+    for e in venue_entries:
+        if len(e) >= 6 and e[4] is not None:
+            zeros[e[4]] = zeros.get(e[4], True) and e[5] == 0.0
+    majority = bool(zeros) and sum(zeros.values()) * 2 >= len(zeros)
+    previous = (features.get("motor_venue_days") or {}).get(venue, -10**9)
+    exchanges = (features.get("motor_exchange_days") or {}).get(venue, ())
+    venue_reset = (majority and (features.get("motor_zero_majority") or {}).get(venue) is False) or any(
+        previous < d <= day_num for d in exchanges
+    )
+    resets = set(zeros.keys()) if venue_reset else set()
+    if not venue_reset:
+        motors = features.get("motors") or {}
+        last_days = features.get("motor_last_days") or {}
+        for no, zero in zeros.items():
+            key = f"{venue}-{no}"
+            row = motors.get(key)
+            elapsed = day_num - last_days.get(key, day_num)
+            if elapsed > 85 or (zero and elapsed >= 14 and round((row[4] if row else 0) * 120) >= 10):
+                resets.add(no)
+    frames = sorted(
+        int(e[0]) for e in race_entries
+        if len(e) >= 6 and ((e[4] is not None and e[4] in resets) or e[5] == 0.0)
+    )
+    return frames, bool(venue_reset)
+
+
+def v7_cards(data, day, now, previews, preview_proof=None, *, official_check=False, fetcher=None):
     for b in boat_cards(data, day):
         if eligible(b, now):
             yield b
         p = previews.get((b["venue"], b["number"]))
         if preview_proof and p and matched_preview(b, p):
+            live_proof = dict(preview_proof)
             live = dict(b, cutoff=stamp(parsed(b["deadline"]) - timedelta(minutes=LIVE_MINUTES)),
-                        preview=p, preview_proof=preview_proof)
+                        preview=p, preview_proof=live_proof)
             if eligible(live, now):
+                if official_check:
+                    live_proof["official_check"] = cross_check_official_preview(
+                        day, b["venue"], b["number"], p, fetcher=fetcher
+                    )
+                    if fetcher is None:
+                        time.sleep(0.25)
                 yield live
 
 
@@ -77,7 +200,11 @@ def capture_v7(day, out):
     previews = {(v, n): json.loads(p) for _, _, v, n, p in
                 _extract_day_previews(day, response, require_date=True)}
     proof = {"source": url, "fetched": stamp(retrieved), "revision": revision}
-    cards = list(v7_cards(data, day, retrieved, previews, proof))
+    cards = list(v7_cards(data, day, retrieved, previews, proof, official_check=True))
+    venue_all_entries = {
+        v: [entry for race in races for entry in race[3]]
+        for v, races in data.get("venues", {}).items()
+    }
     pairs = predict("boatrace", cards, candidate=candidate)
     predicted = datetime.now(UTC)
     count = {"pre": 0, "live": 0}
@@ -87,6 +214,11 @@ def capture_v7(day, out):
             if not pair or not eligible(card, predicted) or not parsed(card["fetched"]) <= parsed(committed) <= seen:
                 continue
             card["missing_history"] = any(str(reg) not in features["racers"] for reg in card["ids"])
+            ex_frames, venue_reset = motor_exchange_provenance(
+                features, card["venue"], day, venue_all_entries.get(card["venue"], ()), card["entries"]
+            )
+            card["motor_exchange_frames"] = ex_frames
+            card["motor_venue_reset"] = venue_reset
             row = {"app": "boatrace", "experiment": EXPERIMENT, "sha": rev, "committed": committed,
                    "protocol_sha": digest(PROTOCOL.read_bytes()), "files": hashes, "pages": stamp(seen),
                    "candidate_sha": config["candidate_sha256"], "predicted": stamp(predicted),
@@ -121,6 +253,10 @@ def validate_v7(row, config, *, receipt=None, check_hash=True, protocol_sha=None
         raise ValueError("Unexpected official card")
     if len(set(race["ids"])) != 6 or [b[1] for b in race["entries"]] != race["ids"]:
         raise ValueError("Unexpected B-card lineup")
+    if "motor_exchange_frames" in race:
+        ex = race["motor_exchange_frames"]
+        if not isinstance(ex, list) or any(not isinstance(f, int) or f not in range(1, 7) for f in ex):
+            raise ValueError("Invalid motor exchange frames")
     if pair["mode"] == "live":
         proof = race["preview_proof"]
         if (cutoff != deadline - timedelta(minutes=LIVE_MINUTES)
@@ -128,6 +264,13 @@ def validate_v7(row, config, *, receipt=None, check_hash=True, protocol_sha=None
                 or not parsed(row["pages"]) <= parsed(proof["fetched"]) <= predicted
                 or not matched_preview(race, race["preview"])):
             raise ValueError("Unverified exhibition inputs")
+        off = proof.get("official_check")
+        if off is not None:
+            if (off.get("status") not in ("matched", "mismatch", "unavailable")
+                    or not str(off.get("source", "")).startswith(OFFICIAL_BEFOREINFO)):
+                raise ValueError("Invalid official pre-race cross-check")
+            if off.get("fetched") is not None and not parsed(row["pages"]) <= parsed(off["fetched"]) <= predicted:
+                raise ValueError("Unverified official pre-race cross-check timestamp")
     elif pair["mode"] != "pre" or "preview" in race or cutoff != deadline - timedelta(minutes=PRE_MINUTES):
         raise ValueError("Unverified PRE inputs")
     for probabilities in (pair["pre"], pair["alt"]):

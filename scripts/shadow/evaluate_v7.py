@@ -15,7 +15,7 @@ from evaluate import labels, summary, values
 from race_snapshots import job_summary
 from v7_protocol import EXPERIMENT, protocol, validate_v7
 
-RISK_GROUPS = ("wind", "wave", "outside", "course", "motor", "history")
+RISK_GROUPS = ("wind", "wave", "outside", "course", "deep_in", "motor", "history")
 ORDERS = np.array(list(itertools.permutations(range(6), 3)))
 
 
@@ -26,11 +26,16 @@ def risk_groups(race, probabilities):
     if len(set(courses)) != 6:
         courses = list(range(1, 7))
     win = np.bincount(ORDERS[:, 0], weights=probabilities, minlength=6)
+    course_change = courses != list(range(1, 7))
+    deep_in = courses[0] == 1 and any(courses[i] <= 3 for i in range(3, 6))
     return dict(zip(RISK_GROUPS, (
-        (environment[0] or 0) >= 6, (environment[2] or 0) >= 6,
-        courses[win.argmax()] >= 4, courses != list(range(1, 7)),
-        # Published venue reset provenance is needed to qualify this group.
-        False, bool(race.get("missing_history")),
+        (environment[0] or 0) >= 6,
+        (environment[2] or 0) >= 6,
+        courses[win.argmax()] >= 4,
+        course_change,
+        deep_in,
+        bool(race.get("motor_exchange_frames")),
+        bool(race.get("missing_history")),
     ), strict=True))
 
 
@@ -52,7 +57,6 @@ def risk_report(observations):
     return result
 
 
-
 def decision(pre, live, *, n_pre, n_live, completed):
     if not completed:
         return "collecting"
@@ -72,6 +76,16 @@ def decision(pre, live, *, n_pre, n_live, completed):
     return "review_required" if pre["TOP15"]["lo"] > 0 else "hold_probability_only"
 
 
+def _program_clocks(db, start, end):
+    clocks = {}
+    for day, venue, rno, raw in db.execute(
+        "SELECT race_date,jcd,rno,payload FROM archive WHERE kind='B' AND race_date BETWEEN ? AND ?",
+        (start, end),
+    ):
+        clocks[(day, venue, rno)] = json.loads(raw).get("deadline") or ""
+    return clocks
+
+
 def evaluate_v7(db, ledger, config, today):
     records = {}
     with gzip.open(ledger, "rt") as f:
@@ -83,21 +97,33 @@ def evaluate_v7(db, ledger, config, today):
             if k not in records or parsed(row["predicted"]) > parsed(records[k]["predicted"]):
                 records[k] = row
 
+    clocks = _program_clocks(db, config["start"], config["end"])
     by_day = {"pre": {}, "live": {}}
     counts = {m: Counter() for m in by_day}
+    missing_hours = {m: Counter() for m in by_day}
     target_days = set()
     risk = {mode: {} for mode in by_day}
     for key, ids, y in labels(db, "boatrace", start=config["start"], end=config["end"]):
         target_days.add(key[0])
+        hour = (clocks.get(key) or "")[:2] or "unknown"
         for mode, stat in counts.items():
             stat["target"] += 1
             row = records.get((*key, mode))
             if row is None:
                 stat["missing"] += 1
+                missing_hours[mode][hour] += 1
                 continue
             if row["race"]["ids"] != ids:
                 stat["changed"] += 1
+                missing_hours[mode][hour] += 1
                 continue
+            if mode == "live":
+                off = (row["race"].get("preview_proof") or {}).get("official_check")
+                off_status = off.get("status") if isinstance(off, dict) else "unrecorded"
+                stat[f"official_{off_status}"] += 1
+                if off_status == "mismatch":
+                    missing_hours[mode][hour] += 1
+                    continue
             pair = row["pair"]
             vals = np.array([values(pair[field], y, 6) for field in ("pre", "alt")])
             by_day[mode].setdefault(key[0], np.zeros_like(vals))[:] += vals
@@ -110,12 +136,24 @@ def evaluate_v7(db, ledger, config, today):
     last_k = db.execute("SELECT MAX(race_date) FROM ingested WHERE kind='K'").fetchone()[0]
     complete = today > config["end"] and last_k is not None and last_k >= config["end"]
     metrics = {m: summary(d)[1] if d else {} for m, d in by_day.items()}
-    status = decision(metrics["pre"], metrics["live"], n_pre=counts["pre"]["qualified"],
-                      n_live=counts["live"]["qualified"], completed=complete)
+    n_pre = counts["pre"]["qualified"]
+    n_live = counts["live"]["qualified"]
+    status = decision(metrics["pre"], metrics["live"], n_pre=n_pre, n_live=n_live, completed=complete)
     if complete and target_days.difference(by_day["pre"]):
         status = "hold_missing_race_day"
-    return {"experiment": EXPERIMENT, "start": config["start"], "end": config["end"], "status": status,
-            "target_days": len(target_days), "results_as_of": last_k, "counts": counts, "metrics": metrics, "risk": {m: risk_report(r) for m, r in risk.items()}}
+    shortfall = {
+        "pre": max(0, 3500 - n_pre),
+        "live": max(0, 500 - n_live),
+        "missing_hours_jst": {m: dict(sorted(h.items())) for m, h in missing_hours.items()},
+    }
+    return {
+        "experiment": EXPERIMENT, "start": config["start"], "end": config["end"], "status": status,
+        "target_days": len(target_days), "results_as_of": last_k,
+        "counts": {m: dict(c) for m, c in counts.items()},
+        "shortfall": shortfall,
+        "metrics": metrics,
+        "risk": {m: risk_report(r) for m, r in risk.items()},
+    }
 
 
 def main():
@@ -133,7 +171,14 @@ def main():
         for name, row in metrics.items():
             rows.append(f"| {mode.upper()} {count}R | {name} | {row['base']:.5f} | {row['alt']:.5f} | "
                         f"[{row['lo']:+.5f}, {row['hi']:+.5f}] |")
-    job_summary("BOATRATE v7 前向き評価", f"{result['start']}〜{result['end']} · {result['status']}\n\n" + "\n".join(rows))
+    sf = result["shortfall"]
+    notes = (
+        f"{result['start']}〜{result['end']} · {result['status']} · "
+        f"不足件数 PRE={sf['pre']}R / LIVE={sf['live']}R"
+    )
+    if sf["pre"] > 0 or sf["live"] > 0:
+        notes += f"\n\n欠測時間帯 (JST): PRE={sf['missing_hours_jst']['pre']} / LIVE={sf['missing_hours_jst']['live']}"
+    job_summary("BOATRATE v7 前向き評価", notes + "\n\n" + "\n".join(rows))
 
 
 if __name__ == "__main__":

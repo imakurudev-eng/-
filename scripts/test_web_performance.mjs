@@ -56,6 +56,33 @@ test("every venue has the same inputs as the original files", {skip: !process.en
   await assert.rejects(read("data/local_affinity.json"));
   const tag = page.match(/name="boat-data-generation" content="([a-f0-9]{16})"/)[1];
   assert.deepEqual(await read("data/generation/" + tag + "/model_eval.json"), await source("model_eval"));
+  const activeDay = page.match(/name="boat-active-roster" content="([^"]*)"/)?.[1];
+  if (activeDay) {
+    const [fullBase, activeBase, fullFeat, activeFeat, today] = await Promise.all([
+      source("boatrace_data"),
+      read("data/generation/" + tag + "/boatrace_active.json"),
+      source("racer_features"),
+      read("data/generation/" + tag + "/racer_features_active.json"),
+      source("today_races"),
+    ]);
+    assert.equal(activeDay, today.date);
+    assert.equal(activeBase.meta.active_only, true);
+    const fullById = new Map(fullBase.racers.map(r => [r[0], r]));
+    const activeById = new Map(activeBase.racers.map(r => [r[0], r]));
+    for (const races of Object.values(today.venues || {})) {
+      for (const race of races) {
+        for (const boat of race[3]) {
+          const id = boat[1];
+          if (fullById.has(id)) {
+            assert.deepEqual(activeById.get(id), fullById.get(id));
+            assert.deepEqual(activeFeat.racers[id], fullFeat.racers[id]);
+            assert.deepEqual(activeFeat.recent?.[id], fullFeat.recent?.[id]);
+            assert.deepEqual(activeFeat.tactical?.[id], fullFeat.tactical?.[id]);
+          }
+        }
+      }
+    }
+  }
   const loader=venueData(affinity._as_of,manifest,async url => {
     assert.match(url,/^\.\/data\/venues\//);
     return stub(await read(url));

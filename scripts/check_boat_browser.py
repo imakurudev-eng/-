@@ -105,6 +105,8 @@ with sync_playwright() as pw:
         if asset.is_file():
             initial_bytes += len(gzip.compress(asset.read_bytes(), mtime=0))
     print(f"Owned assets through selected race: {initial_bytes / 1024:.1f} KiB gzip")
+    assert initial_bytes <= 722 * 1024, f"Initial transfer {initial_bytes / 1024:.1f} KiB exceeds 722 KiB target"
+    assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in requests)
     assert not p.locator("#race-editor").get_attribute("open")
     assert p.locator("#race-forecast-summary").evaluate(
         "(n)=>n.compareDocumentPosition(document.getElementById('race-editor')) & 4"
@@ -156,7 +158,7 @@ with sync_playwright() as pw:
     print("mobile width and header", width, height)
     assert width <= args.width and height <= 110
     p.route(
-        "**/generation/*/racer_features.json",
+        "**/generation/*/racer_features*.json",
         lambda r: r.fulfill(json={"as_of": "2000-01-01"}),
     )
     p.reload(wait_until="domcontentloaded")

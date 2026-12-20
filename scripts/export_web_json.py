@@ -306,6 +306,6 @@ if __name__ == "__main__":
     parser.add_argument("--db", default=".work/boatrace_history.sqlite")
     parser.add_argument("--work", default=".work", type=Path)
     parser.add_argument("--output", default="boatrace/data", type=Path)
-    parser.add_argument("--as-of", type=date.fromisoformat, default=today())
+    parser.add_argument("--as-of", type=date.fromisoformat, default=None)
     args = parser.parse_args()
     export(connect(args.db), args.work, args.output, args.as_of)
