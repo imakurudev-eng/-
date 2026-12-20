@@ -1,8 +1,11 @@
 from datetime import date
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from race_records import boat_outcomes, grade, number_one, qualifies, tally
+from race_records import boat_outcomes, grade, has_unsettled, number_one, qualifies, settle, tally
 
 
 class ForecastRecordsTest(unittest.TestCase):
@@ -46,3 +49,33 @@ class ForecastRecordsTest(unittest.TestCase):
     def test_invalid_ticket_order_fails_closed(self):
         with self.assertRaises(ValueError):
             number_one([.2, .3, .5], [["1-2-3", 1.1]] * 15, self.forecast["ids"])
+
+    def test_quick_settle_auto_rechecks_past_unsettled_days_only(self):
+        self.assertTrue(has_unsettled(None))
+        self.assertTrue(has_unsettled({"official": {"pending": 1, "missing_pay": 0}, "reference": {"pending": 0, "missing_pay": 0}}))
+        self.assertTrue(has_unsettled({"official": {"pending": 0, "missing_pay": 1}, "reference": {"pending": 0, "missing_pay": 0}}))
+        self.assertFalse(has_unsettled({"official": {"pending": 0, "missing_pay": 0}, "reference": {"pending": 0, "missing_pay": 0}}))
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp)
+            for d in ("2026-12-19", "2026-12-20", "2026-12-21"):
+                (ledger / "observations" / "boatrace" / d).mkdir(parents=True)
+            (ledger / "boatrace").mkdir(parents=True)
+            (ledger / "boatrace" / "index.json").write_text(json.dumps({
+                "updated_at": "2026-12-21T00:00:00Z",
+                "days": [
+                    {"day": "2026-12-21", "official": {"pending": 144, "missing_pay": 0}},
+                    {"day": "2026-12-20", "official": {"pending": 152, "missing_pay": 0}},
+                    {"day": "2026-12-19", "official": {"pending": 0, "missing_pay": 0}},
+                ],
+            }))
+            calls = []
+
+            def fake_settle_day(_ledger, _app, path, _cache, *, quick=False):
+                calls.append((path.name, quick))
+                return {"day": path.name, "official": {"pending": 0 if path.name == "2026-12-20" else 144, "missing_pay": 0}}
+
+            with patch("race_records.settle_day", side_effect=fake_settle_day):
+                settle(ledger, "2026-12-21", quick=True)
+            # Dec 19 (already settled) skipped; Dec 20 (past unsettled) rechecked with quick=False; Dec 21 stays quick=True.
+            self.assertEqual(calls, [("2026-12-20", False), ("2026-12-21", True)])
+

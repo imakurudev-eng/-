@@ -1,17 +1,20 @@
 import gzip
 import json
+import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 import tempfile
 import unittest
 
 from capture import digest, encode, parsed
-from checkpoint import consolidate
-from evaluate_v7 import RISK_GROUPS, decision, risk_groups, risk_report
+from checkpoint import consolidate, stamp_verified_rows
+from evaluate_v7 import RISK_GROUPS, decision, evaluate_v7, risk_groups, risk_report
 from v7_protocol import (
     ENGINES,
     EXPERIMENT,
     OFFICIAL_BEFOREINFO,
     PROTOCOL,
+    check_v7_feature_state,
     cross_check_official_preview,
     matched_preview,
     motor_exchange_provenance,
@@ -153,3 +156,150 @@ class V7Test(unittest.TestCase):
         wind = {str(i): [30, 3] for i in range(10)}
         self.assertTrue(risk_report({"wind": wind})["wind"]["confirmed"])
         self.assertFalse(risk_report({"wave": {"one": [300, 30]}})["wave"]["confirmed"])
+
+    def test_feature_state_fails_loudly_when_v7_fields_missing_or_stale(self):
+        valid = {
+            "as_of": "2026-12-21",
+            "rated_day": "2026-12-22",
+            "ratings": {"4001": [0.1, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1]},
+            "motors": {"01-21": [0.1, 0.2, 0.1, 0.1, 0.2]},
+            "motor_last_days": {"01-21": 20442},
+            "motor_venue_days": {"01": 20442},
+            "motor_zero_majority": {"01": False},
+        }
+        check_v7_feature_state(valid, day="2026-12-22")
+        for key in ("ratings", "motors", "rated_day", "motor_last_days", "motor_venue_days", "motor_zero_majority"):
+            broken = dict(valid)
+            broken.pop(key)
+            with self.assertRaisesRegex(RuntimeError, key):
+                check_v7_feature_state(broken, day="2026-12-22")
+        with self.assertRaisesRegex(RuntimeError, "as_of"):
+            check_v7_feature_state(dict(valid, as_of="2026-12-22"), day="2026-12-22")
+        with self.assertRaisesRegex(RuntimeError, "rated_day"):
+            check_v7_feature_state(dict(valid, rated_day="2026-12-23"), day="2026-12-22")
+
+    def _make_v7_row(self, config, d, number, *, mode="pre", official_status="matched", receipt=None):
+        ids = list(range(4001, 4007))
+        clock = f"{10 + number // 10:02d}:{number % 60:02d}" if number <= 12 else "12:00"
+        if number <= 12:
+            clock = f"{9 + number:02d}:00"
+        dl = f"{d}T{int(clock[:2]) - 9:02d}:00:00Z"
+        cutoff_min = 2 if mode == "live" else 10
+        cutoff_dt = parsed(dl) - timedelta(minutes=cutoff_min)
+        cutoff = cutoff_dt.isoformat().replace("+00:00", "Z")
+        fetched = (cutoff_dt - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+        committed = (cutoff_dt - timedelta(minutes=40)).isoformat().replace("+00:00", "Z")
+        pages = (cutoff_dt - timedelta(minutes=20)).isoformat().replace("+00:00", "Z")
+        predicted = (cutoff_dt - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+        card = {
+            "day": d, "venue": "01", "number": number, "ids": ids, "clock": clock,
+            "deadline": dl, "cutoff": cutoff, "fetched": fetched,
+            "entries": [[i, reg] for i, reg in enumerate(ids, 1)],
+            "motor_exchange_frames": [], "motor_venue_reset": False,
+        }
+        if mode == "live":
+            preview = {"cl": clock, "b": [[i, reg, *([None] * 9), i, None, 6.75] for i, reg in enumerate(ids, 1)]}
+            card["preview"] = preview
+            proof = {
+                "source": "https://boatraceopenapi.github.io/api/v1/today.json",
+                "fetched": (cutoff_dt - timedelta(minutes=10)).isoformat().replace("+00:00", "Z"),
+            }
+            if official_status is not None:
+                proof["official_check"] = {
+                    "source": f"{OFFICIAL_BEFOREINFO}?rno={number}&jcd=01&hd={d.replace('-', '')}",
+                    "fetched": (cutoff_dt - timedelta(minutes=8)).isoformat().replace("+00:00", "Z"),
+                    "status": official_status,
+                    "exh_matched": official_status == "matched",
+                    "course_matched": official_status == "matched",
+                    "official_courses": [1, 2, 3, 4, 5, 6],
+                }
+            card["preview_proof"] = proof
+        pair = {"mode": mode, "pre": [1 / 120] * 120, "alt": [1 / 120] * 120}
+        row = {
+            "app": "boatrace", "experiment": EXPERIMENT, "candidate_sha": config["candidate_sha256"],
+            "protocol_sha": digest(PROTOCOL.read_bytes()), "pair_sha": digest(encode(pair)), "pair": pair,
+            "files": {
+                "race-model.mjs": config["engines"][ENGINES[0]],
+                "ratings.mjs": config["engines"][ENGINES[1]],
+                "predict.mjs": config["engines"][ENGINES[2]],
+            },
+            "committed": committed, "pages": pages, "predicted": predicted, "race": card,
+        }
+        row["record_sha"] = digest(encode(row))
+        if receipt is not None:
+            row["receipt"] = receipt
+        return row
+
+    def test_stamp_verified_rows_and_require_receipt(self):
+        config = protocol()
+        d = config["start"]
+        row_ok = self._make_v7_row(config, d, 2, mode="pre")
+        row_late = self._make_v7_row(config, d, 1, mode="pre")
+        raw = encode(row_ok) + b"\n" + encode(row_late) + b"\n"
+        # Receipt at 01:47Z is before race 2 cutoff (01:50Z) and after race 1 cutoff (00:50Z).
+        stamped = stamp_verified_rows(raw, parsed(d + "T01:47:00Z"), config=config)
+        rows = [json.loads(line) for line in stamped.splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["race"]["number"], 2)
+        self.assertEqual(rows[0]["receipt"], d + "T01:47:00Z")
+        self.assertEqual(validate_v7(rows[0], config, require_receipt=True), (d, "01", 2))
+        with self.assertRaisesRegex(ValueError, "Missing server receipt"):
+            validate_v7(row_ok, config, require_receipt=True)
+
+    def test_evaluate_v7_excludes_unverified_and_checks_gaps(self):
+        config = protocol()
+        start_d = date.fromisoformat(config["start"])
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE archive (kind TEXT, race_date TEXT, jcd TEXT, rno INTEGER, payload TEXT)")
+        db.execute("CREATE TABLE ingested (kind TEXT, race_date TEXT, count INTEGER)")
+        ids = list(range(4001, 4007))
+        rows = []
+        for offset in range(30):
+            d = (start_d + timedelta(days=offset)).isoformat()
+            db.execute("INSERT INTO ingested VALUES ('K', ?, 2)", (d,))
+            for rno in (1, 2):
+                k_payload = {"boats": [[i, ids[i - 1], i, i, 6.75, 0.15] for i in range(1, 7)]}
+                b_payload = {"deadline": f"{9 + rno:02d}:00", "boats": [[i, ids[i - 1]] for i in range(1, 7)]}
+                db.execute("INSERT INTO archive VALUES ('K', ?, '01', ?, ?)", (d, rno, json.dumps(k_payload)))
+                db.execute("INSERT INTO archive VALUES ('B', ?, '01', ?, ?)", (d, rno, json.dumps(b_payload)))
+                # On day offset 5, omit race 2 PRE to create a 50% (<80%) mid-period coverage gap.
+                if not (offset == 5 and rno == 2):
+                    pre_row = self._make_v7_row(config, d, rno, mode="pre")
+                    pre_row["receipt"] = (parsed(pre_row["race"]["cutoff"]) - timedelta(minutes=2)).isoformat().replace("+00:00", "Z")
+                    rows.append(pre_row)
+            # Day 0 LIVE tests: rno 1 matched, rno 2 unavailable; Day 1 LIVE: rno 1 unrecorded, rno 2 missing receipt.
+            if offset == 0:
+                l1 = self._make_v7_row(config, d, 1, mode="live", official_status="matched")
+                l1["receipt"] = (parsed(l1["race"]["cutoff"]) - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+                l2 = self._make_v7_row(config, d, 2, mode="live", official_status="unavailable")
+                l2["receipt"] = (parsed(l2["race"]["cutoff"]) - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+                rows.extend([l1, l2])
+            elif offset == 1:
+                l1 = self._make_v7_row(config, d, 1, mode="live", official_status=None)
+                l1["receipt"] = (parsed(l1["race"]["cutoff"]) - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+                l2 = self._make_v7_row(config, d, 2, mode="live", official_status="matched", receipt=None)
+                rows.extend([l1, l2])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "paired.jsonl.gz"
+            with gzip.open(ledger, "wb") as f:
+                for row in rows:
+                    f.write(encode(row) + b"\n")
+            res = evaluate_v7(db, ledger, config, "2027-01-21")
+            self.assertEqual(res["counts"]["live"]["qualified"], 1)
+            self.assertEqual(res["counts"]["live"]["unconfirmed_excluded"], 2)
+            self.assertEqual(res["rejected_records"].get("Missing server receipt timestamp"), 1)
+            self.assertEqual(res["shortfall"]["mid_period_gap_days"], [(start_d + timedelta(days=5)).isoformat()])
+            self.assertEqual(res["status"], "hold_mid_period_gap")
+
+        # Also check decision() direct gates: <30 days, missing results, missing race day.
+        pre = {m: dict(lo=-.001, hi=.001, delta=0, alt=.01)
+               for m in ("triLL", "Top1", "TOP15", "winLL", "ECE2", "ECE3")}
+        live = {m: dict(r) for m, r in pre.items()}
+        pre["triLL"]["hi"] = -.001
+        pre["TOP15"]["lo"] = .001
+        self.assertEqual(decision(pre, live, n_pre=3500, n_live=500, completed=True, window_days=29), "hold_window_too_short")
+        self.assertEqual(decision(pre, live, n_pre=3500, n_live=500, completed=True, missing_result_days=1), "hold_missing_results")
+        self.assertEqual(decision(pre, live, n_pre=3500, n_live=500, completed=True, missing_days=1), "hold_missing_race_day")
+        self.assertEqual(decision(pre, live, n_pre=3500, n_live=500, completed=True, gap_days=1), "hold_mid_period_gap")
+

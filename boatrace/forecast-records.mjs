@@ -114,17 +114,41 @@ export function coverage(selected) {
   return counts;
 }
 
+export function settledAggregate(selected, group) {
+  const settledDays = selected.filter(d => {
+    const r = d?.[group];
+    return r && r.graded > 0 && (r.pending ?? 0) === 0 && (r.missing_pay ?? 0) === 0;
+  });
+  const totals = aggregate(settledDays.map(d => d[group]));
+  return {
+    ...totals,
+    days: settledDays.length,
+    from: settledDays.length ? settledDays.at(-1).day : null,
+    to: settledDays.length ? settledDays[0].day : null,
+  };
+}
+
+export function coverageHeadline(overall, isJra = false) {
+  if (isJra) {
+    const base = "公式締切確認済み " + overall.official + " / " + count(overall.target)
+      + (overall.target ? "（" + rate(overall.official, overall.target) + "）" : "");
+    return overall.reference ? base + " ／ 参考 " + count(overall.reference) : base;
+  }
+  const recorded = overall.official + overall.reference;
+  return "全記録 " + recorded + " / " + count(overall.target)
+    + (overall.target ? "（" + rate(recorded, overall.target) + "）" : "");
+}
+
 function renderCoverage(selected, group, totals) {
   const overall = coverage(selected);
   const recorded = overall.official + overall.reference;
   const missing = overall.target - recorded;
-  byId("coverage").textContent = "全記録 " + recorded + " / " + count(overall.target)
-    + (overall.target ? "（" + rate(recorded, overall.target) + "）" : "");
+  byId("coverage").textContent = coverageHeadline(overall, jra);
   const counts = byId("counts");
   counts.replaceChildren();
   if (jra) {
-    valueRow(counts, "公式締切を確認", count(overall.official), group === "official" ? "chosen" : "");
-    valueRow(counts, "締切未確認・参考", count(overall.reference), group === "reference" ? "chosen" : "");
+    valueRow(counts, "正式成績（公式締切確認済み）", count(overall.official), group === "official" ? "chosen" : "");
+    valueRow(counts, "参考記録（公式締切未確認）", count(overall.reference), group === "reference" ? "chosen" : "");
   }
   valueRow(counts, "未記録", count(missing));
   const notes = byId("reasons");
@@ -137,8 +161,10 @@ function renderCoverage(selected, group, totals) {
   if (before) add(notes, "p", "記録開始前の " + count(before) + " は記録率の対象外です。");
   if (overall.unavailable) add(notes, "p", "記録済みのうち体重配信の取得失敗　" + count(overall.unavailable));
   if (jra && !totals.recorded && recorded) {
-    const other = group === "official" ? "発走15分前・参考" : "公式締切を確認";
-    add(notes, "p", "この区分の記録はありません。");
+    const other = group === "official" ? "参考記録（公式締切未確認）" : "正式成績（公式締切確認済み）";
+    add(notes, "p", group === "official"
+      ? "この期間は公式発売締切を確認できた正式成績の記録がありません（締切未確認の参考記録とは分離しています）。"
+      : "この区分の記録はありません。");
     const switchMode = add(notes, "button", other + "を表示", "chip-btn");
     switchMode.type = "button";
     switchMode.onclick = () => {
@@ -151,13 +177,17 @@ function renderCoverage(selected, group, totals) {
       ["field_changed", "出走・発走変更"], ["special_result", "同着・返還等"]];
     const status = ["照合完了 " + count(totals.graded)];
     for (const [key, label] of labels) if (totals[key]) status.push(label + " " + count(totals[key]));
-    add(notes, "p", (jra ? "選択区分　" : "") + status.join(" ／ "));
+    add(notes, "p", (jra ? (group === "reference" ? "参考区分　" : "正式区分　") : "") + status.join(" ／ "));
     if (totals.field_changed + totals.special_result) add(notes, "p", "出走・発走変更と同着・返還等は的中率と収支の対象外です。");
   }
 }
 
-function renderAccuracy(total) {
-  byId("sample").textContent = total.scoredDays + "開催日・照合済み " + count(total.graded);
+function renderAccuracy(total, group) {
+  const isRef = jra && group === "reference";
+  const heading = document.getElementById("accuracy-heading");
+  if (heading) heading.textContent = isRef ? "参考的中率（公式締切未確認）" : "的中率";
+  const pendingNote = total.pending > 0 && total.graded > 0 ? "（結果待ち " + count(total.pending) + " 除く）" : "";
+  byId("sample").textContent = total.scoredDays + "開催日・照合済み " + count(total.graded) + pendingNote;
   const rates = byId("rates");
   rates.replaceChildren();
   for (const [label, hits] of [["3連単 TOP15", total.top15], ["単勝 1位", total.win]]) {
@@ -183,10 +213,26 @@ function renderAccuracy(total) {
   add(panel, "p", "実測 − 予測　" + (diff > 0 ? "+" : "") + diff.toFixed(2) + "ポイント");
 }
 
-function renderMoney(total) {
+function renderMoney(total, settled, group) {
+  const isRef = jra && group === "reference";
+  const heading = document.getElementById("money-heading");
+  if (heading) heading.textContent = isRef ? "3連単の参考収支（公式締切未確認）" : "3連単の仮想収支";
   const panel = byId("returns");
   panel.replaceChildren();
   const pending = total.pending > 0 || total.missing_pay > 0;
+  if (pending && settled && settled.stake > 0) {
+    const span = settled.from === settled.to ? settled.to : settled.from + " 〜 " + settled.to;
+    add(panel, "p", "確定日集計（" + span + "・" + settled.days + "開催日 " + count(settled.graded) + "）", "settled-scope");
+    valueRow(panel, "回収率（確定日分）", rate(settled.confirmed_return, settled.stake), "roi");
+    valueRow(panel, "購入想定額（確定日分）", yen(settled.stake));
+    valueRow(panel, "払戻総額（確定日分）", yen(settled.confirmed_return));
+    valueRow(panel, "差引収支（確定日分）", yen(settled.confirmed_return - settled.stake));
+    const unresolved = [];
+    if (total.pending) unresolved.push("結果待ち " + count(total.pending));
+    if (total.missing_pay) unresolved.push("払戻未確認 " + count(total.missing_pay));
+    add(panel, "p", "未確定分（" + unresolved.join("・") + "）は全レースの結果・払戻が確定した開催日から合算します。");
+    return;
+  }
   const hold = pending ? "未確定" : !total.stake ? "集計待ち" : "";
   valueRow(panel, "回収率", hold || rate(total.confirmed_return, total.stake), "roi");
   valueRow(panel, "照合済みの購入想定額", total.stake ? yen(total.stake) : "集計待ち");
@@ -225,8 +271,9 @@ function renderPeriod() {
   const group = byId("mode").value;
   const rows = selected.map(d => d[group]).filter(Boolean);
   const totals = aggregate(rows);
+  const settled = settledAggregate(selected, group);
   byId("basis").textContent = jra
-    ? "発走予定15分前までに保存した標準予想を、公式発売締切の確認状況別に集計します。"
+    ? "発走予定15分前までに保存した標準予想を、公式発売締切の確認済み（正式成績）と未確認（参考記録）に分離して集計します。"
     : "締切予定10分前までに保存した、枠なり・展示なしの出走表予想を集計します。";
   const first = selected.length > 1 ? selected.at(-1).day + " 〜 " : "";
   byId("status").textContent = selected.length
@@ -234,9 +281,18 @@ function renderPeriod() {
     : "この期間は記録の集計待ちです。";
   byId("metrics").hidden = !selected.length;
   renderCoverage(selected, group, totals);
+  const refBanner = byId("reference-banner");
+  if (refBanner) {
+    const showRef = jra && group === "reference";
+    refBanner.hidden = !showRef;
+    if (showRef) {
+      refBanner.textContent =
+        "参考記録を表示中（公式発売締切未確認）：発走予定15分前までの事前保存は確認していますが、JRA公式発売締切時刻との照合が未確認のため正式成績とは明確に分離しています。";
+    }
+  }
   byId("score").hidden = !totals.recorded;
-  renderAccuracy(totals);
-  renderMoney(totals);
+  renderAccuracy(totals, group);
+  renderMoney(totals, settled, group);
   renderModes(rows, totals);
   const daySelect = byId("day");
   const oldDay = daySelect.value;

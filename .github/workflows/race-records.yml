@@ -13,7 +13,7 @@ on:
         required: false
   schedule:
     - cron: '13,43 0-12 * * *'
-    - cron: '15 14,23 * * *'
+    - cron: '23 13,14,15,23 * * *'
   workflow_run:
     workflows: ['BOAT RACE daily pipeline and Pages', 'JRA autonomous pipeline and Pages']
     types: [completed]
@@ -93,7 +93,7 @@ jobs:
     needs: record
     if: inputs.trigger != 'weights'
     env:
-      FULL: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '15 14,23 * * *' }}
+      FULL: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run' || github.event.schedule == '23 13,14,15,23 * * *' }}
       RETRY_DAY: ${{ inputs.retry_day }}
     permissions:
       contents: write
@@ -113,7 +113,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Load BOAT RACE official archives
-        if: env.FULL == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq lhasa
       - name: Grade published forecasts
         env:

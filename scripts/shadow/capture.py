@@ -65,6 +65,8 @@ def check_pages(app, *, v7=False):
                 "racer_features",
             )
         ]
+        if v7:
+            files.append("ratings.mjs")
     hashes = {}
     partitioned = False
     if app == "boatrace":

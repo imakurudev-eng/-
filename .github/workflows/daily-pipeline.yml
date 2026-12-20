@@ -198,6 +198,12 @@ jobs:
           python scripts/train_models.py --champion-eval boatrace/data/model_eval.json
           python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/candidate-real" --model .work/model_params.json
           python scripts/export_web_json.py
+          python - <<'PY'
+          import json, sys
+          sys.path.insert(0, "scripts/shadow")
+          from v7_protocol import check_v7_feature_state
+          check_v7_feature_state(json.load(open("boatrace/data/racer_features.json")))
+          PY
           python scripts/update_eval_history.py
       - name: Verify Python and browser predictions
         if: env.PHASE != 'snapshot'
@@ -211,14 +217,17 @@ jobs:
           python -m unittest discover -s scripts -p test_outcome_retention.py
           python -m unittest discover -s scripts/jra -p test_weight_pairs.py
           python -m unittest discover -s scripts/jra -p test_live_weights.py
+          python -m unittest discover -s scripts/jra -p test_parity_regression.py
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
           if [ "$PHASE" = evening ] || [ "${{ steps.morning-program.outputs.ready }}" = true ]; then
             python -m unittest discover -s scripts/shadow -p test_board.py
+            python -m unittest discover -s scripts/shadow -p test_v7.py
           fi
           if [ "$PHASE" = evening ]; then
             python -m unittest discover -s scripts -p test_model_parity.py
+            python -m unittest discover -s scripts -p test_boat_input_paths.py
             node scripts/verify_parity.mjs .work/parity.json .work/model_params.json
             python scripts/train_models.py --verify-model boatrace/data/model_params.json --work .work/deployed_parity
             node scripts/verify_parity.mjs .work/deployed_parity/parity.json boatrace/data/model_params.json
@@ -324,6 +333,7 @@ jobs:
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
           python -m unittest discover -s scripts/shadow -p test_board.py
+          python -m unittest discover -s scripts/shadow -p test_v7.py
           node --check boatrace/app.js
           node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
           python -m unittest discover -s scripts -p test_race_records.py
@@ -331,10 +341,12 @@ jobs:
           python -m unittest discover -s scripts -p test_outcome_retention.py
           python -m unittest discover -s scripts/jra -p test_weight_pairs.py
           python -m unittest discover -s scripts/jra -p test_live_weights.py
+          python -m unittest discover -s scripts/jra -p test_parity_regression.py
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
           node --check boatrace/screenshot-ocr.mjs
           python -m unittest discover -s scripts -p test_model_parity.py
+          python -m unittest discover -s scripts -p test_boat_input_paths.py
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
           python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/deployed-real"

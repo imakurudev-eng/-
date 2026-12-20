@@ -87,7 +87,7 @@ def stage(root):
                 **base["meta"],
                 "active_only": True,
                 "active_date": active_date,
-                "active_ids": today_ids,
+                "active_ids": sorted(keep_ids),
             }
             active_base_raw = json.dumps(active_base, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
             if len(gzip.compress(active_base_raw, mtime=0)) >= 500 * 1024:

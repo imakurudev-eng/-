@@ -9,8 +9,24 @@ import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from capture import parsed
+from capture import encode, parsed, stamp
 from v7_protocol import validate_v7, protocol
+
+
+def stamp_verified_rows(contents, receipt, config=None):
+    """Filter and stamp raw capture artifact JSONL with the GitHub server receipt timestamp."""
+    cfg = config or protocol()
+    verified = []
+    for line in contents.splitlines(keepends=True):
+        row = json.loads(line)
+        if row.get("experiment"):
+            if receipt > parsed(row["race"]["cutoff"]):
+                continue
+            validate_v7(row, cfg, receipt=receipt)
+            row["receipt"] = stamp(receipt)
+            line = encode(row) + b"\n"
+        verified.append(line)
+    return b"".join(verified)
 
 
 def consolidate(paths, output):
@@ -100,16 +116,7 @@ def main():
                             )
                             contents = z.read(item)
                             if a["name"].startswith("race-pairs-") and not item.endswith(".gz"):
-                                receipt = parsed(a["created_at"])
-                                verified = []
-                                for line in contents.splitlines(keepends=True):
-                                    row = json.loads(line)
-                                    if row.get("experiment"):
-                                        if receipt > parsed(row["race"]["cutoff"]):
-                                            continue
-                                        validate_v7(row, protocol(), receipt=receipt)
-                                    verified.append(line)
-                                contents = b"".join(verified)
+                                contents = stamp_verified_rows(contents, parsed(a["created_at"]))
                             path.write_bytes(contents)
                             paths.append(path)
         count = consolidate(paths, Path("paired-ledger.jsonl.gz"))

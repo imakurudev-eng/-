@@ -6,8 +6,8 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
   <title>予想実績 | BOATRATE・TURFRATE</title>
   <link rel="stylesheet" href="./style.css?v=20261219-4">
-  <link rel="stylesheet" href="./forecast-records.css?v=20261220-1">
-  <script type="module" src="./forecast-records.mjs?v=20261221-1"></script>
+  <link rel="stylesheet" href="./forecast-records.css?v=20261221-1">
+  <script type="module" src="./forecast-records.mjs?v=20261221-2"></script>
 </head>
 <body>
   <header class="records-header">
@@ -36,7 +36,7 @@
       </label>
       <label id="records-mode-label" hidden>集計区分
         <select id="records-mode" class="mini-select" disabled>
-          <option value="official">公式締切を確認</option><option value="reference">発走15分前・参考</option>
+          <option value="official">正式成績（公式締切確認済み）</option><option value="reference">参考記録（公式締切未確認）</option>
         </select>
       </label>
       <span id="records-updated"></span>
@@ -53,6 +53,7 @@
         <div id="records-counts"></div>
         <div id="records-reasons"></div>
       </section>
+      <p id="records-reference-banner" class="reference-banner" role="note" hidden></p>
       <div id="records-score" class="score">
         <section class="card card-pad" aria-labelledby="accuracy-heading">
           <div class="records-row">
