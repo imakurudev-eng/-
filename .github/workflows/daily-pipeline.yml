@@ -31,6 +31,9 @@ on:
       - 'scripts/shadow/predict.mjs'
       - 'scripts/official.py'
       - 'scripts/test_boat_board.mjs'
+      - 'scripts/boat_live_odds.py'
+      - 'scripts/test_boat_live_odds.py'
+      - 'scripts/test_boat_live_odds.mjs'
       - 'scripts/board_recovery.py'
       - 'scripts/test_live_refresh.mjs'
       - 'scripts/test_forecast_records.mjs'
@@ -211,7 +214,9 @@ jobs:
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          node --check boatrace/live-odds.mjs
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          python -m unittest discover -s scripts -p test_boat_live_odds.py
           python -m unittest discover -s scripts -p test_race_records.py
           python -m unittest discover -s scripts -p test_record_coverage.py
           python -m unittest discover -s scripts -p test_outcome_retention.py
@@ -335,7 +340,9 @@ jobs:
           python -m unittest discover -s scripts/shadow -p test_board.py
           python -m unittest discover -s scripts/shadow -p test_v7.py
           node --check boatrace/app.js
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          node --check boatrace/live-odds.mjs
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          python -m unittest discover -s scripts -p test_boat_live_odds.py
           python -m unittest discover -s scripts -p test_race_records.py
           python -m unittest discover -s scripts -p test_record_coverage.py
           python -m unittest discover -s scripts -p test_outcome_retention.py

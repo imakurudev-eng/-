@@ -1,0 +1,57 @@
+name: BOAT RACE T-3m official odds
+
+on:
+  workflow_dispatch:
+    inputs:
+      watch:
+        description: "Watch for up to three hours instead of running once"
+        type: boolean
+        default: false
+        required: false
+  # Five overlapping 3h windows cover 08:13 JST through 23:13 JST (morning through midnight races).
+  schedule:
+    - cron: '13 23,2,5,8,11 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boat-live-odds
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 195
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: boat-odds
+          path: .work/boat-odds
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify T-3m odds parser and EV ranking logic
+        run: |
+          python -m unittest discover -s scripts -p test_boat_live_odds.py
+          node --test scripts/test_boat_live_odds.mjs
+      - name: Capture official 3連単 odds at T-3m before closing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.watch }}
+        run: |
+          git -C .work/boat-odds config user.name 'github-actions[bot]'
+          git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          options=()
+          if [[ "$ONCE" == true ]]; then options+=(--once); fi
+          python -u scripts/boat_live_odds.py --publish .work/boat-odds "${options[@]}"

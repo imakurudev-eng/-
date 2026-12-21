@@ -2453,3 +2453,109 @@ tr.is-refund-row td {
   .board-row-with-actions { grid-template-columns: minmax(0, 1fr); }
   .board-row-actions { display: flex; justify-content: flex-end; }
 }
+
+/* T-3m official odds EV Top 10 card */
+.ev-top10-card {
+  margin-bottom: 16px;
+}
+.ev-top10-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ev-top10-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.ev-top10-item {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+.ev-top10-item.is-plus {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+}
+.ev-rank-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--navy);
+  color: var(--navy-ink);
+  font-size: 11.5px;
+  font-weight: 800;
+}
+.ev-top10-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.ev-top10-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ev-top10-code {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.ev-top10-meta {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.ev-top10-right {
+  text-align: right;
+  display: grid;
+  gap: 2px;
+}
+.ev-val-strong {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.ev-top10-item.is-plus .ev-val-strong {
+  color: var(--up);
+}
+.ev-odds-sub {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.ev-top10-empty {
+  grid-column: 1 / -1;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.ev-top10-note {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+@media (max-width: 640px) {
+  .ev-top10-grid { grid-template-columns: minmax(0, 1fr); }
+  .ev-top10-item { padding: 9px 10px; }
+}
+

@@ -5,6 +5,7 @@ from datetime import datetime
 import gzip
 import json
 import os
+import re
 from urllib.parse import urlsplit
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -199,12 +200,45 @@ with sync_playwright() as pw:
     cmp_requests = []
     p_cmp.on("pageerror", lambda e: cmp_errors.append(str(e)))
     p_cmp.on("request", lambda r: cmp_requests.append(r.url))
-    p_cmp.route("https://**", lambda r: r.abort("failed"))
+    first_venue = sorted(today_meta["venues"])[0]
+    first_race = today_meta["venues"][first_venue][0]
+    mock_odds_feed = {
+        "date": today_day,
+        "updated_at": f"{today_day}T09:57:05+09:00",
+        "target_lead_sec": 180,
+        "races": {
+            f"{first_venue}-{first_race[0]}": {
+                "venue": first_venue,
+                "number": first_race[0],
+                "ids": [b[1] for b in first_race[3]],
+                "deadline": first_race[1],
+                "odds_updated": "09:57",
+                "fetched_at": f"{today_day}T09:57:05+09:00",
+                "lead_sec": 175,
+                "scratched": [],
+                "trifecta": [round(12.0 + i * 2.5, 1) for i in range(120)],
+            }
+        },
+    }
+    p_cmp.route(re.compile(r"^https://"), lambda r: (
+        r.fulfill(json=mock_odds_feed, headers={"access-control-allow-origin": "*"})
+        if r.request.url.endswith("/odds.json")
+        else r.abort("failed")
+    ))
     p_cmp.goto(f"http://127.0.0.1:{srv.server_port}/boatrace/#compare", wait_until="domcontentloaded")
+    p_cmp.locator("#today-venue").select_option(first_venue)
     p_cmp.locator("#today-race-buttons button").first.click()
     p_cmp.wait_for_selector("#race-trifecta-grid .combo-item")
+    p_cmp.wait_for_selector("#ev-top10-grid .ev-top10-item")
+    assert p_cmp.locator("#ev-top10-grid .ev-top10-item").count() == 10
+    ev_vals = p_cmp.evaluate(
+        "Array.from(document.querySelectorAll('#ev-top10-grid .ev-val-strong')).map(n => parseFloat(n.textContent.replace('EV ', '')))"
+    )
+    assert len(ev_vals) == 10 and all(ev_vals[i] >= ev_vals[i + 1] for i in range(9)), f"EV not sorted desc: {ev_vals}"
+    cmp_width = p_cmp.evaluate("document.documentElement.scrollWidth")
+    assert cmp_width <= args.width, f"EV Top 10 caused overflow: {cmp_width} > {args.width}"
     cmp_bytes = owned_gzip_bytes(cmp_requests)
-    print(f"Owned assets through selected today race ({today_day} #compare): {cmp_bytes / 1024:.1f} KiB gzip")
+    print(f"Owned assets through selected today race ({today_day} #compare): {cmp_bytes / 1024:.1f} KiB gzip (EV Top 10 verified: {ev_vals[0]:.2f}..{ev_vals[-1]:.2f})")
     assert cmp_bytes <= 722 * 1024, f"#compare transfer {cmp_bytes / 1024:.1f} KiB exceeds 722 KiB target"
     assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in cmp_requests), \
         f"Unexpected full roster fetch on #compare today race: {cmp_requests}"

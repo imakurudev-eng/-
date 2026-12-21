@@ -2,18 +2,22 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-21 08:40 JST 時点）
+## 現在の本番状態（2026-12-22 08:05 JST 時点）
 
-- **最新 `main` コミット**: `3d6a21f`（コード最新 `54f995c` + BOAT夜間 `66025a6` + JRA夜間 `3d6a21f`）
+- **最新 `main` ベース**: `763fe45` ＋ 本コミット（BOATRATE 締切3分前オッズ自動取得・EVトップ10表示）
+- **配信専用ブランチ**:
+  - `race-records`（過去予想実績）
+  - `boat-odds`（BOATRATE 当日締切3分前公式3連単オッズ `odds.json`、gzip < 500 KiB）
 - **稼働モデル**:
-  - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-20` / `rated_day: 2026-12-21`、gzip 302,749 B）
-  - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-21 07:45 JST`）
+  - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-21` / `rated_day: 2026-12-22`、gzip 302,574 B、`today_races.json`: `2026-12-22` 12場 144R）
+  - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-22 05:35 JST`）
 - **進行中・監視中のイベント**:
-  - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
-  - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。UI上で明確分離済みだが、週末開催時の `official` 記録取得状況を引き続き監視。
+  - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**本日開始**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
+  - **BOATRATE 締切3分前オッズ収集**: `.github/workflows/boat-odds.yml`（5本の3時間ウィンドウ 08:13〜23:13 JST で `boat-odds` ブランチ `odds.json` を自動更新）。
+  - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
-  - `a2070ba` 初回転送量削減（通常起動 422.1 KiB / `#compare` 420.2 KiB gzip）と特徴量障害時の原子的な旧世代保持・自動フォールバック
+  - `a2070ba` 初回転送量削減（通常起動 443.6 KiB / `#compare` 499.6 KiB gzip、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
 
 ---
 
@@ -30,6 +34,23 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-22 08:05 JST | Gemini (Antigravity) | 本コミット（ベース `763fe45`）
+- **担当範囲**: BOATRATE に公式3連単オッズの締切3分前（T-3分）自動収集・配信基盤と、予測確率×3分前オッズの期待値（EV）トップ10表示 UI を実装（予測特徴量へは一切使用せず、v6/v7モデルおよび凍結ピン無変更）。
+- **主な変更ファイル**:
+  - バックエンド・Actions: `scripts/boat_live_odds.py`, `.github/workflows/boat-odds.yml`, `.github/workflows/daily-pipeline.yml`, orphan ブランチ `boat-odds`（`odds.json`）
+  - フロントエンド: `boatrace/live-odds.mjs`, `boatrace/public-version.mjs`, `boatrace/app.js`, `boatrace/index.html`, `boatrace/style.css`
+  - テスト: `scripts/test_boat_live_odds.py`, `scripts/test_boat_live_odds.mjs`, `scripts/check_boat_browser.py`
+- **検証結果**:
+  - `node --check` 全JS/MJS 合格、Workflow YAML + `bash -n` 合格、`check_web_size.py`（チェックアウト・`.work/pages-check` 両方）合格
+  - Node 単体テスト 42/42 pass、Python 単体テスト 96/96 OK（`scripts` 40 / `scripts/jra` 30 / `scripts/shadow` 26）
+  - 実データパリティ: v6 250件・v7 251件とも全120通り最大誤差 `4.44e-15`（`< 1e-9`）
+  - `check_boat_browser.py`（390px・320px）合格: `#compare` EVトップ10降順表示・横はみ出しゼロ確認、自サイト転送量 `#compare` 499.6 KiB / 通常起動 443.6 KiB gzip、通信障害注入4種すべて合格
+  - `check_mobile_memory.py` 合格: 24場巡回後 JSヒープ `3.832 → 5.961 MiB`（`11f7ea34` 最適化維持）、BOAT/JRA 実績DOM解放維持
+  - 保護ファイル（`index.html`, `eva/`, `jra/`, `boatrace/race-model.mjs`, `boatrace/ratings.mjs`, `boatrace/frozen/`, `scripts/shadow/`）変更ゼロ
+- **次担当への引き継ぎ・注意点**:
+  - Codex 側で JRA（`jra/`）向けに同等の「締切3分前オッズ自動取得＋EVトップ60 厳密フォーメーション表示」を独立実装予定。`boatrace/` や `boat-odds` には触れず、`jra-odds` ブランチ・`.github/workflows/jra-odds.yml` として分離すること。
+  - v7 シャドウ検証期間（`2026-12-22`〜`2027-01-20` JST）開始中につき、`scripts/shadow/v7-*` および予測モデルコードは絶対に変更しないこと。
 
 ### 2026-12-21 07:50 JST | Gemini (Antigravity) | コミット `b1ed7ba`〜`3d6a21f`
 - **担当範囲**: 第三者監査 P0-1〜P1-2 修正、`11f7ea34` との競合なし統合、`daily-pipeline.yml` Bashヒアドキュメント構文エラー修正、本番Actions・実画面公開確認（詳細: `docs/audit-fixes-2026-12-21.md`）。

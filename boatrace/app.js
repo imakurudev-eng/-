@@ -1,11 +1,12 @@
 import { concentration, conditionOnStarters, raceOddsKey, validRaceOdds } from "./race-options.mjs";
 import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
-import { publicRevision } from "./public-version.mjs?v=2";
+import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
+import { extractRaceAutoOdds, fetchBoatOddsFeed, oddsScheduleInfo, rankTopEvTrifectas } from "./live-odds.mjs?v=20261222-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -94,6 +95,10 @@ let lastBeforeCache = null;
 let lastBoatSim = null;
 let programBoard;
 let lastBoatUpset = null;
+let BOAT_ODDS_FEED = null;
+let boatOddsFetchInFlight = null;
+let boatOddsPollTimer = null;
+let boatOddsLastFetchedAt = 0;
 
 
 
@@ -927,28 +932,183 @@ function renderRaceSlots() {
   });
 }
 
-function evCell(key, p) {
-  const odds = EV_ODDS.get(key);
-  const hasVal = odds != null;
-  const badge = hasVal ? srcPill("manual", "手", "手入力オッズ") : "";
-  const ev = hasVal ? p * odds : null;
-  const outText = ev === null ? "" : `EV ${ev.toFixed(2)}${ev >= 1 ? " · 推定1.00以上" : ""}`;
+function activeAutoOdds() {
+  return extractRaceAutoOdds(BOAT_ODDS_FEED, ACTIVE_RACE);
+}
+
+function scheduleBoatOddsPoll(autoMeta) {
+  if (boatOddsPollTimer) {
+    clearTimeout(boatOddsPollTimer);
+    boatOddsPollTimer = null;
+  }
+  if (appState.view !== "race" || !ACTIVE_RACE || autoMeta) return;
+  const info = oddsScheduleInfo(ACTIVE_RACE, null);
+  if (info.nextPollMs == null) return;
+  boatOddsPollTimer = setTimeout(() => {
+    boatOddsPollTimer = null;
+    if (!document.hidden && appState.view === "race") {
+      refreshBoatOdds({ force: true, silent: true });
+    }
+  }, info.nextPollMs);
+}
+
+async function refreshBoatOdds({ force = false, silent = true } = {}) {
+  const btn = document.getElementById("refresh-odds-btn");
+  if (!force && BOAT_ODDS_FEED && Date.now() - boatOddsLastFetchedAt < 15000) {
+    return BOAT_ODDS_FEED;
+  }
+  if (boatOddsFetchInFlight) return boatOddsFetchInFlight;
+  if (btn && !silent) btn.disabled = true;
+  boatOddsFetchInFlight = fetchBoatOddsFeed().then(({ feed }) => {
+    if (feed) {
+      BOAT_ODDS_FEED = feed;
+      boatOddsLastFetchedAt = Date.now();
+    }
+    if (lastBoatSim && appState.view === "race") {
+      renderBoatTicketGrids(lastBoatSim, { exacta: false });
+    }
+    if (!silent) {
+      const auto = activeAutoOdds();
+      if (auto) {
+        showToast(`締切3分前オッズ（${auto.meta.count}/120通り）を反映しました`);
+      } else {
+        const info = oddsScheduleInfo(ACTIVE_RACE, null);
+        showToast(info.state === "upcoming" ? "締切3分前の自動取得待ちです" : "このレースの締切3分前オッズは未配信です");
+      }
+    }
+    return feed;
+  }).finally(() => {
+    boatOddsFetchInFlight = null;
+    if (btn && !silent) btn.disabled = false;
+  });
+  return boatOddsFetchInFlight;
+}
+
+function renderBoatEvTop10(sim = lastBoatSim) {
+  const card = document.getElementById("race-ev-top10-card");
+  const grid = document.getElementById("ev-top10-grid");
+  const statusEl = document.getElementById("ev-top10-status");
+  const badgeEl = document.getElementById("ev-top10-badge");
+  const headingEl = document.getElementById("ev-top10-heading");
+  if (!card || !grid) return;
+  if (!sim?.race?.trifecta) {
+    card.hidden = true;
+    scheduleBoatOddsPoll(null);
+    return;
+  }
+  const auto = activeAutoOdds();
+  const autoMap = auto?.map ?? null;
+  const autoMeta = auto?.meta ?? null;
+  const head = appState.trifectaHead;
+  const ranked = rankTopEvTrifectas(sim.race.trifecta, {
+    autoOdds: autoMap,
+    manualOdds: EV_ODDS,
+    isRefundCode: sim.isRefundCode,
+    head,
+    limit: 10,
+  });
+  const info = oddsScheduleInfo(ACTIVE_RACE, autoMeta);
+
+  if (headingEl) {
+    headingEl.textContent = head === "all"
+      ? "3連単 期待値 TOP10（締切3分前オッズ）"
+      : `3連単 期待値 TOP10（1着${head}枠）`;
+  }
+  if (badgeEl) {
+    badgeEl.textContent = ranked.hasAuto && ranked.hasManual
+      ? "3分前＋手入力"
+      : ranked.hasAuto
+        ? info.badge
+        : ranked.hasManual
+          ? "手入力オッズ"
+          : info.badge;
+  }
+  if (statusEl) {
+    const summaryBits = [info.message];
+    if (ranked.totalWithOdds > 0) {
+      summaryBits.push(`EV≥1.00: ${ranked.plusCount} / ${ranked.totalWithOdds}通り`);
+    }
+    statusEl.textContent = summaryBits.join(" ｜ ");
+  }
+
+  if (ranked.items.length === 0) {
+    grid.innerHTML = `<div class="ev-top10-empty">${escapeHTML(info.message)}</div>`;
+  } else {
+    grid.innerHTML = ranked.items.map((item, idx) => {
+      const plus = item.ev >= 1.0;
+      const pill = item.source === "manual"
+        ? srcPill("manual", "手", "手入力オッズ")
+        : srcPill("api", "3分前", "締切3分前公式オッズ");
+      return `
+        <div class="ev-top10-item ${plus ? "is-plus" : ""}">
+          <span class="ev-rank-badge">${idx + 1}</span>
+          <div class="ev-top10-main">
+            <div class="ev-top10-head">
+              <strong class="ev-top10-code mono">${item.code}</strong>
+              ${pill}
+            </div>
+            <div class="ev-top10-meta">
+              <span>確率 ${(item.prob * 100).toFixed(2)}%（${item.probRank}位）</span>
+              <span>理論 ${item.fairOdds.toFixed(1)}倍</span>
+            </div>
+          </div>
+          <div class="ev-top10-right">
+            <span class="ev-val-strong">EV ${item.ev.toFixed(2)}</span>
+            <span class="ev-odds-sub">オッズ ${item.odds.toFixed(1)}倍</span>
+          </div>
+        </div>`;
+    }).join("");
+  }
+  card.hidden = false;
+  scheduleBoatOddsPoll(autoMeta);
+}
+
+function evCell(key, p, autoOddsMap = null) {
+  const manual = EV_ODDS.get(key);
+  const auto = manual == null ? autoOddsMap?.get(key) : null;
+  const hasManual = manual != null;
+  const effOdds = hasManual ? manual : (auto != null ? auto : null);
+  const badge = hasManual
+    ? srcPill("manual", "手", "手入力オッズ")
+    : auto != null
+      ? srcPill("api", "3分前", "締切3分前公式オッズ")
+      : "";
+  const ev = effOdds !== null ? p * effOdds : null;
+  const outText = ev === null
+    ? ""
+    : hasManual
+      ? `EV ${ev.toFixed(2)}${ev >= 1 ? " · 推定1.00以上" : ""}`
+      : `EV ${ev.toFixed(2)}（${auto.toFixed(1)}倍）`;
   return `<label class="ev-control${ev !== null && ev >= 1 ? " has-value" : ""}">
-    <input type="number" inputmode="decimal" min="1" step="any" placeholder="発売オッズ"
+    <input type="number" inputmode="decimal" min="1" step="any" placeholder="${auto != null ? auto.toFixed(1) : "発売オッズ"}"
       aria-label="${key.startsWith("W") ? key.slice(1) + "枠 単勝" : key + " 3連単"} 発売オッズ"
-      data-ev-key="${key}" data-prob="${p}" value="${hasVal ? odds : ""}" />
+      data-ev-key="${key}" data-prob="${p}" value="${hasManual ? manual : ""}" />
     <span class="ev-src-slot">${badge}</span><output aria-live="polite">${outText}</output>
   </label>`;
 }
 
 function updateEv(input) {
-  const odds = inputValue(input);
+  const manual = inputValue(input);
+  const auto = manual === null ? activeAutoOdds()?.map?.get(input.dataset.evKey) ?? null : null;
+  const effOdds = manual !== null ? manual : auto;
   const ctrl = input.closest(".ev-control");
   const output = ctrl?.querySelector("output");
   const slot = ctrl?.querySelector(".ev-src-slot");
-  if (slot) slot.innerHTML = odds === null ? "" : srcPill("manual", "手", "手入力オッズ");
-  const ev = odds === null ? null : Number(input.dataset.prob) * odds;
-  if (output) output.textContent = ev === null ? "" : `EV ${ev.toFixed(2)}${ev >= 1 ? " · 推定1.00以上" : ""}`;
+  if (slot) {
+    slot.innerHTML = manual !== null
+      ? srcPill("manual", "手", "手入力オッズ")
+      : auto !== null
+        ? srcPill("api", "3分前", "締切3分前公式オッズ")
+        : "";
+  }
+  const ev = effOdds === null ? null : Number(input.dataset.prob) * effOdds;
+  if (output) {
+    output.textContent = ev === null
+      ? ""
+      : manual !== null
+        ? `EV ${ev.toFixed(2)}${ev >= 1 ? " · 推定1.00以上" : ""}`
+        : `EV ${ev.toFixed(2)}（${auto.toFixed(1)}倍）`;
+  }
   ctrl?.classList.toggle("has-value", ev !== null && ev >= 1);
 }
 
@@ -963,23 +1123,24 @@ function applyBoatUpsetPill() {
 function updateBoatEvFilterBadges(sim = lastBoatSim) {
   const clearBtn = document.getElementById("clear-ev-odds-btn");
   if (clearBtn) clearBtn.hidden = EV_ODDS.size === 0;
+  const autoMap = activeAutoOdds()?.map ?? null;
   let entered = 0;
   let plus = 0;
-  if (EV_ODDS.size > 0 && sim?.race?.trifecta) {
+  if ((EV_ODDS.size > 0 || autoMap?.size > 0) && sim?.race?.trifecta) {
     const head = appState.trifectaHead;
     const trifecta = sim.race.trifecta;
     for (let i = 0; i < trifecta.length; i++) {
       const [code, p, winner] = trifecta[i];
       if (sim.isRefundCode(code)) continue;
       if (head !== "all" && String(winner) !== head) continue;
-      const odds = EV_ODDS.get(code);
+      const odds = EV_ODDS.get(code) ?? autoMap?.get(code);
       if (odds == null) continue;
       entered++;
       if (p * odds >= 1.0) plus++;
     }
   }
   const enteredBtn = document.querySelector('[data-ev-filter="entered"]');
-  if (enteredBtn) enteredBtn.textContent = entered > 0 ? `入力済 (${entered})` : "入力済";
+  if (enteredBtn) enteredBtn.textContent = entered > 0 ? (autoMap?.size ? `オッズ有 (${entered})` : `入力済 (${entered})`) : "入力済";
   const plusBtn = document.querySelector('[data-ev-filter="plus"]');
   if (plusBtn) plusBtn.textContent = plus > 0 ? `EV≥1.0 (${plus})` : "EV≥1.0";
 }
@@ -990,25 +1151,30 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
   const covPanel = document.getElementById("ticket-coverage");
   if (!sim || !triGrid) {
     if (covPanel) covPanel.hidden = true;
+    renderBoatEvTop10(null);
     updateBoatEvFilterBadges(null);
     return;
   }
   const { race, refundSet, isRefundCode } = sim;
   const { exacta, trifecta } = race;
+  const autoMap = activeAutoOdds()?.map ?? null;
   const head = appState.trifectaHead;
   const evMode = detailedRace ? appState.evFilter : "all";
   let filtered = trifecta.filter(([code, , winner]) =>
     !isRefundCode(code) && (head === "all" || String(winner) === head));
   if (evMode === "entered") {
-    filtered = filtered.filter(([code]) => EV_ODDS.has(code));
+    filtered = filtered.filter(([code]) => EV_ODDS.has(code) || autoMap?.has(code));
   } else if (evMode === "plus") {
-    filtered = filtered.filter(([code, p]) => EV_ODDS.has(code) && p * EV_ODDS.get(code) >= 1.0);
+    filtered = filtered.filter(([code, p]) => {
+      const odds = EV_ODDS.get(code) ?? autoMap?.get(code);
+      return odds != null && p * odds >= 1.0;
+    });
   }
   const combo = ([code, p], withEv) => `
     <div class="combo-item ${withEv ? "has-ev" : ""}">
       <strong class="combo-code mono">${code}</strong>
       <span><span class="combo-prob">${(p * 100).toFixed(2)}%</span><span class="combo-odds">${(1 / p).toFixed(2)}倍</span></span>
-      ${withEv ? evCell(code, p) : ""}
+      ${withEv ? evCell(code, p, autoMap) : ""}
     </div>`;
   const isEvFiltered = evMode !== "all";
   const visibleLimit = detailedRace ? appState.ticketLimit : Math.min(appState.ticketLimit, 15);
@@ -1020,14 +1186,14 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
   const titleEl = document.getElementById("trifecta-title");
   if (titleEl) {
     if (evMode === "plus") titleEl.textContent = "3連単 理論確率（EV≥1.0）";
-    else if (evMode === "entered") titleEl.textContent = "3連単 理論確率（オッズ入力済）";
+    else if (evMode === "entered") titleEl.textContent = "3連単 理論確率（オッズ取得・入力済）";
     else if (showAll) titleEl.textContent = `3連単 理論確率 全${filtered.length}通り`;
     else titleEl.textContent = head === "all" ? `3連単 理論確率 TOP${visibleLimit}`
       : `3連単 TOP${visibleLimit}（1着${head}枠）`;
   }
   const filterBits = [];
   if (head !== "all") filterBits.push(`1着${head}枠`);
-  if (evMode === "entered") filterBits.push("オッズ入力済");
+  if (evMode === "entered") filterBits.push("オッズ有");
   else if (evMode === "plus") filterBits.push("EV≥1.0");
   const caution = refundSet.size > 0
     ? "返還あり・参考値"
@@ -1053,12 +1219,13 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
     ? triDisplay.map(x => combo(x, true)).join("")
     : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${refundSet.has(Number(head))
       ? "選択した1着艇は返還対象です" : evMode === "plus"
-        ? "EV≥1.00 の入力済み3連単がありません" : "表示できる3連単がありません"}</div>`;
+        ? "EV≥1.00 の3連単がありません" : "表示できる3連単がありません"}</div>`;
 
   if (includeExacta && exGrid) {
     const exDisplay = exacta.filter(([code]) => !isRefundCode(code));
     exGrid.innerHTML = exDisplay.slice(0, 6).map(x => combo(x, false)).join("");
   }
+  renderBoatEvTop10(sim);
   updateBoatEvFilterBadges(sim);
 }
 
@@ -1090,6 +1257,7 @@ function renderRaceSimulation() {
       lastBoatSim = null;
       lastBoatUpset = null;
       applyBoatUpsetPill();
+      renderBoatEvTop10(null);
       updateBoatEvFilterBadges(null);
       tableWrap.innerHTML = `<div class="scratch-banner">${escapeHTML(message)}</div>`;
       document.getElementById("ticket-coverage").hidden = true;
@@ -1137,6 +1305,7 @@ function renderRaceSimulation() {
     lastBoatSim = null;
     lastBoatUpset = { cls: "upset-pill is-danger", title: "", text: `欠場あり（${miss}）` };
     applyBoatUpsetPill();
+    renderBoatEvTop10(null);
     updateBoatEvFilterBadges(null);
     tableWrap.innerHTML = `<div class="scratch-banner">欠場あり（${escapeHTML(miss)}欠場・出走${activeR.boats.length}艇）：現行の6艇モデル対象外のため、予測確率・買い目算出を停止しています。</div>`;
     document.getElementById("ticket-coverage").hidden = true;
@@ -2145,6 +2314,7 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
   try {
     const cached = RACE_DAY_CACHE.get(dateIso);
     const today = dateIso === getJstDate();
+    if (today) refreshBoatOdds({ force: forceRefresh, silent: true });
     const needsBoard = today && (OFFICIAL_TODAY_RAW?.date !== dateIso || (forceRefresh && !background) || !boardStamp);
     const pair = needsBoard ? await loadProgramPair() : null;
     if (request !== raceDayRequest) return;
@@ -2949,8 +3119,14 @@ function initScrollTopButton() {
 }
 
 function switchView(viewName) {
-  if (viewName !== "race" && location.hash === "#compare") {
-    history.replaceState(null, "", location.pathname + location.search);
+  if (viewName !== "race") {
+    if (boatOddsPollTimer) {
+      clearTimeout(boatOddsPollTimer);
+      boatOddsPollTimer = null;
+    }
+    if (location.hash === "#compare") {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
   }
   if (viewName === "race") startProgram();
   if (viewName === "analytics") loadBuildAnalytics?.();
@@ -3246,6 +3422,10 @@ async function init() {
       switchView("race");
       scrollBelowHeader(document.getElementById("today-races"));
     };
+    const refreshOddsBtn = document.getElementById("refresh-odds-btn");
+    if (refreshOddsBtn) {
+      refreshOddsBtn.onclick = () => refreshBoatOdds({ force: true, silent: false });
+    }
     document.getElementById("view-race").addEventListener("input", ({ target }) => {
       if (!target.dataset.evKey) return;
       const val = inputValue(target);
@@ -3253,6 +3433,7 @@ async function init() {
       else EV_ODDS.set(target.dataset.evKey, val);
       recordOdds(target.dataset.evKey, val);
       updateEv(target);
+      renderBoatEvTop10();
       updateBoatEvFilterBadges();
     });
     document.getElementById("view-race").addEventListener("change", ({ target }) => {
