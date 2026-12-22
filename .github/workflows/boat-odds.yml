@@ -4,13 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       watch:
-        description: "Watch for up to three hours instead of running once"
+        description: "Watch continuously through remaining races today instead of running once"
         type: boolean
         default: false
         required: false
-  # Five overlapping 3h windows cover 08:13 JST through 23:13 JST (morning through midnight races).
+  # Event-driven startup right after morning/snapshot program publishes (immune to cron drops).
+  workflow_run:
+    workflows: ["BOAT RACE daily pipeline and Pages"]
+    types: [completed]
+    branches: [main]
+  # Dense hourly backup crons (08:07..22:07 JST) in case a schedule tick is delayed or skipped.
   schedule:
-    - cron: '13 23,2,5,8,11 * * *'
+    - cron: '07 23,0,1,2,3,4,5,6,7,8,9,10,11,12,13 * * *'
 
 permissions:
   contents: read
@@ -20,12 +25,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+  window1:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
-    timeout-minutes: 195
+    timeout-minutes: 330
     permissions:
       contents: write
+    outputs:
+      finished: ${{ steps.capture.outputs.finished }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,13 +55,90 @@ jobs:
         run: |
           python -m unittest discover -s scripts -p test_boat_live_odds.py
           node --test scripts/test_boat_live_odds.mjs
-      - name: Capture official 3連単 odds at T-3m before closing
+      - id: capture
+        name: Capture official 3連単 odds at T-3m (window 1 / 5.2h)
         env:
           GH_TOKEN: ${{ github.token }}
           ONCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.watch }}
         run: |
           git -C .work/boat-odds config user.name 'github-actions[bot]'
           git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          options=()
-          if [[ "$ONCE" == true ]]; then options+=(--once); fi
+          options=(--max-hours 5.2)
+          if [[ "$ONCE" == true ]]; then options=(--once); fi
           python -u scripts/boat_live_odds.py --publish .work/boat-odds "${options[@]}"
+
+  window2:
+    needs: window1
+    if: >-
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      !(github.event_name == 'workflow_dispatch' && !inputs.watch) &&
+      needs.window1.outputs.finished != 'true' &&
+      needs.window1.result != 'cancelled' &&
+      needs.window1.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+    outputs:
+      finished: ${{ steps.capture.outputs.finished }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: boat-odds
+          path: .work/boat-odds
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: capture
+        name: Capture official 3連単 odds at T-3m (window 2 / 5.2h)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -C .work/boat-odds config user.name 'github-actions[bot]'
+          git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python -u scripts/boat_live_odds.py --publish .work/boat-odds --max-hours 5.2
+
+  window3:
+    needs: [window1, window2]
+    if: >-
+      always() &&
+      github.ref == 'refs/heads/main' &&
+      github.event.repository.private == false &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
+      !(github.event_name == 'workflow_dispatch' && !inputs.watch) &&
+      needs.window1.outputs.finished != 'true' &&
+      needs.window2.outputs.finished != 'true' &&
+      needs.window1.result != 'cancelled' &&
+      needs.window2.result != 'cancelled' &&
+      needs.window1.result != 'skipped' &&
+      needs.window2.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: boat-odds
+          path: .work/boat-odds
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Capture official 3連単 odds at T-3m (window 3 / 5.2h)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git -C .work/boat-odds config user.name 'github-actions[bot]'
+          git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python -u scripts/boat_live_odds.py --publish .work/boat-odds --max-hours 5.2

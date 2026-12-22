@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 import gzip
 import itertools
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -31,7 +32,9 @@ TARGET_LEAD_SEC = 180   # Capture at T-3 minutes before scheduled deadline.
 EARLY_WINDOW_SEC = 210  # Begin capture window at T-3m30s (handles burst overlap).
 MIN_LEAD_SEC = 15       # Never publish post-close odds as T-3min snapshot.
 REQUEST_PAUSE_SEC = 0.6
-MAX_WATCH_SEC = 3 * 3600
+RETRY_COOLDOWN_SEC = 30
+MAX_FAILED_ATTEMPTS = 3
+DEFAULT_MAX_HOURS = 5.2
 MAX_SLEEP_SEC = 60
 
 _TABLE_RE = re.compile(
@@ -286,15 +289,45 @@ def load_program(day: str, path: Path = CARDS) -> dict | None:
     return local
 
 
-def capture_due_races(day: str, cards: list[dict], feed: dict, *, now_fn=None, fetcher=None, pause: float = REQUEST_PAUSE_SEC) -> int:
+def write_github_output(name: str, value: str) -> None:
+    out_path = os.environ.get("GITHUB_OUTPUT")
+    if not out_path:
+        return
+    with Path(out_path).open("a", encoding="utf-8") as fh:
+        fh.write(f"{name}={value}\n")
+
+
+def capture_due_races(
+    day: str,
+    cards: list[dict],
+    feed: dict,
+    *,
+    now_fn=None,
+    fetcher=None,
+    pause: float = REQUEST_PAUSE_SEC,
+    failures: dict[str, tuple[int, datetime]] | None = None,
+) -> int:
     """Capture T-3min odds for all currently due races, updating deadlines if official page shifted."""
     clock_now = now_fn or (lambda: datetime.now(JST))
     updated = 0
     fetched_any = False
 
+    def record_failure(race_key_str: str, when: datetime, *, terminal: bool = False) -> None:
+        if failures is None:
+            return
+        prev_count = failures.get(race_key_str, (0, when))[0]
+        next_count = MAX_FAILED_ATTEMPTS if terminal else prev_count + 1
+        failures[race_key_str] = (next_count, when)
+
     for card in cards:
         now = clock_now()
         key = card["key"]
+        if failures is not None and key in failures:
+            fail_count, last_fail = failures[key]
+            if fail_count >= MAX_FAILED_ATTEMPTS:
+                continue
+            if (now - last_fail).total_seconds() < RETRY_COOLDOWN_SEC:
+                continue
         dl = deadline_dt(day, card["deadline"])
         existing = feed["races"].get(key)
         if not due_for_capture(dl, now, existing, card["deadline"]):
@@ -304,13 +337,16 @@ def capture_due_races(day: str, cards: list[dict], feed: dict, *, now_fn=None, f
         fetched_any = True
         html, fetched = fetch_odds3t(day, card["venue"], card["number"], fetcher=fetcher, now_fn=clock_now)
         if not html:
+            record_failure(key, fetched)
             continue
         parsed = parse_odds3t(html)
         if not parsed:
             print(f"::warning::Failed to parse odds3t for {key}", flush=True)
+            record_failure(key, fetched)
             continue
         if not names_match(card["boats"], parsed["names"], parsed["scratched"]):
             print(f"::warning::Lineup mismatch on odds3t for {key}", flush=True)
+            record_failure(key, fetched)
             continue
 
         eff_deadline = parsed["deadline"] or card["deadline"]
@@ -322,10 +358,12 @@ def capture_due_races(day: str, cards: list[dict], feed: dict, *, now_fn=None, f
         lead_sec = round((eff_dl - fetched).total_seconds())
         if lead_sec < MIN_LEAD_SEC or parsed["closed"]:
             print(f"{key}: skipped post-close snapshot (lead={lead_sec}s)", flush=True)
+            record_failure(key, fetched, terminal=True)
             continue
         valid_count = sum(v is not None for v in parsed["trifecta"])
         if valid_count == 0:
             print(f"{key}: skipped zero-valid odds snapshot", flush=True)
+            record_failure(key, fetched)
             continue
 
         row = {
@@ -341,6 +379,8 @@ def capture_due_races(day: str, cards: list[dict], feed: dict, *, now_fn=None, f
         }
         feed["races"][key] = row
         feed["updated_at"] = row["fetched_at"]
+        if failures is not None:
+            failures.pop(key, None)
         updated += 1
         print(
             f"{key}: captured {valid_count}/120 odds at {fetched.strftime('%H:%M:%S')} JST "
@@ -350,50 +390,76 @@ def capture_due_races(day: str, cards: list[dict], feed: dict, *, now_fn=None, f
     return updated
 
 
-def next_wait_seconds(day: str, cards: list[dict], feed: dict, now: datetime) -> float | None:
+def next_wait_seconds(
+    day: str,
+    cards: list[dict],
+    feed: dict,
+    now: datetime,
+    failures: dict[str, tuple[int, datetime]] | None = None,
+) -> float | None:
     """Return seconds to sleep until the next uncaptured race reaches T-3min, or None if all done."""
     waits = []
     for card in cards:
+        key = card["key"]
+        retry_wait = 0.0
+        if failures is not None and key in failures:
+            fail_count, last_fail = failures[key]
+            if fail_count >= MAX_FAILED_ATTEMPTS:
+                continue
+            retry_wait = max(0.0, RETRY_COOLDOWN_SEC - (now - last_fail).total_seconds())
         dl = deadline_dt(day, card["deadline"])
         lead = (dl - now).total_seconds()
         if lead < MIN_LEAD_SEC:
             continue
-        existing = feed["races"].get(card["key"])
+        existing = feed["races"].get(key)
         if existing and existing.get("deadline") == card["deadline"] and (existing.get("lead_sec") or 9999) <= EARLY_WINDOW_SEC:
             continue
-        waits.append(max(0.0, lead - TARGET_LEAD_SEC))
+        waits.append(max(0.0, lead - TARGET_LEAD_SEC, retry_wait))
     if not waits:
         return None
     return min(waits)
 
 
-def publish(path: Path, feed: dict) -> None:
+def publish(path: Path, feed: dict) -> bool:
     raw = json.dumps(feed, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     gz_size = len(gzip.compress(raw, mtime=0))
     if gz_size >= 500 * 1024:
         raise ValueError(f"odds.json exceeds 500 KiB gzip budget ({gz_size} bytes)")
     write_json(path, feed)
 
-    def git(*args):
-        subprocess.run(["git", "-C", str(path.parent), *args], check=True)
+    def git(*args, check=True):
+        return subprocess.run(["git", "-C", str(path.parent), *args], check=check)
 
     git("add", path.name)
-    diff = subprocess.run(["git", "-C", str(path.parent), "diff", "--cached", "--quiet"])
-    if diff.returncode == 0:
-        return
-    git("commit", "-m", f"BOAT RACE T-3m odds {feed['date']} ({len(feed['races'])}R) [skip ci]")
-    git("push", "origin", "HEAD:refs/heads/boat-odds")
+    diff = git("diff", "--cached", "--quiet", check=False)
+    if diff.returncode != 0:
+        git("commit", "-m", f"BOAT RACE T-3m odds {feed['date']} ({len(feed['races'])}R) [skip ci]")
+    push = git("push", "origin", "HEAD:refs/heads/boat-odds", check=False)
+    if push.returncode != 0:
+        # Retry once after rebasing in case of transient remote race or network blip.
+        time.sleep(2.0)
+        git("fetch", "origin", "boat-odds", check=False)
+        rebase = git("rebase", "origin/boat-odds", check=False)
+        if rebase.returncode != 0:
+            git("rebase", "--abort", check=False)
+            write_json(path, feed)
+        push = git("push", "origin", "HEAD:refs/heads/boat-odds", check=False)
+        if push.returncode != 0:
+            print("::warning::Failed to push boat-odds snapshot; will retry on next capture.", flush=True)
+            return False
     print(f"Published {path.name}: {len(feed['races'])} races ({gz_size:,} B gzip)", flush=True)
+    return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--publish", type=Path, required=True, help="Dedicated boat-odds branch checkout")
     parser.add_argument("--once", action="store_true", help="Capture currently due races once (or smoke-test parser)")
-    parser.add_argument("--max-hours", type=float, default=3.0, help="Maximum watch duration in hours")
+    parser.add_argument("--max-hours", type=float, default=DEFAULT_MAX_HOURS, help="Maximum watch duration in hours")
     args = parser.parse_args()
 
-    day = datetime.now(JST).date().isoformat()
+    now_start = datetime.now(JST)
+    day = now_start.date().isoformat()
     path = args.publish / "odds.json"
     feed = json.loads(path.read_bytes()) if path.is_file() else {}
     if feed.get("date") != day or not isinstance(feed.get("races"), dict):
@@ -403,15 +469,17 @@ def main():
     cards = build_race_cards(program, day)
     if not cards:
         print(f"No official BOAT RACE program for {day} yet.", flush=True)
-        if args.once:
+        if args.once or now_start.hour < 7:
+            write_github_output("finished", "true")
             return
-        # Wait briefly in case the morning program commits shortly after the 08:13 JST start.
+        # Wait briefly in case the morning program commits shortly after startup.
         wait_deadline = time.monotonic() + 20 * 60
         while time.monotonic() < wait_deadline and not cards:
             time.sleep(60)
             program = load_program(day)
             cards = build_race_cards(program, day)
         if not cards:
+            write_github_output("finished", "true")
             return
 
     if args.once:
@@ -432,22 +500,37 @@ def main():
                 f"updated={parsed['odds_updated']} valid={valid}/120",
                 flush=True,
             )
+        write_github_output("finished", "true")
         return
 
+    failures: dict[str, tuple[int, datetime]] = {}
+    pending_push = False
     stop = time.monotonic() + args.max_hours * 3600
     while time.monotonic() < stop:
-        now = datetime.now(JST)
-        if capture_due_races(day, cards, feed):
-            publish(path, feed)
-        wait = next_wait_seconds(day, cards, feed, datetime.now(JST))
+        captured = capture_due_races(day, cards, feed, failures=failures)
+        if captured or pending_push:
+            pending_push = not publish(path, feed)
+        wait = next_wait_seconds(day, cards, feed, datetime.now(JST), failures)
         if wait is None:
+            if pending_push:
+                publish(path, feed)
             print(f"All races for {day} finished or captured ({len(feed['races'])}R).", flush=True)
+            write_github_output("finished", "true")
             return
         remaining_budget = stop - time.monotonic()
         if remaining_budget <= 1:
-            return
+            break
         # Sleep until T-3min (capped so morning shift / long idle stays responsive).
         time.sleep(max(1.0, min(wait, MAX_SLEEP_SEC, remaining_budget)))
+
+    if pending_push:
+        publish(path, feed)
+    done = next_wait_seconds(day, cards, feed, datetime.now(JST), failures) is None
+    print(
+        f"Window complete ({len(feed['races'])}R captured, finished={done}).",
+        flush=True,
+    )
+    write_github_output("finished", "true" if done else "false")
 
 
 if __name__ == "__main__":

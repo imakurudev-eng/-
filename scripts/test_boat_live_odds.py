@@ -171,14 +171,54 @@ class BoatLiveOddsTest(unittest.TestCase):
         cards = build_race_cards(program, day)
         feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
         t_capture = datetime.fromisoformat("2026-12-22T08:32:05+09:00")
+        failures = {}
         count = capture_due_races(
             day, cards, feed,
             now_fn=lambda: t_capture,
             fetcher=lambda _u: _sample_odds_html(closed=True),
             pause=0,
+            failures=failures,
         )
         self.assertEqual(count, 0)
         self.assertEqual(feed["races"], {})
+        # Closed page marks race terminally done so watcher does not re-fetch it in a spin loop.
+        self.assertIsNone(next_wait_seconds(day, cards, feed, t_capture, failures))
+
+    def test_failure_backoff_prevents_spin_loop(self):
+        day = "2026-12-22"
+        program = {
+            "date": day,
+            "venues": {
+                "23": [[1, "08:35", "一般", [[i, 4000 + i, n] for i, n in enumerate(
+                    ["岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力", "田頭虎親", "廣瀬真也"], 1
+                )]]],
+            },
+        }
+        cards = build_race_cards(program, day)
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        failures = {}
+        calls = 0
+
+        def failing_fetch(_u):
+            nonlocal calls
+            calls += 1
+            return None
+
+        t0 = datetime.fromisoformat("2026-12-22T08:32:00+09:00")
+        capture_due_races(day, cards, feed, now_fn=lambda: t0, fetcher=failing_fetch, pause=0, failures=failures)
+        self.assertEqual(calls, 1)
+        # Immediately after failure, next_wait_seconds backs off by 30s and capture_due_races skips within cooldown.
+        self.assertAlmostEqual(next_wait_seconds(day, cards, feed, t0, failures), 30.0, delta=0.5)
+        t_soon = datetime.fromisoformat("2026-12-22T08:32:10+09:00")
+        capture_due_races(day, cards, feed, now_fn=lambda: t_soon, fetcher=failing_fetch, pause=0, failures=failures)
+        self.assertEqual(calls, 1)
+        # After cooldown elapses twice more (total 3 failed attempts), race is dropped from wait queue.
+        t1 = datetime.fromisoformat("2026-12-22T08:32:31+09:00")
+        capture_due_races(day, cards, feed, now_fn=lambda: t1, fetcher=failing_fetch, pause=0, failures=failures)
+        t2 = datetime.fromisoformat("2026-12-22T08:33:02+09:00")
+        capture_due_races(day, cards, feed, now_fn=lambda: t2, fetcher=failing_fetch, pause=0, failures=failures)
+        self.assertEqual(calls, 3)
+        self.assertIsNone(next_wait_seconds(day, cards, feed, t2, failures))
 
 
 if __name__ == "__main__":

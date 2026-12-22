@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-22 09:15 JST 時点）
+## 現在の本番状態（2026-12-22 11:52 JST 時点）
 
-- **最新 `main` ベース**: `0e53679` ＋ 本コミット（TURFRATE JRA 締切3分前3連単オッズ自動取得・EVトップ60 厳密フォーメーション表示）
+- **最新 `main` ベース**: `200edc2` ＋ 本コミット（BOATRATE `boat-odds.yml` cron欠落対策：`workflow_run` 起動＋毎時バックアップ＋3ジョブ15.6h連続リレー）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
   - `boat-odds`（BOATRATE 当日締切3分前公式3連単オッズ `odds.json`、gzip < 500 KiB）
@@ -14,8 +14,8 @@
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-22 05:35 JST`）
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**本日開始**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
-  - **BOATRATE 締切3分前オッズ収集**: `.github/workflows/boat-odds.yml`（5本の3時間ウィンドウ 08:13〜23:13 JST で `boat-odds` ブランチ `odds.json` を自動更新）。
-  - **TURFRATE (JRA) 締切3分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（3本の3時間ウィンドウ 09:25〜17:05 JST で土日および祝日変則開催をカバー、非開催日は即正常終了、`jra-odds` ブランチ `odds.json`＋`odds/{rid}.json` を自動更新）。
+  - **BOATRATE 締切3分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレーで `boat-odds` ブランチ `odds.json` を自動更新）。
+  - **TURFRATE (JRA) 締切3分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（3本の3時間ウィンドウ 09:25〜17:05 JST。**注意**: GitHub Actions の `schedule` 遅延・欠落が頻発しているため、週末開催前に `boat-odds.yml` 同等の `workflow_run`＋連続リレー化を検討推奨）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
@@ -37,7 +37,19 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-22 09:15 JST | Antigravity | 本コミット（ベース `0e53679`）
+### 2026-12-22 11:52 JST | Gemini (Antigravity) | 本コミット（ベース `200edc2`）
+- **担当範囲**: GitHub Actions の `schedule:` cron 欠落により `boat-odds.yml`（08:13 / 11:13 JST）が起動せず午前レースのオッズが未配信となった障害を修正。`workflow_run` 起動＋毎時バックアップ cron＋3ジョブ連続リレー（`5.2h × 3 = 15.6h`）および失敗レースのバックオフ／push再試行を追加。
+- **主な変更ファイル**:
+  - `.github/workflows/boat-odds.yml`
+  - `scripts/boat_live_odds.py`
+  - `scripts/test_boat_live_odds.py`
+- **検証結果**:
+  - Workflow YAML + `bash -n` 合格、Python・Node 単体テスト全件合格、`check_web_size.py` 合格、保護ファイル変更ゼロ。
+  - 公開後、`boat-odds.yml` 実起動および `boat-odds` ブランチ `odds.json` への締切3分前実オッズ配信を確認。
+- **次担当への引き継ぎ・注意点**:
+  - GitHub Actions 無料枠の `schedule:` cron は数時間欠落することが実測確認された（2026-12-22 09:49〜11:47 JST で全リポジトリの定期cron発火ゼロ）。週末の JRA 開催前に `.github/workflows/jra-odds.yml` も同様に `workflow_run`（`JRA autonomous pipeline and Pages` 完了時）＋2〜3ジョブ連続リレー＋高頻度バックアップ cron へ強化することを推奨。
+
+### 2026-12-22 09:15 JST | Antigravity | コミット `200edc2`（ベース `0e53679`）
 - **担当範囲**: TURFRATE（JRA：`jra/`）に公式3連単オッズの締切約3分前（T-3分）自動収集・配信基盤（`jra-odds` orphan ブランチ）と、EVトップ60抽出＋余剰・重複0点の厳密フォーメーション変換UI（IPAT／マークカード対応）を実装（予測特徴量へは一切不使用、TURFRATE v3・凍結モデル・`boatrace/`・`scripts/shadow/` 無変更）。
 - **主な変更ファイル**:
   - バックエンド・Actions: `scripts/jra/live_odds.py`, `.github/workflows/jra-odds.yml`, `.github/workflows/daily-pipeline.yml`, orphan ブランチ `jra-odds`（`odds.json`＋`odds/{rid}.json`、18頭フルゲート1R約10.7 KiB gzip・全36Rでも各ファイル gzip < 500 KiB 厳守）
