@@ -2,18 +2,18 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-22 12:38 JST 時点）
+## 現在の本番状態（2026-12-23 07:04 JST 時点）
 
-- **最新 `main` ベース**: `2ca12cc` ＋ 本コミット（BOATRATE 締切4分前オッズに公式2連複15通り取得・期待値おいしい目ピックアップ追加＋遅延締切のウィンドウ引き継ぎ修正）
+- **最新 `main` ベース**: `d9248da` ＋ 本コミット（ドキュメントのみ追加：`docs/arima-kinen-2026-notes.md` — 2026年有馬記念の定性メモ・TURFRATE v3 枠順確定前推論・他AI向けDeep Research検証チェックリスト。コード・モデル・配信JSON無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
   - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB）
 - **稼働モデル**:
-  - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-21` / `rated_day: 2026-12-22`、gzip 302,574 B、`today_races.json`: `2026-12-22` 12場 144R）
-  - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-22 05:35 JST`）
+  - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-22` / `rated_day: 2026-12-23`、gzip 302,144 B、`today_races.json`: `2026-12-23` 14場）
+  - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-23 03:25 JST`）
 - **進行中・監視中のイベント**:
-  - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**本日開始**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
+  - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**実施中**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
   - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得）。
   - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
@@ -37,7 +37,18 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-22 12:38 JST | Gemini (Antigravity) | 本コミット（ベース `2ca12cc`）
+### 2026-12-23 07:04 JST | Gemini (Antigravity) | 本コミット（ベース `d9248da`）
+- **担当範囲**: 2026年有馬記念に向けた外部定性メモ（note記事要約）、TURFRATE v3 本番モデル＋`jra-history-snapshot`（2026-12-20時点 4,555R）による出走予定16頭の枠順ランダム600回平均事前推論・要因分解・モデル盲点整理、および他AI向け Deep Research 検証チェックリストを `docs/arima-kinen-2026-notes.md` として追加（コード・予測モデル・公開JSON・凍結ピン一切無変更）。
+- **主な変更ファイル**:
+  - `docs/arima-kinen-2026-notes.md`（新規追加）
+  - `docs/WORKLOG.md`
+- **検証結果**:
+  - `python3 scripts/check_web_size.py` 合格、`git diff --name-only` で `docs/` 配下2ファイルのみ変更を確認（`index.html`, `eva/`, `boatrace/`, `jra/`, `scripts/` 無変更）。
+- **次担当への引き継ぎ・注意点**:
+  - 12/24（木）の有馬記念枠順確定後および他AIのDeep Research検証結果を受けて、`docs/arima-kinen-2026-notes.md` を更新・再推論可能。
+  - BOATRATE v7 シャドウ検証期間（`2026-12-22`〜`2027-01-20` JST）継続中につき、`scripts/shadow/v7-*` および予測モデルコードは変更禁止。
+
+### 2026-12-22 12:38 JST | Gemini (Antigravity) | コミット `eb10117`（ベース `2ca12cc`）
 - **担当範囲**: BOATRATE の締切4分前オッズ収集に公式2連複（`odds2tf`、15通り）を追加し、着順分布（3連単120通り）から厳密集計した2連複確率と掛け合わせて期待値の高い「おいしい目（`EV ≥ 1.00` 優先ピックアップ、全15通り展開トグル付き）」を表示する項目を追加。あわせて、ウィンドウ切替時に公式締切繰下げ済みのレース時刻を引き継ぐ `sync_shifted_deadlines` を追加（予測モデル・特徴量・凍結ピン無変更）。
 - **主な変更ファイル**:
   - バックエンド: `scripts/boat_live_odds.py`, `scripts/test_boat_live_odds.py`
