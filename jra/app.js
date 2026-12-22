@@ -9,7 +9,7 @@ import {
   formatFormationCopyMemo,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
-} from "./live-odds.mjs?v=20261222-1";
+} from "./live-odds.mjs?v=20261222-2";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261220-2";
@@ -693,12 +693,16 @@ async function refreshJraOdds({ force = false, silent = true } = {}) {
     if (!silent) {
       const auto = activeJraAutoOdds();
       if (auto) {
-        showToast(`締切3分前オッズ（${auto.meta.validCount.toLocaleString()}/${auto.meta.totalCount.toLocaleString()}通り）を反映しました`);
+        showToast(`締切4分前オッズ（${auto.meta.validCount.toLocaleString()}/${auto.meta.totalCount.toLocaleString()}通り）を反映しました`);
       } else {
         const info = jraOddsScheduleInfo(appState.activeRace, activeJraOddsIndexRow(), null);
-        showToast(info.state === "upcoming" || info.state === "imminent"
-          ? "締切3分前の自動取得待ちです"
-          : "このレースの締切3分前オッズは未配信です");
+        showToast(
+          info.state === "upcoming"
+            ? "締切4分前の自動取得待ちです"
+            : info.state === "imminent"
+              ? "締切4分前オッズを取得・反映中です。まもなく表示されます"
+              : "このレースの締切4分前オッズは未配信です",
+        );
       }
     }
     return feed;
@@ -728,7 +732,7 @@ function renderEvBlockDetailHtml(block, wakuByU) {
     const plus = item.ev >= 1.0;
     const src = item.source === "manual"
       ? srcPill("manual", "手", "手入力オッズ")
-      : srcPill("api", "3分前", "締切3分前公式オッズ");
+      : srcPill("api", "4分前", "締切4分前公式オッズ");
     return `
       <div class="ev-ticket-row ${plus ? "is-plus" : ""}">
         <div class="ev-ticket-left">
@@ -785,14 +789,14 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   lastEvFormationState = { blocks, ranked, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
 
   if (headingEl) {
-    headingEl.textContent = `締切3分前オッズ 期待値フォーメーション（TOP${limit}）`;
+    headingEl.textContent = `締切4分前オッズ 期待値フォーメーション（TOP${limit}）`;
   }
   if (listTabEl) {
     listTabEl.textContent = `EV順リスト（1〜${limit}位）`;
   }
   if (badgeEl) {
     badgeEl.textContent = ranked.hasAuto && ranked.hasManual
-      ? "3分前＋手入力"
+      ? "4分前＋手入力"
       : ranked.hasAuto
         ? info.badge
         : ranked.hasManual
@@ -837,7 +841,7 @@ function renderJraEvFormationCard(sim = lastJraSim) {
       const plus = item.ev >= 1.0;
       const src = item.source === "manual"
         ? srcPill("manual", "手", "手入力オッズ")
-        : srcPill("api", "3分前", "締切3分前公式オッズ");
+        : srcPill("api", "4分前", "締切4分前公式オッズ");
       return `
         <div class="ev-rank-card ${plus ? "is-plus" : ""}">
           <span class="ev-rank-num">${idx + 1}</span>
@@ -1843,7 +1847,7 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
     const evCls = ev == null ? "" : (ev >= 100 ? "is-up" : "is-down");
     const pill = manualOdds != null
       ? srcPill("manual", "手", "手入力オッズ")
-      : (autoOdds != null ? srcPill("api", "3分前", "締切3分前公式オッズ") : "");
+      : (autoOdds != null ? srcPill("api", "4分前", "締切4分前公式オッズ") : "");
     const placeholder = autoOdds != null ? autoOdds.toFixed(1) : "実オッズ";
     return `
       <div class="combo-item has-ev">
@@ -2947,7 +2951,7 @@ async function init() {
         const autoOdds = key.startsWith("3t:") ? activeJraAutoOdds()?.map?.get(key.slice(3)) : null;
         if (autoOdds != null) {
           const ev = prob * autoOdds * 100;
-          if (slot) slot.innerHTML = srcPill("api", "3分前", "締切3分前公式オッズ");
+          if (slot) slot.innerHTML = srcPill("api", "4分前", "締切4分前公式オッズ");
           if (out) {
             out.textContent = `EV ${ev.toFixed(0)}%`;
             out.className = `num ${ev >= 100 ? "is-up" : "is-down"}`;

@@ -28,9 +28,9 @@ USER_AGENT = "Mozilla/5.0 (compatible; BOATRATE/1.0)"
 ORDERS = tuple(itertools.permutations(range(1, 7), 3))
 ORDER_INDEX = {order: idx for idx, order in enumerate(ORDERS)}
 
-TARGET_LEAD_SEC = 180   # Capture at T-3 minutes before scheduled deadline.
-EARLY_WINDOW_SEC = 210  # Begin capture window at T-3m30s (handles burst overlap).
-MIN_LEAD_SEC = 15       # Never publish post-close odds as T-3min snapshot.
+TARGET_LEAD_SEC = 240   # Capture at T-4 minutes before scheduled deadline.
+EARLY_WINDOW_SEC = 270  # Begin capture window at T-4m30s (handles burst overlap).
+MIN_LEAD_SEC = 15       # Never publish post-close odds as T-4min snapshot.
 REQUEST_PAUSE_SEC = 0.6
 RETRY_COOLDOWN_SEC = 30
 MAX_FAILED_ATTEMPTS = 3

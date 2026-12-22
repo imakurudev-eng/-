@@ -375,16 +375,16 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   assert.equal(effectiveDeadlineClock("2026-12-20", "15:40"), "15:39");
   assert.equal(effectiveDeadlineClock("2026-12-20", "15:40", "15:35"), "15:35");
 
-  // 15:20 JST -> upcoming (19m before 15:39 deadline), wakes near T-165s
+  // 15:20 JST -> upcoming (19m before 15:39 deadline), wakes near T-230s
   const up = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:20:00+09:00"));
   assert.equal(up.state, "upcoming");
-  assert.match(up.message, /15:39.*15:36頃/);
+  assert.match(up.message, /15:39.*15:35頃/);
   assert.ok(up.nextPollMs > 0);
 
-  // 15:36:10 JST -> imminent, polls every 25s
-  const imm = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:36:10+09:00"));
+  // 15:35:10 JST -> imminent, polls every 10s
+  const imm = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:35:10+09:00"));
   assert.equal(imm.state, "imminent");
-  assert.equal(imm.nextPollMs, 25000);
+  assert.equal(imm.nextPollMs, 10000);
 
   // 15:42 JST -> closed, no poll
   const cls = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:42:00+09:00"));
@@ -393,11 +393,11 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
 
   // Captured -> shows fetched time & stops polling
   const cap = jraOddsScheduleInfo(active, null, {
-    startTime: "15:40", deadline: "15:39", oddsUpdated: "15:36",
-    fetchedAt: "2026-12-20T15:36:05+09:00", validCount: 24, totalCount: 24, lateScratched: [],
-  }, Date.parse("2026-12-20T15:37:00+09:00"));
+    startTime: "15:40", deadline: "15:39", oddsUpdated: "15:35",
+    fetchedAt: "2026-12-20T15:35:05+09:00", validCount: 24, totalCount: 24, lateScratched: [],
+  }, Date.parse("2026-12-20T15:36:00+09:00"));
   assert.equal(cap.state, "captured");
-  assert.match(cap.badge, /取得済 15:36/);
+  assert.match(cap.badge, /取得済 15:35/);
   assert.equal(cap.nextPollMs, null);
 
   // Fetcher SHA pinning + direct branch fallback + unsafe filePath rejection

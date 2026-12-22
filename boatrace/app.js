@@ -6,7 +6,7 @@ import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
-import { extractRaceAutoOdds, fetchBoatOddsFeed, oddsScheduleInfo, rankTopEvTrifectas } from "./live-odds.mjs?v=20261222-1";
+import { extractRaceAutoOdds, fetchBoatOddsFeed, oddsScheduleInfo, rankTopEvTrifectas } from "./live-odds.mjs?v=20261222-2";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -970,10 +970,16 @@ async function refreshBoatOdds({ force = false, silent = true } = {}) {
     if (!silent) {
       const auto = activeAutoOdds();
       if (auto) {
-        showToast(`締切3分前オッズ（${auto.meta.count}/120通り）を反映しました`);
+        showToast(`締切4分前オッズ（${auto.meta.count}/120通り）を反映しました`);
       } else {
         const info = oddsScheduleInfo(ACTIVE_RACE, null);
-        showToast(info.state === "upcoming" ? "締切3分前の自動取得待ちです" : "このレースの締切3分前オッズは未配信です");
+        showToast(
+          info.state === "upcoming"
+            ? "締切4分前の自動取得待ちです"
+            : info.state === "imminent"
+              ? "締切4分前オッズを取得・反映中です。まもなく表示されます"
+              : "このレースの締切4分前オッズは未配信です",
+        );
       }
     }
     return feed;
@@ -1011,12 +1017,12 @@ function renderBoatEvTop10(sim = lastBoatSim) {
 
   if (headingEl) {
     headingEl.textContent = head === "all"
-      ? "3連単 期待値 TOP10（締切3分前オッズ）"
+      ? "3連単 期待値 TOP10（締切4分前オッズ）"
       : `3連単 期待値 TOP10（1着${head}枠）`;
   }
   if (badgeEl) {
     badgeEl.textContent = ranked.hasAuto && ranked.hasManual
-      ? "3分前＋手入力"
+      ? "4分前＋手入力"
       : ranked.hasAuto
         ? info.badge
         : ranked.hasManual
@@ -1038,7 +1044,7 @@ function renderBoatEvTop10(sim = lastBoatSim) {
       const plus = item.ev >= 1.0;
       const pill = item.source === "manual"
         ? srcPill("manual", "手", "手入力オッズ")
-        : srcPill("api", "3分前", "締切3分前公式オッズ");
+        : srcPill("api", "4分前", "締切4分前公式オッズ");
       return `
         <div class="ev-top10-item ${plus ? "is-plus" : ""}">
           <span class="ev-rank-badge">${idx + 1}</span>
@@ -1071,7 +1077,7 @@ function evCell(key, p, autoOddsMap = null) {
   const badge = hasManual
     ? srcPill("manual", "手", "手入力オッズ")
     : auto != null
-      ? srcPill("api", "3分前", "締切3分前公式オッズ")
+      ? srcPill("api", "4分前", "締切4分前公式オッズ")
       : "";
   const ev = effOdds !== null ? p * effOdds : null;
   const outText = ev === null
@@ -1098,7 +1104,7 @@ function updateEv(input) {
     slot.innerHTML = manual !== null
       ? srcPill("manual", "手", "手入力オッズ")
       : auto !== null
-        ? srcPill("api", "3分前", "締切3分前公式オッズ")
+        ? srcPill("api", "4分前", "締切4分前公式オッズ")
         : "";
   }
   const ev = effOdds === null ? null : Number(input.dataset.prob) * effOdds;

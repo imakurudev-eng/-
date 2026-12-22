@@ -219,30 +219,30 @@ class JraLiveOddsTests(unittest.TestCase):
         short_card = make_card(horses=[(u, nm) for u, nm in all_horses if u != 8])
         self.assertFalse(lo.lineup_matches(short_card, parsed))
 
-    def test_t3m_window_and_post_close_rejection(self):
+    def test_t4m_window_and_post_close_rejection(self):
         day = "2026-12-20"
         card = make_card(day=day, start_time="15:40")  # IPAT deadline 15:39
         self.assertEqual(card["deadline"], "15:39")
-        html_live, cname = make_jra_odds_html(day=day, start_time="15:40", odds_updated="15:36", closed=False)
+        html_live, cname = make_jra_odds_html(day=day, start_time="15:40", odds_updated="15:35", closed=False)
         html_closed, _ = make_jra_odds_html(day=day, start_time="15:40", closed=True, with_result_link=True)
         cnames = {card["rid"]: cname}
 
-        # Too early (15:35:00 = 240s before 15:39 deadline) -> not due
-        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        # Too early (15:34:00 = 300s > 270s before 15:39 deadline) -> not due
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
         details = {}
         n_early = lo.capture_due_races(
             day, [card], cnames, feed, details,
-            now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:00+09:00"),
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:34:00+09:00"),
             requester=lambda *a, **k: html_live,
             pause=0.0,
         )
         self.assertEqual(n_early, 0)
         self.assertEqual(feed["races"], {})
 
-        # Inside T-3m window (15:36:00 = 180s before 15:39 deadline) with closed HTML -> REJECTED!
+        # Inside T-4m window (15:35:00 = 240s before 15:39 deadline) with closed HTML -> REJECTED!
         n_closed = lo.capture_due_races(
             day, [card], cnames, feed, details,
-            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:00+09:00"),
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:00+09:00"),
             requester=lambda *a, **k: html_closed,
             pause=0.0,
         )
@@ -258,10 +258,10 @@ class JraLiveOddsTests(unittest.TestCase):
         )
         self.assertEqual(n_late, 0)
 
-        # Inside T-3m window (15:36:05 = 175s before 15:39) with live HTML -> CAPTURED!
+        # Inside T-4m window (15:35:05 = 235s before 15:39) with live HTML -> CAPTURED!
         n_ok = lo.capture_due_races(
             day, [card], cnames, feed, details,
-            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:05+09:00"),
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:05+09:00"),
             requester=lambda *a, **k: html_live,
             pause=0.0,
         )
@@ -269,36 +269,36 @@ class JraLiveOddsTests(unittest.TestCase):
         row = feed["races"][card["rid"]]
         self.assertEqual(row["deadline"], "15:39")
         self.assertEqual(row["start_time"], "15:40")
-        self.assertEqual(row["lead_sec"], 175)
+        self.assertEqual(row["lead_sec"], 235)
         self.assertEqual(row["file"], f"odds/{card['rid']}.json")
         self.assertIn(card["rid"], details)
 
-        # Calling again at 15:37:00 for same deadline -> skips duplicate capture
+        # Calling again at 15:36:00 for same deadline -> skips duplicate capture
         n_dup = lo.capture_due_races(
             day, [card], cnames, feed, {},
-            now_fn=lambda: datetime.fromisoformat(f"{day}T15:37:00+09:00"),
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:00+09:00"),
             requester=lambda *a, **k: html_live,
             pause=0.0,
         )
         self.assertEqual(n_dup, 0)
 
-    def test_start_time_delay_defers_and_recaptures_at_new_t3m(self):
+    def test_start_time_delay_defers_and_recaptures_at_new_t4m(self):
         day = "2026-12-20"
         card = make_card(day=day, start_time="15:40")  # initially deadline 15:39
-        html_delayed, cname = make_jra_odds_html(day=day, start_time="15:50", odds_updated="15:36", closed=False)
-        html_new_t3m, _ = make_jra_odds_html(
-            day=day, start_time="15:50", odds_updated="15:46", closed=False,
+        html_delayed, cname = make_jra_odds_html(day=day, start_time="15:50", odds_updated="15:35", closed=False)
+        html_new_t4m, _ = make_jra_odds_html(
+            day=day, start_time="15:50", odds_updated="15:45", closed=False,
             odds_fn=lambda a, b, c: 25.5,
         )
         cnames = {card["rid"]: cname}
-        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
         details = {}
 
-        # At original T-3m (15:36:00), page reports start delayed to 15:50 (deadline 15:49 -> lead 780s).
+        # At original T-4m (15:35:00), page reports start delayed to 15:50 (deadline 15:49 -> lead 840s).
         # Should update card deadline to 15:49 and NOT publish premature odds yet.
         n1 = lo.capture_due_races(
             day, [card], cnames, feed, details,
-            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:00+09:00"),
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:00+09:00"),
             requester=lambda *a, **k: html_delayed,
             pause=0.0,
         )
@@ -307,20 +307,20 @@ class JraLiveOddsTests(unittest.TestCase):
         self.assertEqual(card["deadline"], "15:49")
         self.assertEqual(feed["races"], {})
 
-        # Next wait at 15:36:00 should point to 15:46:00 (600s away)
-        wait = lo.next_wait_seconds(day, [card], feed, datetime.fromisoformat(f"{day}T15:36:00+09:00"))
+        # Next wait at 15:35:00 should point to 15:45:00 (600s away)
+        wait = lo.next_wait_seconds(day, [card], feed, datetime.fromisoformat(f"{day}T15:35:00+09:00"))
         self.assertAlmostEqual(wait, 600.0)
 
-        # At rescheduled T-3m (15:46:00), captures fresh odds for 15:49 deadline!
+        # At rescheduled T-4m (15:45:00), captures fresh odds for 15:49 deadline!
         n2 = lo.capture_due_races(
             day, [card], cnames, feed, details,
-            now_fn=lambda: datetime.fromisoformat(f"{day}T15:46:00+09:00"),
-            requester=lambda *a, **k: html_new_t3m,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:45:00+09:00"),
+            requester=lambda *a, **k: html_new_t4m,
             pause=0.0,
         )
         self.assertEqual(n2, 1)
         self.assertEqual(feed["races"][card["rid"]]["deadline"], "15:49")
-        self.assertEqual(feed["races"][card["rid"]]["odds_updated"], "15:46")
+        self.assertEqual(feed["races"][card["rid"]]["odds_updated"], "15:45")
         self.assertEqual(details[card["rid"]]["t"][0], 255)
 
     def test_36_full_gate_18h_races_stay_far_below_500kib_gzip_and_prune_stale(self):

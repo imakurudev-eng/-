@@ -29,8 +29,8 @@ ODDS_INDEX_CNAME = "pw15oli00/6D"
 JRA_ODDS_PATH = "/JRADB/accessO.html"
 JRA_DENMA_PATH = "/JRADB/accessD.html"
 
-TARGET_LEAD_SEC = 180   # Capture at T-3 minutes before effective betting deadline.
-EARLY_WINDOW_SEC = 210  # Begin capture window at T-3m30s (handles burst overlap).
+TARGET_LEAD_SEC = 240   # Capture at T-4 minutes before effective betting deadline.
+EARLY_WINDOW_SEC = 270  # Begin capture window at T-4m30s (handles burst overlap).
 MIN_LEAD_SEC = 15       # Never publish post-close or near-close odds.
 DEFAULT_IPAT_LEAD_MIN = 1  # JRA IPAT betting closes 1 minute before scheduled post time.
 REQUEST_PAUSE_SEC = 1.0

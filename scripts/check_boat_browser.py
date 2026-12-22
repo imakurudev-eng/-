@@ -204,17 +204,17 @@ with sync_playwright() as pw:
     first_race = today_meta["venues"][first_venue][0]
     mock_odds_feed = {
         "date": today_day,
-        "updated_at": f"{today_day}T09:57:05+09:00",
-        "target_lead_sec": 180,
+        "updated_at": f"{today_day}T09:56:05+09:00",
+        "target_lead_sec": 240,
         "races": {
             f"{first_venue}-{first_race[0]}": {
                 "venue": first_venue,
                 "number": first_race[0],
                 "ids": [b[1] for b in first_race[3]],
                 "deadline": first_race[1],
-                "odds_updated": "09:57",
-                "fetched_at": f"{today_day}T09:57:05+09:00",
-                "lead_sec": 175,
+                "odds_updated": "09:56",
+                "fetched_at": f"{today_day}T09:56:05+09:00",
+                "lead_sec": 235,
                 "scratched": [],
                 "trifecta": [round(12.0 + i * 2.5, 1) for i in range(120)],
             }

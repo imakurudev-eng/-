@@ -6,7 +6,7 @@
   <link rel="modulepreload" href="./race-model.mjs?v=20261221-1" />
   <link rel="modulepreload" href="./live-weights.mjs?v=20261220-2" />
   <link rel="modulepreload" href="./public-version.mjs?v=1" />
-  <link rel="modulepreload" href="./live-odds.mjs?v=20261222-1" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261222-2" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
   <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
   <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
@@ -330,16 +330,16 @@
 
         <section id="race-forecast-summary" class="card card-pad forecast-summary" aria-label="予想の要点" hidden></section>
 
-        <!-- T-3m Official 3連単 Odds EV Top 60 Exact Formation Card -->
+        <!-- T-4m Official 3連単 Odds EV Top 60 Exact Formation Card -->
         <section id="race-ev-formation-card" class="card card-pad ev-formation-card" aria-labelledby="ev-formation-heading" hidden>
           <div class="ev-form-head">
             <div style="min-width:0;flex:1 1 240px;">
-              <h2 id="ev-formation-heading">締切3分前オッズ 期待値フォーメーション（TOP60）</h2>
+              <h2 id="ev-formation-heading">締切4分前オッズ 期待値フォーメーション（TOP60）</h2>
               <p id="jra-ev-odds-status" class="section-sub num ev-form-status-line"></p>
             </div>
             <div class="ev-form-status-actions">
               <span id="jra-ev-odds-badge" class="badge-soft"></span>
-              <button type="button" id="jra-refresh-odds-btn" class="chip-btn refresh-btn" title="締切3分前公式3連単オッズを再確認">
+              <button type="button" id="jra-refresh-odds-btn" class="chip-btn refresh-btn" title="締切4分前公式3連単オッズを再確認">
                 <span class="refresh-ico" aria-hidden="true">↻</span><span>オッズ更新</span>
               </button>
             </div>
@@ -366,7 +366,7 @@
 
           <div id="jra-ev-summary-bar" class="ev-form-summary-bar num" hidden></div>
           <div id="jra-ev-body" class="ev-form-body num"></div>
-          <p class="ev-formation-note">※ モデル予測確率 × 締切約3分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得オッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。</p>
+          <p class="ev-formation-note">※ モデル予測確率 × 締切約4分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得オッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。</p>
         </section>
 
         <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・ペース・波乱警戒ポイント" hidden></section>
@@ -539,6 +539,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261222-1"></script>
+  <script type="module" src="./app.js?v=20261222-2"></script>
 </body>
 </html>

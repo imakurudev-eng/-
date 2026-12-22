@@ -2,20 +2,20 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-22 12:03 JST 時点）
+## 現在の本番状態（2026-12-22 12:16 JST 時点）
 
-- **最新 `main` ベース**: `dd3b7a3` ＋ 本コミット（JRA `jra-odds.yml` cron欠落対策：`workflow_run` 起動＋毎時バックアップ＋3ジョブ15.6h連続リレー＆リトライ・push耐性）
+- **最新 `main` ベース**: `21da849` ＋ 本コミット（BOATRATE / JRA オッズ自動取得を締切4分前 `240s` へ前倒し・取得中トースト＆10秒再確認改善）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
-  - `boat-odds`（BOATRATE 当日締切3分前公式3連単オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
-  - `jra-odds`（TURFRATE JRA 当日締切3分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB）
+  - `boat-odds`（BOATRATE 当日締切4分前公式3連単オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
+  - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB）
 - **稼働モデル**:
   - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-21` / `rated_day: 2026-12-22`、gzip 302,574 B、`today_races.json`: `2026-12-22` 12場 144R）
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-22 05:35 JST`）
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**本日開始**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
-  - **BOATRATE 締切3分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレーで `boat-odds` ブランチ `odds.json` を自動更新）。
-  - **TURFRATE (JRA) 締切3分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー。非開催日・6時前は即終了し残ジョブを自動スキップ）。
+  - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
+  - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
@@ -37,7 +37,19 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-22 12:03 JST | Gemini (Antigravity) | 本コミット（ベース `dd3b7a3`）
+### 2026-12-22 12:16 JST | Gemini (Antigravity) | 本コミット（ベース `21da849`）
+- **担当範囲**: 締切直前の投票余裕を確保するため、BOATRATE・JRA 双方の公式3連単オッズ自動取得タイミングを **締切3分前（180s）→ 締切4分前（240s、ウィンドウ 270s〜15s）** へ前倒し。あわせて取得中（`imminent`）に手動確認ボタンを押した際の誤認トーストを「取得・反映中です。まもなく表示されます」へ修正し、自動再確認間隔を 25秒→10秒へ短縮。
+- **主な変更ファイル**:
+  - BOATRATE: `scripts/boat_live_odds.py`, `boatrace/live-odds.mjs`, `boatrace/app.js`, `boatrace/index.html`, `scripts/test_boat_live_odds.py`, `scripts/test_boat_live_odds.mjs`, `scripts/check_boat_browser.py`
+  - JRA: `scripts/jra/live_odds.py`, `jra/live-odds.mjs`, `jra/app.js`, `jra/index.html`, `scripts/jra/test_live_odds.py`, `scripts/jra/test_live_odds.mjs`
+- **検証結果**:
+  - `boatrace/`・`jra/` 内の旧「3分前」文言ゼロ確認、`node --check` 全JS/MJS 合格、`check_web_size.py` 合格
+  - Node 全単体テスト・Python 全単体テスト・Playwright 390px モバイルブラウザ回帰テストすべて合格、保護ファイル変更ゼロ
+  - 稼働中の `boat-odds.yml` 監視ジョブを4分前版へ即時切替え、締切約4分前（`lead_sec ≈ 230–240s`）での実配信を確認
+- **次担当への引き継ぎ・注意点**:
+  - BOATRATE v7 シャドウ検証期間（`2026-12-22`〜`2027-01-20` JST）継続中につき、`scripts/shadow/v7-*` および予測モデルコードは変更禁止。
+
+### 2026-12-22 12:03 JST | Gemini (Antigravity) | コミット `21da849`（ベース `dd3b7a3`）
 - **担当範囲**: JRA（TURFRATE）の締切3分前オッズ収集（`jra-odds.yml`・`scripts/jra/live_odds.py`）に、BOATRATE同様の GitHub Actions cron 欠落対策とレート制限保護を実装。`workflow_run`（`JRA autonomous pipeline and Pages` / `JRA race-day weights` 完了時）起動＋毎時バックアップ cron（08:07〜16:07 JST）＋3ジョブ連続リレー（`5.2h × 3 = 15.6h`）、失敗・発売終了レースの30秒バックオフ＆最大3回打ち切り（1秒連打による `jra._RATE_BLOCKED` 抑止）、`git push` リベース再試行、6時前／非開催日／完了時の即終了と残ウィンドウ自動スキップを追加。
 - **主な変更ファイル**:
   - `.github/workflows/jra-odds.yml`

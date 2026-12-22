@@ -678,7 +678,7 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
     }
     return {
       state: "captured",
-      badge: fetchedClock ? `取得済 ${fetchedClock}（締切3分前）` : "取得済（締切3分前）",
+      badge: fetchedClock ? `取得済 ${fetchedClock}（締切4分前）` : "取得済（締切4分前）",
       message: bits.join(" · "),
       nextPollMs: null,
     };
@@ -689,7 +689,7 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
     return {
       state: "closed",
       badge: "発売締切済",
-      message: "このレースは発売締切済・確定済です（締切3分前オッズ記録なし）。",
+      message: "このレースは発売締切済・確定済です（締切4分前オッズ記録なし）。",
       nextPollMs: null,
     };
   }
@@ -697,40 +697,40 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
     const upcomingDay = activeRace.date > todayJst;
     return {
       state: upcomingDay ? "upcoming" : "closed",
-      badge: upcomingDay ? "開催日3分前に自動取得" : "発売締切済",
+      badge: upcomingDay ? "開催日4分前に自動取得" : "発売締切済",
       message: upcomingDay
-        ? `${activeRace.date} の発売締切約3分前に公式3連単オッズを自動取得します。`
-        : "このレースの締切3分前オッズ記録はありません（手入力オッズで期待値フォーメーションを算出できます）。",
+        ? `${activeRace.date} の発売締切約4分前に公式3連単オッズを自動取得します。`
+        : "このレースの締切4分前オッズ記録はありません（手入力オッズで期待値フォーメーションを算出できます）。",
       nextPollMs: null,
     };
   }
 
   const dlMs = Date.parse(`${activeRace.date}T${dlClock}:00+09:00`);
   const leadSec = (dlMs - nowMs) / 1000;
-  const targetClock = formatJstClock(dlMs - 180 * 1000);
+  const targetClock = formatJstClock(dlMs - 240 * 1000);
 
-  if (leadSec > 210) {
-    // Wake ~15s after T-3m so the collector commit has landed on jra-odds.
-    const nextPollMs = Math.max(15000, Math.min(dlMs - 165 * 1000 - nowMs, 3600 * 1000));
+  if (leadSec > 270) {
+    // Wake ~10s after T-4m so the collector commit has landed on jra-odds.
+    const nextPollMs = Math.max(15000, Math.min(dlMs - 230 * 1000 - nowMs, 3600 * 1000));
     return {
       state: "upcoming",
-      badge: "締切3分前に自動取得",
-      message: `締切予定 ${dlClock}${startClock && startClock !== dlClock ? `（${startClock}発走）` : ""} の約3分前（${targetClock}頃）に自動取得します。`,
+      badge: "締切4分前に自動取得",
+      message: `締切予定 ${dlClock}${startClock && startClock !== dlClock ? `（${startClock}発走）` : ""} の約4分前（${targetClock}頃）に自動取得します。`,
       nextPollMs,
     };
   }
   if (leadSec >= -90) {
     return {
       state: "imminent",
-      badge: "3分前オッズ取得中",
-      message: `締切予定 ${dlClock} の約3分前（${targetClock}頃）オッズを取得・反映待ちです。自動で再確認します。`,
-      nextPollMs: 25000,
+      badge: "4分前オッズ取得中",
+      message: `締切予定 ${dlClock} の約4分前（${targetClock}頃）オッズを取得・反映待ちです。自動で再確認します。`,
+      nextPollMs: 10000,
     };
   }
   return {
     state: "closed",
     badge: "発売締切済",
-    message: "このレースは発売締切済です（締切3分前オッズ記録なし。手入力オッズで算出できます）。",
+    message: "このレースは発売締切済です（締切4分前オッズ記録なし。手入力オッズで算出できます）。",
     nextPollMs: null,
   };
 }

@@ -103,13 +103,13 @@ class BoatLiveOddsTest(unittest.TestCase):
         wrong[0] = "峰竜太"
         self.assertFalse(names_match(boats, wrong))
 
-    def test_t_minus_3_window_and_postponement_recapture(self):
+    def test_t_minus_4_window_and_postponement_recapture(self):
         day = "2026-12-22"
         dl = deadline_dt(day, "08:35")
-        # T-5m: too early
+        # T-5m: too early (300s > 270s)
         self.assertFalse(due_for_capture(dl, datetime.fromisoformat("2026-12-22T08:30:00+09:00"), None, "08:35"))
-        # T-3m00s: due
-        self.assertTrue(due_for_capture(dl, datetime.fromisoformat("2026-12-22T08:32:00+09:00"), None, "08:35"))
+        # T-4m00s: due (240s <= 270s)
+        self.assertTrue(due_for_capture(dl, datetime.fromisoformat("2026-12-22T08:31:00+09:00"), None, "08:35"))
         # T-0m10s: too late / post-close guard
         self.assertFalse(due_for_capture(dl, datetime.fromisoformat("2026-12-22T08:34:50+09:00"), None, "08:35"))
 
@@ -122,37 +122,37 @@ class BoatLiveOddsTest(unittest.TestCase):
             },
         }
         cards = build_race_cards(program, day)
-        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
-        t_capture = datetime.fromisoformat("2026-12-22T08:32:05+09:00")
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        t_capture = datetime.fromisoformat("2026-12-22T08:31:05+09:00")
         count = capture_due_races(
             day, cards, feed,
             now_fn=lambda: t_capture,
-            fetcher=lambda _u: _sample_odds_html(deadline="08:35", updated="8:32"),
+            fetcher=lambda _u: _sample_odds_html(deadline="08:35", updated="8:31"),
             pause=0,
         )
         self.assertEqual(count, 1)
         row = feed["races"]["23-1"]
         self.assertEqual(row["deadline"], "08:35")
-        self.assertEqual(row["odds_updated"], "08:32")
+        self.assertEqual(row["odds_updated"], "08:31")
         self.assertEqual(len(row["trifecta"]), 120)
-        # Same race at T-2m30s should not re-fetch
-        self.assertFalse(due_for_capture(dl, datetime.fromisoformat("2026-12-22T08:32:30+09:00"), row, "08:35"))
-        self.assertIsNone(next_wait_seconds(day, cards, feed, datetime.fromisoformat("2026-12-22T08:32:30+09:00")))
+        # Same race at T-3m30s should not re-fetch
+        self.assertFalse(due_for_capture(dl, datetime.fromisoformat("2026-12-22T08:31:30+09:00"), row, "08:35"))
+        self.assertIsNone(next_wait_seconds(day, cards, feed, datetime.fromisoformat("2026-12-22T08:31:30+09:00")))
 
-        # Postponement case: at 08:32 official page reports shifted deadline 08:45 -> lead 775s (>210s), so watcher re-captures at 08:42!
+        # Postponement case: at 08:31 official page reports shifted deadline 08:45 -> lead 835s (>270s), so watcher re-captures at 08:41!
         cards2 = build_race_cards(program, day)
-        feed2 = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        feed2 = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
         capture_due_races(
             day, cards2, feed2,
             now_fn=lambda: t_capture,
-            fetcher=lambda _u: _sample_odds_html(deadline="08:45", updated="8:32"),
+            fetcher=lambda _u: _sample_odds_html(deadline="08:45", updated="8:31"),
             pause=0,
         )
         self.assertEqual(cards2[0]["deadline"], "08:45")
         self.assertTrue(
             due_for_capture(
                 deadline_dt(day, "08:45"),
-                datetime.fromisoformat("2026-12-22T08:42:00+09:00"),
+                datetime.fromisoformat("2026-12-22T08:41:00+09:00"),
                 feed2["races"]["23-1"],
                 "08:45",
             )

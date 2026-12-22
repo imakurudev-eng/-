@@ -89,20 +89,21 @@ test("oddsScheduleInfo transitions cleanly across upcoming, imminent, captured, 
   const active = { date: "2026-12-22", jcd: "23", race: { rno: 1, deadline: "08:35" } };
   const sUpcoming = oddsScheduleInfo(active, null, Date.parse("2026-12-22T08:00:00+09:00"));
   assert.equal(sUpcoming.state, "upcoming");
+  assert.match(sUpcoming.message, /08:31頃/);
   assert.ok(sUpcoming.nextPollMs > 0);
 
-  const sImminent = oddsScheduleInfo(active, null, Date.parse("2026-12-22T08:32:10+09:00"));
+  const sImminent = oddsScheduleInfo(active, null, Date.parse("2026-12-22T08:31:10+09:00"));
   assert.equal(sImminent.state, "imminent");
-  assert.equal(sImminent.nextPollMs, 25000);
+  assert.equal(sImminent.nextPollMs, 10000);
 
   const sCaptured = oddsScheduleInfo(
     active,
-    { deadline: "08:35", oddsUpdated: "08:32", fetchedAt: "2026-12-22T08:32:05+09:00", count: 120 },
-    Date.parse("2026-12-22T08:32:20+09:00"),
+    { deadline: "08:35", oddsUpdated: "08:31", fetchedAt: "2026-12-22T08:31:05+09:00", count: 120 },
+    Date.parse("2026-12-22T08:31:20+09:00"),
   );
   assert.equal(sCaptured.state, "captured");
   assert.equal(sCaptured.nextPollMs, null);
-  assert.match(sCaptured.message, /08:32/);
+  assert.match(sCaptured.message, /08:31/);
 
   const sClosed = oddsScheduleInfo(active, null, Date.parse("2026-12-22T08:40:00+09:00"));
   assert.equal(sClosed.state, "closed");

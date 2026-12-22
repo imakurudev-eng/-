@@ -168,7 +168,7 @@ export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
     if (dlStr) bits.push(`締切予定 ${dlStr}`);
     return {
       state: "captured",
-      badge: "締切3分前オッズ",
+      badge: "締切4分前オッズ",
       message: `${bits.join(" · ")}（${autoMeta.count}/120通り）`,
       nextPollMs: null,
     };
@@ -179,36 +179,36 @@ export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
     return {
       state: "closed",
       badge: "未取得",
-      message: "このレースの締切3分前オッズは未取得です（下の買い目欄に手入力すると期待値TOP10を算出します）。",
+      message: "このレースの締切4分前オッズは未取得です（下の買い目欄に手入力すると期待値TOP10を算出します）。",
       nextPollMs: null,
     };
   }
   const dlMs = Date.parse(`${activeRace.date}T${dlStr}:00+09:00`);
   const leadSec = (dlMs - nowMs) / 1000;
-  const targetClock = formatJstClock(dlMs - 180 * 1000);
+  const targetClock = formatJstClock(dlMs - 240 * 1000);
 
-  if (leadSec > 210) {
-    // Wake ~10s after T-3min (T-170s) so the collector commit has landed.
-    const nextPollMs = Math.max(15000, Math.min(dlMs - 170 * 1000 - nowMs, 3600 * 1000));
+  if (leadSec > 270) {
+    // Wake ~10s after T-4min (T-230s) so the collector commit has landed.
+    const nextPollMs = Math.max(15000, Math.min(dlMs - 230 * 1000 - nowMs, 3600 * 1000));
     return {
       state: "upcoming",
       badge: `${targetClock}頃 自動取得`,
-      message: `締切予定 ${dlStr} の約3分前（${targetClock}頃）に公式3連単オッズを自動取得し、期待値の高い順に10通り表示します。`,
+      message: `締切予定 ${dlStr} の約4分前（${targetClock}頃）に公式3連単オッズを自動取得し、期待値の高い順に10通り表示します。`,
       nextPollMs,
     };
   }
   if (leadSec >= -90) {
     return {
       state: "imminent",
-      badge: "3分前オッズ取得中",
-      message: `締切3分前オッズ（${targetClock}頃）を取得・反映待ちです。自動で再確認します。`,
-      nextPollMs: 25000,
+      badge: "4分前オッズ取得中",
+      message: `締切4分前オッズ（${targetClock}頃）を取得・反映待ちです。自動で再確認します。`,
+      nextPollMs: 10000,
     };
   }
   return {
     state: "closed",
     badge: "記録なし",
-    message: "このレースの締切3分前オッズ記録はありません（手入力オッズで期待値TOP10を算出できます）。",
+    message: "このレースの締切4分前オッズ記録はありません（手入力オッズで期待値TOP10を算出できます）。",
     nextPollMs: null,
   };
 }
