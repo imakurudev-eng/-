@@ -366,6 +366,64 @@ class JraLiveOddsTests(unittest.TestCase):
                 gz = len(gzip.compress(p.read_bytes(), mtime=0))
                 self.assertLess(gz, 500 * 1024, f"On-disk {p.name} exceeded 500 KiB gzip")
 
+    def test_failure_backoff_and_closed_terminal_prevent_rate_block_spin(self):
+        day = "2026-06-05"
+        card = {
+            "rid": "202606050611",
+            "venue": "06",
+            "number": 11,
+            "start_time": "15:40",
+            "explicit_deadline": None,
+            "deadline": "15:39",
+            "result": None,
+            "horses": [{"u": u, "hid": f"202310{u:04d}", "name": f"テスト馬{u}"} for u in range(1, 7)],
+        }
+        cname = "pw158ou0006202605061120260605/AA"
+        cnames = {card["rid"]: cname}
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        details = {}
+        failures = {}
+        calls = 0
+
+        def failing_req(*_a, **_k):
+            nonlocal calls
+            calls += 1
+            return None
+
+        t0 = datetime.fromisoformat(f"{day}T15:36:00+09:00")
+        lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t0, requester=failing_req, pause=0.0, failures=failures)
+        self.assertEqual(calls, 1)
+        self.assertAlmostEqual(lo.next_wait_seconds(day, [card], feed, t0, failures), 30.0, delta=0.5)
+        # Within 30s cooldown, must NOT re-request JRA.
+        t_soon = datetime.fromisoformat(f"{day}T15:36:10+09:00")
+        lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t_soon, requester=failing_req, pause=0.0, failures=failures)
+        self.assertEqual(calls, 1)
+        # After 3 total failed attempts, race is removed from wait queue.
+        t1 = datetime.fromisoformat(f"{day}T15:36:31+09:00")
+        lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t1, requester=failing_req, pause=0.0, failures=failures)
+        t2 = datetime.fromisoformat(f"{day}T15:37:02+09:00")
+        lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t2, requester=failing_req, pause=0.0, failures=failures)
+        self.assertEqual(calls, 3)
+        self.assertIsNone(lo.next_wait_seconds(day, [card], feed, t2, failures))
+
+        # Closed odds page immediately terminates waiting for that race.
+        closed_html, closed_cname = make_jra_odds_html(
+            day=day,
+            start_time="15:40",
+            odds_updated="15:39",
+            closed=True,
+            horses=[(u, f"テスト馬{u}") for u in range(1, 7)],
+        )
+        failures_closed = {}
+        lo.capture_due_races(
+            day, [card], {card["rid"]: closed_cname}, feed, details,
+            now_fn=lambda: t0,
+            requester=lambda *_a, **_k: closed_html,
+            pause=0.0,
+            failures=failures_closed,
+        )
+        self.assertIsNone(lo.next_wait_seconds(day, [card], feed, t0, failures_closed))
+
 
 if __name__ == "__main__":
     unittest.main()
