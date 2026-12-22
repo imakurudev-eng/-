@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="modulepreload" href="./race-model.mjs?v=20261221-1" />
   <link rel="modulepreload" href="./live-weights.mjs?v=20261220-2" />
+  <link rel="modulepreload" href="./public-version.mjs?v=1" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261222-1" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
   <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
   <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
@@ -22,7 +24,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261219-4" />
+  <link rel="stylesheet" href="./style.css?v=20261222-1" />
 </head>
 <body>
   <header class="site-header">
@@ -327,6 +329,46 @@
         </section>
 
         <section id="race-forecast-summary" class="card card-pad forecast-summary" aria-label="予想の要点" hidden></section>
+
+        <!-- T-3m Official 3連単 Odds EV Top 60 Exact Formation Card -->
+        <section id="race-ev-formation-card" class="card card-pad ev-formation-card" aria-labelledby="ev-formation-heading" hidden>
+          <div class="ev-form-head">
+            <div style="min-width:0;flex:1 1 240px;">
+              <h2 id="ev-formation-heading">締切3分前オッズ 期待値フォーメーション（TOP60）</h2>
+              <p id="jra-ev-odds-status" class="section-sub num ev-form-status-line"></p>
+            </div>
+            <div class="ev-form-status-actions">
+              <span id="jra-ev-odds-badge" class="badge-soft"></span>
+              <button type="button" id="jra-refresh-odds-btn" class="chip-btn refresh-btn" title="締切3分前公式3連単オッズを再確認">
+                <span class="refresh-ico" aria-hidden="true">↻</span><span>オッズ更新</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ev-form-controls">
+            <div class="ev-form-control-group">
+              <div class="seg-tabs" role="group" aria-label="抽出上限">
+                <button type="button" class="seg-btn" data-ev-limit="20">TOP20</button>
+                <button type="button" class="seg-btn" data-ev-limit="40">TOP40</button>
+                <button type="button" class="seg-btn is-active" data-ev-limit="60">TOP60</button>
+              </div>
+              <button type="button" id="jra-ev-plus-toggle" class="ev-toggle-chip" aria-pressed="false">EV ≥ 1.0のみ</button>
+            </div>
+
+            <div class="ev-form-control-group">
+              <div class="seg-tabs" role="tablist" aria-label="期待値表示形式">
+                <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-ev-mode="formation">フォーメーション</button>
+                <button type="button" id="jra-ev-list-tab" class="seg-btn" role="tab" aria-selected="false" data-ev-mode="list">EV順リスト（1〜60位）</button>
+              </div>
+              <button type="button" id="jra-ev-copy-btn" class="ev-copy-btn" disabled>投票メモコピー</button>
+            </div>
+          </div>
+
+          <div id="jra-ev-summary-bar" class="ev-form-summary-bar num" hidden></div>
+          <div id="jra-ev-body" class="ev-form-body num"></div>
+          <p class="ev-formation-note">※ モデル予測確率 × 締切約3分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得オッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。</p>
+        </section>
+
         <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・ペース・波乱警戒ポイント" hidden></section>
         <section id="race-result-review" class="card card-pad result-review-card" aria-label="確定結果とモデル答え合わせ" hidden></section>
 
@@ -497,6 +539,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261220-4"></script>
+  <script type="module" src="./app.js?v=20261222-1"></script>
 </body>
 </html>

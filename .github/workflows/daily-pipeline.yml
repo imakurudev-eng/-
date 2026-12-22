@@ -215,13 +215,16 @@ jobs:
           python -m unittest discover -s scripts -p test_update_availability.py
           node --check boatrace/app.js
           node --check boatrace/live-odds.mjs
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          node --check jra/live-odds.mjs
+          node --check jra/public-version.mjs
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs
           python -m unittest discover -s scripts -p test_boat_live_odds.py
           python -m unittest discover -s scripts -p test_race_records.py
           python -m unittest discover -s scripts -p test_record_coverage.py
           python -m unittest discover -s scripts -p test_outcome_retention.py
           python -m unittest discover -s scripts/jra -p test_weight_pairs.py
           python -m unittest discover -s scripts/jra -p test_live_weights.py
+          python -m unittest discover -s scripts/jra -p test_live_odds.py
           python -m unittest discover -s scripts/jra -p test_parity_regression.py
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
@@ -341,13 +344,16 @@ jobs:
           python -m unittest discover -s scripts/shadow -p test_v7.py
           node --check boatrace/app.js
           node --check boatrace/live-odds.mjs
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs
+          node --check jra/live-odds.mjs
+          node --check jra/public-version.mjs
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs
           python -m unittest discover -s scripts -p test_boat_live_odds.py
           python -m unittest discover -s scripts -p test_race_records.py
           python -m unittest discover -s scripts -p test_record_coverage.py
           python -m unittest discover -s scripts -p test_outcome_retention.py
           python -m unittest discover -s scripts/jra -p test_weight_pairs.py
           python -m unittest discover -s scripts/jra -p test_live_weights.py
+          python -m unittest discover -s scripts/jra -p test_live_odds.py
           python -m unittest discover -s scripts/jra -p test_parity_regression.py
           node --check boatrace/race-model.mjs
           node --check boatrace/live-race.mjs
@@ -360,6 +366,8 @@ jobs:
           if [ -f jra/data/model_params.json ]; then
             node --check jra/app.js
             node --check jra/race-model.mjs
+            node --check jra/live-odds.mjs
+            node --check jra/public-version.mjs
             python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
             node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
           fi

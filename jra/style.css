@@ -2586,3 +2586,388 @@ button, input, select {
 .forecast-summary { margin-block: 12px; }
 .forecast-summary .section-sub { margin-top: 8px; margin-bottom: 0; }
 .forecast-summary .meta-strip { gap: 8px; }
+
+/* ---------- JRA T-3m Odds EV Top 60 Exact Formation Card ---------- */
+.ev-formation-card {
+  margin-block: 12px;
+  overflow-x: clip;
+}
+.ev-form-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ev-form-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.ev-form-status-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ev-form-status-line {
+  margin: 4px 0 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ev-form-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.ev-form-control-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.ev-toggle-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  padding: 5px 10px;
+  min-height: 32px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.ev-toggle-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--ink);
+}
+.ev-toggle-chip.is-active {
+  background: var(--up-soft);
+  border-color: var(--up);
+  color: var(--up);
+}
+.ev-copy-btn {
+  appearance: none;
+  border: 1px solid var(--teal);
+  background: var(--teal-soft);
+  color: var(--teal);
+  padding: 5px 11px;
+  min-height: 32px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, opacity 0.14s ease;
+}
+.ev-copy-btn:hover:not(:disabled) {
+  background: var(--teal);
+  color: #ffffff;
+}
+.ev-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ev-form-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.ev-form-body {
+  margin-top: 12px;
+  min-width: 0;
+}
+.ev-form-empty {
+  padding: 14px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px dashed var(--border-strong);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ev-form-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.ev-form-block {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+.ev-form-block.is-plus {
+  border-color: color-mix(in srgb, var(--up) 42%, var(--border));
+  background: color-mix(in srgb, var(--up-soft) 32%, var(--surface));
+}
+.ev-form-block[open] {
+  border-color: var(--teal);
+}
+.ev-form-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  user-select: none;
+}
+.ev-form-summary::-webkit-details-marker {
+  display: none;
+}
+.ev-form-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ev-form-legs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ev-leg-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.ev-leg-lbl {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--ink-3);
+  margin-right: 1px;
+  white-space: nowrap;
+}
+.ev-leg-dash {
+  color: var(--ink-3);
+  font-weight: 800;
+  font-size: 12px;
+  padding: 0 1px;
+}
+.ev-form-pill {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 4px;
+  font-size: 11px;
+  border-radius: 5px;
+}
+.ev-form-pts-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ev-pts-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--navy);
+  color: var(--navy-ink);
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.ev-chevron {
+  font-size: 11px;
+  color: var(--ink-3);
+  transition: transform 0.16s ease;
+}
+.ev-form-block[open] .ev-chevron {
+  transform: rotate(180deg);
+}
+.ev-form-code-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ev-form-notation {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ev-form-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.ev-metric-strong {
+  font-weight: 800;
+  color: var(--ink);
+}
+.ev-form-block.is-plus .ev-metric-strong {
+  color: var(--up);
+}
+.ev-form-detail {
+  border-top: 1px dashed var(--border);
+  padding: 8px 12px 10px;
+  background: var(--surface-subtle);
+}
+.ev-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.ev-ticket-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  min-width: 0;
+}
+.ev-ticket-row.is-plus {
+  border-color: color-mix(in srgb, var(--up) 45%, var(--border));
+}
+.ev-ticket-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ev-ticket-code-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.ev-ticket-sub {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.ev-ticket-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  gap: 1px;
+}
+.ev-ticket-ev {
+  font-weight: 800;
+  font-size: 12.5px;
+}
+.ev-ticket-ev.is-plus {
+  color: var(--up);
+}
+.ev-ticket-odds {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.ev-rank-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.ev-rank-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.ev-rank-card.is-plus {
+  border-color: color-mix(in srgb, var(--up) 45%, var(--border));
+  background: color-mix(in srgb, var(--up-soft) 40%, var(--surface));
+}
+.ev-rank-num {
+  min-width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+.ev-rank-card.is-plus .ev-rank-num {
+  background: var(--up);
+  border-color: var(--up);
+  color: #ffffff;
+}
+.ev-rank-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ev-rank-pills {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+.ev-formation-note {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+@media (max-width: 640px) {
+  .ev-detail-grid,
+  .ev-rank-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ev-form-summary {
+    padding: 9px 10px;
+  }
+  .ev-form-detail {
+    padding: 7px 9px 9px;
+  }
+  .ev-form-controls {
+    gap: 6px;
+  }
+  .ev-form-notation {
+    font-size: 12.5px;
+  }
+  .ev-form-metrics {
+    font-size: 11.5px;
+    gap: 3px 8px;
+  }
+  .ev-toggle-chip,
+  .ev-copy-btn {
+    min-height: 36px;
+    font-size: 11.5px;
+    padding: 4px 9px;
+  }
+}

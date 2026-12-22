@@ -1,0 +1,60 @@
+name: JRA T-3m official 3連単 odds
+
+on:
+  workflow_dispatch:
+    inputs:
+      watch:
+        description: "Watch for up to three hours instead of running once"
+        type: boolean
+        default: false
+        required: false
+  # Three overlapping 3h windows cover 09:25 JST through 17:05 JST every day
+  # (supports Sat/Sun and irregular holiday/weekday JRA race days; non-race days exit cleanly).
+  schedule:
+    - cron: '25 0 * * *'
+    - cron: '15 3 * * *'
+    - cron: '05 6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jra-live-odds
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 195
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: jra-odds
+          path: .work/jra-odds
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify JRA T-3m odds parser and exact formation logic
+        run: |
+          python -m unittest discover -s scripts/jra -p test_live_odds.py
+          node --test scripts/jra/test_live_odds.mjs
+      - name: Capture official JRA 3連単 odds at T-3m before closing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.watch }}
+        run: |
+          git -C .work/jra-odds config user.name 'github-actions[bot]'
+          git -C .work/jra-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          options=()
+          if [[ "$ONCE" == true ]]; then options+=(--once); fi
+          python -u scripts/jra/live_odds.py --publish .work/jra-odds "${options[@]}"

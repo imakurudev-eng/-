@@ -2,18 +2,20 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-22 08:05 JST 時点）
+## 現在の本番状態（2026-12-22 09:15 JST 時点）
 
-- **最新 `main` ベース**: `763fe45` ＋ 本コミット（BOATRATE 締切3分前オッズ自動取得・EVトップ10表示）
+- **最新 `main` ベース**: `0e53679` ＋ 本コミット（TURFRATE JRA 締切3分前3連単オッズ自動取得・EVトップ60 厳密フォーメーション表示）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
   - `boat-odds`（BOATRATE 当日締切3分前公式3連単オッズ `odds.json`、gzip < 500 KiB）
+  - `jra-odds`（TURFRATE JRA 当日締切3分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB）
 - **稼働モデル**:
   - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-21` / `rated_day: 2026-12-22`、gzip 302,574 B、`today_races.json`: `2026-12-22` 12場 144R）
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-22 05:35 JST`）
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**本日開始**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
   - **BOATRATE 締切3分前オッズ収集**: `.github/workflows/boat-odds.yml`（5本の3時間ウィンドウ 08:13〜23:13 JST で `boat-odds` ブランチ `odds.json` を自動更新）。
+  - **TURFRATE (JRA) 締切3分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（3本の3時間ウィンドウ 09:25〜17:05 JST で土日および祝日変則開催をカバー、非開催日は即正常終了、`jra-odds` ブランチ `odds.json`＋`odds/{rid}.json` を自動更新）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
@@ -35,7 +37,25 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-22 08:05 JST | Gemini (Antigravity) | 本コミット（ベース `763fe45`）
+### 2026-12-22 09:15 JST | Antigravity | 本コミット（ベース `0e53679`）
+- **担当範囲**: TURFRATE（JRA：`jra/`）に公式3連単オッズの締切約3分前（T-3分）自動収集・配信基盤（`jra-odds` orphan ブランチ）と、EVトップ60抽出＋余剰・重複0点の厳密フォーメーション変換UI（IPAT／マークカード対応）を実装（予測特徴量へは一切不使用、TURFRATE v3・凍結モデル・`boatrace/`・`scripts/shadow/` 無変更）。
+- **主な変更ファイル**:
+  - バックエンド・Actions: `scripts/jra/live_odds.py`, `.github/workflows/jra-odds.yml`, `.github/workflows/daily-pipeline.yml`, orphan ブランチ `jra-odds`（`odds.json`＋`odds/{rid}.json`、18頭フルゲート1R約10.7 KiB gzip・全36Rでも各ファイル gzip < 500 KiB 厳守）
+  - フロントエンド: `jra/public-version.mjs`, `jra/live-odds.mjs`, `jra/app.js`, `jra/index.html`, `jra/style.css`
+  - テスト: `scripts/jra/test_live_odds.py`, `scripts/jra/test_live_odds.mjs`
+- **検証結果**:
+  - JRA公式実測検証: `www.jra.go.jp/robots.txt`（`Disallow:` 空）確認、`pw15oli00/6D`→`pw15orl`→`pw158ou` で 2026-12-20 全36Rリンク発見および16頭（3,276/3,360有効・票数なし除外）・18頭フルゲート（4,896/4,896）・取消あり15頭（2番取消検出・2,730/2,730）のパーサ実測合格
+  - 構文・サイズ・YAML: `node --check` 全JS/MJS 合格、Workflow YAML + `bash -n` 合格、`check_web_size.py`（チェックアウト・`.work/pages-check` 両方）合格
+  - 単体テスト: Node 49/49 pass（18頭ランダム100試行・`1-2.3.4-4.5.6`自己除外統合・2桁馬番・実TURFRATE v3 18頭エンドツーエンドの厳密フォーメーション不変条件含む）、Python 101/101 OK（`scripts` 40 / `scripts/jra` 35 / `scripts/shadow` 26）
+  - 厳密パリティ (`< 1e-9`): JRA 12条件 30,270比較 最大誤差 `4.99e-13`、BOAT v6 250件・v7 251件 最大誤差 `4.44e-15`
+  - モバイルUI・ブラウザ回帰: JRA 390px・320px とも18頭立てモックオッズで厳密フォーメーション60点→12組・展開/閉鎖DOM解放・TOP20/40/60・EV≥1.0・EV順リスト・通信障害フォールバック・横はみ出しゼロ（`390/390`, `320/320`）合格；`check_boat_browser.py`（390px: 通常443.6 KiB / `#compare` 499.6 KiB・障害注入4種）合格
+  - メモリ回帰: `check_mobile_memory.py` 合格（24場巡回後 JSヒープ `3.832 → 5.961 MiB`、BOAT/JRA実績DOM解放維持、`11f7ea34` 退行ゼロ）
+  - 保護ファイル（`index.html`, `eva/`, `boatrace/`, `jra/race-model.mjs`, `jra/frozen/`, `scripts/shadow/`）変更ゼロ
+- **次担当への引き継ぎ・注意点**:
+  - JRA開催日（土日および祝日変則開催）に `.github/workflows/jra-odds.yml` が `jra-odds` ブランチへ `odds.json` と `odds/{rid}.json` を自動配信する。週末開催時に実レース T-3m 取得ログとフロント表示を確認すること。
+  - BOATRATE v7 シャドウ検証期間（`2026-12-22`〜`2027-01-20` JST）継続中につき、`scripts/shadow/v7-*` および予測モデルコードは変更禁止。
+
+### 2026-12-22 08:05 JST | Gemini (Antigravity) | コミット `0e53679`（ベース `763fe45`）
 - **担当範囲**: BOATRATE に公式3連単オッズの締切3分前（T-3分）自動収集・配信基盤と、予測確率×3分前オッズの期待値（EV）トップ10表示 UI を実装（予測特徴量へは一切使用せず、v6/v7モデルおよび凍結ピン無変更）。
 - **主な変更ファイル**:
   - バックエンド・Actions: `scripts/boat_live_odds.py`, `.github/workflows/boat-odds.yml`, `.github/workflows/daily-pipeline.yml`, orphan ブランチ `boat-odds`（`odds.json`）

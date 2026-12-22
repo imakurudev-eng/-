@@ -1,0 +1,371 @@
+"""Unit tests for scripts/jra/live_odds.py (JRA T-3m official 3連単 odds collector)."""
+from __future__ import annotations
+
+from datetime import datetime
+import gzip
+import json
+from pathlib import Path
+import random
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fetch_jra as jra
+import live_odds as lo
+
+
+def make_jra_odds_html(
+    *,
+    day: str = "2026-12-20",
+    jyo: str = "06",
+    kai: int = 5,
+    day_num: int = 6,
+    rno: int = 11,
+    start_time: str = "15:40",
+    explicit_deadline: str | None = None,
+    odds_updated: str | None = "15:36",
+    closed: bool = False,
+    with_result_link: bool = False,
+    horses: list[tuple[int, str]] | None = None,
+    scratched: dict[int, str] | None = None,
+    zero_triples: set[tuple[int, int, int]] | None = None,
+    novote_triples: set[tuple[int, int, int]] | None = None,
+    odds_fn=None,
+) -> tuple[str, str]:
+    """Build realistic official JRA pw158ou HTML matching www.jra.go.jp/JRADB/accessO.html."""
+    horses = horses or [(i, f"テストホース{i}") for i in range(1, 7)]
+    scratched = scratched or {}
+    zero_triples = zero_triples or set()
+    novote_triples = novote_triples or set()
+
+    yyyy, mm, dd = day.split("-")
+    cname = f"pw158ou10{jyo}{yyyy}{kai:02d}{day_num:02d}{rno:02d}{yyyy}{mm}{dd}Z/AA"
+    sh, sm = start_time.split(":")
+    dl_html = ""
+    if explicit_deadline:
+        dh, dm = explicit_deadline.split(":")
+        dl_html = f'<div class="cell deadline">発売締切時刻：<strong>{int(dh)}時{dm}分</strong></div>'
+
+    if closed:
+        refresh_inner = '<div class="cell time"><strong>最終オッズ</strong></div>'
+    elif odds_updated:
+        uh, um = odds_updated.split(":")
+        refresh_inner = f'<div class="cell time"><strong>{int(uh)}時{um}分現在オッズ</strong></div>'
+    else:
+        refresh_inner = '<div class="cell time"><strong>発売中</strong></div>'
+
+    if with_result_link:
+        refresh_inner += (
+            f'<div class="mt10"><a href="/JRADB/accessS.html?CNAME='
+            f'pw01sde10{jyo}{yyyy}{kai:02d}{day_num:02d}{rno:02d}{yyyy}{mm}{dd}/0B">レース結果</a></div>'
+        )
+
+    options = ['<option value="99/EE" selected>すべて</option>']
+    for u, name in horses:
+        suffix = f"({scratched[u]})" if u in scratched else ""
+        options.append(f'<option value="{u:02d}/00">{u}.&nbsp;{name}{suffix}</option>')
+
+    all_u = [u for u, _ in horses]
+    units_html = []
+    for u1, name1 in horses:
+        lis = []
+        for u2 in all_u:
+            if u2 == u1:
+                continue
+            trs = []
+            for u3 in all_u:
+                if u3 == u1:
+                    continue
+                if u3 == u2:
+                    trs.append(f"<tr><th scope=\"row\">{u3}</th><td>&nbsp;</td></tr>")
+                elif u1 in scratched or u2 in scratched or u3 in scratched:
+                    reason = scratched.get(u1) or scratched.get(u2) or scratched.get(u3)
+                    trs.append(f'<tr><th scope="row">{u3}</th><td class="cancel">{reason}</td></tr>')
+                elif (u1, u2, u3) in zero_triples:
+                    trs.append(f"<tr><th scope=\"row\">{u3}</th><td>0.0</td></tr>")
+                elif (u1, u2, u3) in novote_triples:
+                    trs.append(f"<tr><th scope=\"row\">{u3}</th><td>票数なし</td></tr>")
+                else:
+                    val = odds_fn(u1, u2, u3) if odds_fn else round(10.0 + u1 * 7.3 + u2 * 3.1 + u3 * 1.9, 1)
+                    trs.append(f"<tr><th scope=\"row\">{u3}</th><td>{val:.1f}</td></tr>")
+            lis.append(
+                f'<li><div class="p_line"><div class="inner"><div class="cap"><span>1着</span></div><div class="num">{u1}</div></div></div>'
+                f'<div class="p_line"><div class="inner"><div class="cap"><span>2着</span></div><div class="num">{u2}</div></div></div>'
+                f'<table class="basic narrow-xy tan3"><caption><div class="p_line"><span class="cap">3着</span></div></caption>'
+                f'<tbody>{"".join(trs)}</tbody></table></li>'
+            )
+        units_html.append(
+            f'<div class="tan3_unit mt30"><h4 class="sub_header lg">'
+            f'<span class="inner"><span class="num">{u1}</span><span class="name">{name1}</span></span></h4>'
+            f'<ul class="tan3_list mt15">{"".join(lis)}</ul></div>'
+        )
+
+    html = f"""<!DOCTYPE html><html><body>
+<div class="race_header mt15">
+  <div class="left">
+    <div class="date_line"><div class="inner">
+      <div class="cell date">{int(yyyy)}年{int(mm)}月{int(dd)}日（日曜） {kai}回中山{day_num}日</div>
+      <div class="cell time">発走時刻：<strong>{int(sh)}時{sm}分</strong></div>
+      {dl_html}
+    </div></div>
+  </div>
+  <div class="right set_live_btn">
+    <div class="refresh_line">{refresh_inner}</div>
+  </div>
+</div>
+<div id="navigation_skip_odds"></div>
+<div id="odds_list">
+  <select name="juma1" id="juma1">{"".join(options)}</select>
+  <input type="hidden" name="xW15" id="xW15" value="{cname}">
+  {"".join(units_html)}
+</div>
+<div class="caution">注記</div>
+</body></html>"""
+    return html, cname
+
+
+def make_card(
+    *,
+    day: str = "2026-12-20",
+    jyo: str = "06",
+    kai: int = 5,
+    day_num: int = 6,
+    rno: int = 11,
+    start_time: str = "15:40",
+    explicit_deadline: str | None = None,
+    horses: list[tuple[int, str]] | None = None,
+    scratched: list[dict] | None = None,
+) -> dict:
+    yyyy, mm, dd = day.split("-")
+    horses = horses or [(i, f"テストホース{i}") for i in range(1, 7)]
+    rid = f"{yyyy}{jyo}{kai:02d}{day_num:02d}{rno:02d}"
+    return {
+        "rid": rid,
+        "venue": jyo,
+        "number": rno,
+        "dcn": f"pw01dde10{jyo}{yyyy}{kai:02d}{day_num:02d}{rno:02d}{yyyy}{mm}{dd}/4F",
+        "start_time": start_time,
+        "explicit_deadline": explicit_deadline,
+        "deadline": lo.effective_deadline(day, start_time, explicit_deadline),
+        "horses": [{"u": u, "hid": f"202310{u:04d}", "name": name} for u, name in horses],
+        "scratched": scratched or [],
+        "result": None,
+    }
+
+
+class JraLiveOddsTests(unittest.TestCase):
+    def test_parse_full_gate_18_horses_and_small_field(self):
+        horses18 = [(i, f"フルゲート馬{i}") for i in range(1, 19)]
+        html, cname = make_jra_odds_html(
+            horses=horses18,
+            zero_triples={(1, 2, 3), (18, 17, 16)},
+            novote_triples={(5, 10, 15)},
+            odds_fn=lambda a, b, c: 12.3 if (a, b, c) == (1, 2, 4) else 999999.9 if (a, b, c) == (18, 17, 15) else 45.6,
+        )
+        parsed = lo.parse_jra_odds3t(html, cname=cname)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["n"], 18)
+        self.assertEqual(parsed["horses"], list(range(1, 19)))
+        self.assertEqual(parsed["scratched"], [])
+        self.assertEqual(parsed["total_count"], 18 * 17 * 16)
+        self.assertEqual(parsed["valid_count"], 4896 - 3)
+        self.assertFalse(parsed["closed"])
+        self.assertEqual(parsed["start_time"], "15:40")
+        self.assertEqual(parsed["odds_updated"], "15:36")
+        # 1-2-3 is index 0 -> 0.0 must become 0 (null)
+        self.assertEqual(parsed["t"][0], 0)
+        # 1-2-4 is index 1 -> 12.3 -> 123 tenths
+        self.assertEqual(parsed["t"][1], 123)
+        # 18-17-16 is last index -> 0
+        self.assertEqual(parsed["t"][-1], 0)
+        # 18-17-15 is second-to-last -> 9999999 tenths
+        self.assertEqual(parsed["t"][-2], 9999999)
+
+        # Small field (5 horses)
+        horses5 = [(i, f"少頭数馬{i}") for i in range(1, 6)]
+        html5, cname5 = make_jra_odds_html(horses=horses5)
+        parsed5 = lo.parse_jra_odds3t(html5, cname=cname5)
+        self.assertEqual(parsed5["n"], 5)
+        self.assertEqual(parsed5["total_count"], 60)
+        self.assertEqual(parsed5["valid_count"], 60)
+
+    def test_scratched_and_excluded_horses_and_lineup_matching(self):
+        all_horses = [(i, f"ウマ{i}") for i in range(1, 9)]
+        html, cname = make_jra_odds_html(horses=all_horses, scratched={2: "取消", 7: "除外"})
+        parsed = lo.parse_jra_odds3t(html, cname=cname)
+        self.assertEqual(parsed["horses"], [1, 3, 4, 5, 6, 8])
+        self.assertEqual(parsed["scratched"], [2, 7])
+        self.assertEqual(parsed["n"], 6)
+        self.assertEqual(parsed["total_count"], 6 * 5 * 4)
+
+        # Case A: today_races still had all 8 horses before late scratch -> matches cleanly!
+        card_all = make_card(horses=all_horses)
+        self.assertTrue(lo.lineup_matches(card_all, parsed))
+
+        # Case B: today_races already removed scratched horses -> matches cleanly!
+        card_active = make_card(horses=[(u, nm) for u, nm in all_horses if u not in (2, 7)])
+        self.assertTrue(lo.lineup_matches(card_active, parsed))
+
+        # Case C: wrong horse name -> rejected!
+        bad_name_card = make_card(horses=[(u, "別馬名" if u == 3 else nm) for u, nm in all_horses])
+        self.assertFalse(lo.lineup_matches(bad_name_card, parsed))
+
+        # Case D: wrong race ID -> rejected!
+        bad_rid_card = make_card(rno=12, horses=all_horses)
+        self.assertFalse(lo.lineup_matches(bad_rid_card, parsed))
+
+        # Case E: extra unknown active horse on odds page -> rejected!
+        short_card = make_card(horses=[(u, nm) for u, nm in all_horses if u != 8])
+        self.assertFalse(lo.lineup_matches(short_card, parsed))
+
+    def test_t3m_window_and_post_close_rejection(self):
+        day = "2026-12-20"
+        card = make_card(day=day, start_time="15:40")  # IPAT deadline 15:39
+        self.assertEqual(card["deadline"], "15:39")
+        html_live, cname = make_jra_odds_html(day=day, start_time="15:40", odds_updated="15:36", closed=False)
+        html_closed, _ = make_jra_odds_html(day=day, start_time="15:40", closed=True, with_result_link=True)
+        cnames = {card["rid"]: cname}
+
+        # Too early (15:35:00 = 240s before 15:39 deadline) -> not due
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        details = {}
+        n_early = lo.capture_due_races(
+            day, [card], cnames, feed, details,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:00+09:00"),
+            requester=lambda *a, **k: html_live,
+            pause=0.0,
+        )
+        self.assertEqual(n_early, 0)
+        self.assertEqual(feed["races"], {})
+
+        # Inside T-3m window (15:36:00 = 180s before 15:39 deadline) with closed HTML -> REJECTED!
+        n_closed = lo.capture_due_races(
+            day, [card], cnames, feed, details,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:00+09:00"),
+            requester=lambda *a, **k: html_closed,
+            pause=0.0,
+        )
+        self.assertEqual(n_closed, 0)
+        self.assertEqual(feed["races"], {})
+
+        # Too late (15:38:50 = 10s < MIN_LEAD_SEC) -> REJECTED!
+        n_late = lo.capture_due_races(
+            day, [card], cnames, feed, details,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:38:50+09:00"),
+            requester=lambda *a, **k: html_live,
+            pause=0.0,
+        )
+        self.assertEqual(n_late, 0)
+
+        # Inside T-3m window (15:36:05 = 175s before 15:39) with live HTML -> CAPTURED!
+        n_ok = lo.capture_due_races(
+            day, [card], cnames, feed, details,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:05+09:00"),
+            requester=lambda *a, **k: html_live,
+            pause=0.0,
+        )
+        self.assertEqual(n_ok, 1)
+        row = feed["races"][card["rid"]]
+        self.assertEqual(row["deadline"], "15:39")
+        self.assertEqual(row["start_time"], "15:40")
+        self.assertEqual(row["lead_sec"], 175)
+        self.assertEqual(row["file"], f"odds/{card['rid']}.json")
+        self.assertIn(card["rid"], details)
+
+        # Calling again at 15:37:00 for same deadline -> skips duplicate capture
+        n_dup = lo.capture_due_races(
+            day, [card], cnames, feed, {},
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:37:00+09:00"),
+            requester=lambda *a, **k: html_live,
+            pause=0.0,
+        )
+        self.assertEqual(n_dup, 0)
+
+    def test_start_time_delay_defers_and_recaptures_at_new_t3m(self):
+        day = "2026-12-20"
+        card = make_card(day=day, start_time="15:40")  # initially deadline 15:39
+        html_delayed, cname = make_jra_odds_html(day=day, start_time="15:50", odds_updated="15:36", closed=False)
+        html_new_t3m, _ = make_jra_odds_html(
+            day=day, start_time="15:50", odds_updated="15:46", closed=False,
+            odds_fn=lambda a, b, c: 25.5,
+        )
+        cnames = {card["rid"]: cname}
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 180, "races": {}}
+        details = {}
+
+        # At original T-3m (15:36:00), page reports start delayed to 15:50 (deadline 15:49 -> lead 780s).
+        # Should update card deadline to 15:49 and NOT publish premature odds yet.
+        n1 = lo.capture_due_races(
+            day, [card], cnames, feed, details,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:36:00+09:00"),
+            requester=lambda *a, **k: html_delayed,
+            pause=0.0,
+        )
+        self.assertEqual(n1, 0)
+        self.assertEqual(card["start_time"], "15:50")
+        self.assertEqual(card["deadline"], "15:49")
+        self.assertEqual(feed["races"], {})
+
+        # Next wait at 15:36:00 should point to 15:46:00 (600s away)
+        wait = lo.next_wait_seconds(day, [card], feed, datetime.fromisoformat(f"{day}T15:36:00+09:00"))
+        self.assertAlmostEqual(wait, 600.0)
+
+        # At rescheduled T-3m (15:46:00), captures fresh odds for 15:49 deadline!
+        n2 = lo.capture_due_races(
+            day, [card], cnames, feed, details,
+            now_fn=lambda: datetime.fromisoformat(f"{day}T15:46:00+09:00"),
+            requester=lambda *a, **k: html_new_t3m,
+            pause=0.0,
+        )
+        self.assertEqual(n2, 1)
+        self.assertEqual(feed["races"][card["rid"]]["deadline"], "15:49")
+        self.assertEqual(feed["races"][card["rid"]]["odds_updated"], "15:46")
+        self.assertEqual(details[card["rid"]]["t"][0], 255)
+
+    def test_36_full_gate_18h_races_stay_far_below_500kib_gzip_and_prune_stale(self):
+        rng = random.Random(20261220)
+        day = "2026-12-20"
+        feed = {"date": day, "updated_at": f"{day}T16:22:00+09:00", "target_lead_sec": 180, "races": {}}
+        details = {}
+        for idx in range(36):
+            jyo = ("06", "07", "09")[idx // 12]
+            rno = (idx % 12) + 1
+            rid = f"2026{jyo}0506{rno:02d}"
+            t_arr = [rng.randint(15, 2500000) for _ in range(18 * 17 * 16)]
+            feed["races"][rid] = {
+                "venue": jyo, "number": rno, "n": 18,
+                "horses": list(range(1, 19)), "scratched": [],
+                "start_time": "15:40", "deadline": "15:39",
+                "odds_updated": "15:36", "fetched_at": f"{day}T15:36:05+09:00",
+                "lead_sec": 175, "valid_count": 4896, "total_count": 4896,
+                "file": f"odds/{rid}.json",
+            }
+            details[rid] = {
+                "date": day, "rid": rid, "venue": jyo, "number": rno,
+                "n": 18, "horses": list(range(1, 19)),
+                "hids": [f"202310{u:04d}" for u in range(1, 19)],
+                "scratched": [], "start_time": "15:40", "deadline": "15:39",
+                "odds_updated": "15:36", "fetched_at": f"{day}T15:36:05+09:00",
+                "lead_sec": 175, "scale": 10, "t": t_arr,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pub = Path(tmp)
+            stale = pub / "odds" / "202606050501.json"
+            stale.parent.mkdir(parents=True, exist_ok=True)
+            stale.write_text("{}", encoding="utf-8")
+
+            sizes = lo.publish(pub, feed, details, git_push=False)
+            self.assertFalse(stale.exists(), "Stale race odds file from prior date must be pruned")
+            self.assertLess(sizes["odds.json"], 50 * 1024)
+            for name, sz in sizes.items():
+                self.assertLess(sz, 500 * 1024, f"{name} exceeded 500 KiB gzip")
+            # Re-verify actual written files on disk
+            for p in [pub / "odds.json", *sorted((pub / "odds").glob("*.json"))]:
+                gz = len(gzip.compress(p.read_bytes(), mtime=0))
+                self.assertLess(gz, 500 * 1024, f"On-disk {p.name} exceeded 500 KiB gzip")
+
+
+if __name__ == "__main__":
+    unittest.main()
