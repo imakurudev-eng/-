@@ -24,9 +24,12 @@ from official import JST, write_json
 
 CARDS = Path("boatrace/data/today_races.json")
 ODDS3T_URL = "https://www.boatrace.jp/owpc/pc/race/odds3t"
+ODDS2TF_URL = "https://www.boatrace.jp/owpc/pc/race/odds2tf"
 USER_AGENT = "Mozilla/5.0 (compatible; BOATRATE/1.0)"
 ORDERS = tuple(itertools.permutations(range(1, 7), 3))
 ORDER_INDEX = {order: idx for idx, order in enumerate(ORDERS)}
+QUINELLA_ORDERS = tuple(itertools.combinations(range(1, 7), 2))
+QUINELLA_INDEX = {pair: idx for idx, pair in enumerate(QUINELLA_ORDERS)}
 
 TARGET_LEAD_SEC = 240   # Capture at T-4 minutes before scheduled deadline.
 EARLY_WINDOW_SEC = 270  # Begin capture window at T-4m30s (handles burst overlap).
@@ -81,21 +84,24 @@ def _parse_odds_token(token: str) -> tuple[float | None, bool]:
     return round(val, 1), False
 
 
+def _extract_thead_names(thead_html: str) -> list[str | None]:
+    ths = [_strip_text(th) for th in _TH_RE.findall(thead_html)]
+    names: list[str | None] = [None] * 6
+    for i in range(len(ths) - 1):
+        if ths[i] in ("1", "2", "3", "4", "5", "6") and ths[i + 1] not in ("1", "2", "3", "4", "5", "6"):
+            frame = int(ths[i])
+            if names[frame - 1] is None:
+                names[frame - 1] = ths[i + 1]
+    return names
+
+
 def parse_odds3t(html: str) -> dict | None:
     """Parse official boatrace.jp odds3t HTML into canonical 120-element trifecta odds."""
     match = _TABLE_RE.search(html or "")
     if not match:
         return None
     thead_html, tbody_html = match.group(1), match.group(2)
-
-    ths = [_strip_text(th) for th in _TH_RE.findall(thead_html)]
-    # Locate the six frame headers ("1", name1, "2", name2, ..., "6", name6) at the end of thead.
-    names = [None] * 6
-    for i in range(len(ths) - 1):
-        if ths[i] in ("1", "2", "3", "4", "5", "6") and ths[i + 1] not in ("1", "2", "3", "4", "5", "6"):
-            frame = int(ths[i])
-            if names[frame - 1] is None:
-                names[frame - 1] = ths[i + 1]
+    names = _extract_thead_names(thead_html)
 
     rows = _TR_RE.findall(tbody_html)
     if len(rows) != 20:
@@ -176,6 +182,62 @@ def parse_odds3t(html: str) -> dict | None:
     }
 
 
+def parse_odds2f(html: str) -> dict | None:
+    """Parse official boatrace.jp odds2tf HTML into canonical 15-element 2連複 (quinella) odds."""
+    matches = list(_TABLE_RE.finditer(html or ""))
+    if len(matches) < 2:
+        return None
+    thead_html, tbody_html = matches[1].group(1), matches[1].group(2)
+    names = _extract_thead_names(thead_html)
+
+    rows = _TR_RE.findall(tbody_html)
+    if len(rows) != 5:
+        return None
+
+    quinella: list[float | None] = [None] * 15
+    seen = set()
+    frame_scratch_hits = [0] * 6
+
+    for ri, row in enumerate(rows):
+        tds = [_strip_text(td) for td in _TD_RE.findall(row)]
+        if len(tds) != 12:
+            return None
+        expected_second = ri + 2
+        for col in range(ri + 1):
+            first = col + 1
+            sec_tok = tds[col * 2]
+            odds_tok = tds[col * 2 + 1]
+            if not sec_tok.isdigit() or int(sec_tok) != expected_second:
+                return None
+            key = (first, expected_second)
+            idx = QUINELLA_INDEX.get(key)
+            if idx is None or key in seen:
+                return None
+            seen.add(key)
+            val, is_scr = _parse_odds_token(odds_tok)
+            quinella[idx] = val
+            if is_scr:
+                frame_scratch_hits[first - 1] += 1
+                frame_scratch_hits[expected_second - 1] += 1
+
+    if len(seen) != 15:
+        return None
+
+    # A scratched frame appears in 5 of the 15 quinella pairs.
+    scratched = [f for f in range(1, 7) if frame_scratch_hits[f - 1] >= 5]
+    upd = _UPDATED_RE.search(html or "")
+    odds_updated = _norm_clock(upd.group(1)) if upd else None
+    closed = "締切時オッズ" in (html or "") and odds_updated is None
+
+    return {
+        "names": names,
+        "odds_updated": odds_updated,
+        "closed": closed,
+        "scratched": scratched,
+        "quinella": quinella,
+    }
+
+
 def names_match(card_boats: list, html_names: list[str | None], scratched: list[int] | None = None) -> bool:
     """Verify official odds3t boat names match the B-card lineup (allowing B-card 4-char truncation)."""
     if len(card_boats) != 6 or len(html_names) != 6:
@@ -221,10 +283,8 @@ def due_for_capture(dl: datetime, now: datetime, existing: dict | None, expected
     return False
 
 
-def fetch_odds3t(day: str, venue: str, number: int, *, fetcher=None, now_fn=None) -> tuple[str | None, datetime]:
+def _fetch_page(url: str, label: str, *, fetcher=None, now_fn=None) -> tuple[str | None, datetime]:
     clock_now = now_fn or (lambda: datetime.now(JST))
-    ymd = day.replace("-", "")
-    url = f"{ODDS3T_URL}?rno={int(number)}&jcd={venue}&hd={ymd}"
     if fetcher is not None:
         return fetcher(url), clock_now()
     for attempt in range(2):
@@ -234,15 +294,27 @@ def fetch_odds3t(day: str, venue: str, number: int, *, fetcher=None, now_fn=None
                 return res.read().decode("utf-8", errors="ignore"), clock_now()
         except HTTPError as exc:
             if exc.code not in (500, 502, 503, 504) or attempt == 1:
-                print(f"::warning::odds3t HTTP {exc.code} for {venue}-{number}", flush=True)
+                print(f"::warning::{label} HTTP {exc.code}", flush=True)
                 return None, clock_now()
             time.sleep(1.0)
         except OSError as exc:
             if attempt == 1:
-                print(f"::warning::odds3t fetch failed for {venue}-{number}: {exc}", flush=True)
+                print(f"::warning::{label} fetch failed: {exc}", flush=True)
                 return None, clock_now()
             time.sleep(1.0)
     return None, clock_now()
+
+
+def fetch_odds3t(day: str, venue: str, number: int, *, fetcher=None, now_fn=None) -> tuple[str | None, datetime]:
+    ymd = day.replace("-", "")
+    url = f"{ODDS3T_URL}?rno={int(number)}&jcd={venue}&hd={ymd}"
+    return _fetch_page(url, f"odds3t {venue}-{number}", fetcher=fetcher, now_fn=now_fn)
+
+
+def fetch_odds2tf(day: str, venue: str, number: int, *, fetcher=None, now_fn=None) -> tuple[str | None, datetime]:
+    ymd = day.replace("-", "")
+    url = f"{ODDS2TF_URL}?rno={int(number)}&jcd={venue}&hd={ymd}"
+    return _fetch_page(url, f"odds2tf {venue}-{number}", fetcher=fetcher, now_fn=now_fn)
 
 
 def build_race_cards(program: dict, day: str) -> list[dict]:
@@ -268,6 +340,18 @@ def build_race_cards(program: dict, day: str) -> list[dict]:
             })
     cards.sort(key=lambda c: (c["deadline"], c["venue"], c["number"]))
     return cards
+
+
+def sync_shifted_deadlines(day: str, cards: list[dict], feed: dict) -> None:
+    """Restore any delayed race deadlines already recorded in feed across window handoffs."""
+    races = feed.get("races") if isinstance(feed, dict) else None
+    if not isinstance(races, dict):
+        return
+    for card in cards:
+        prev = races.get(card["key"])
+        prev_dl = _norm_clock(prev.get("deadline")) if isinstance(prev, dict) else None
+        if prev_dl and deadline_dt(day, prev_dl) > deadline_dt(day, card["deadline"]):
+            card["deadline"] = prev_dl
 
 
 def load_program(day: str, path: Path = CARDS) -> dict | None:
@@ -307,7 +391,7 @@ def capture_due_races(
     pause: float = REQUEST_PAUSE_SEC,
     failures: dict[str, tuple[int, datetime]] | None = None,
 ) -> int:
-    """Capture T-3min odds for all currently due races, updating deadlines if official page shifted."""
+    """Capture T-4min 3連単 & 2連複 odds for all currently due races, updating shifted deadlines."""
     clock_now = now_fn or (lambda: datetime.now(JST))
     updated = 0
     fetched_any = False
@@ -351,7 +435,7 @@ def capture_due_races(
 
         eff_deadline = parsed["deadline"] or card["deadline"]
         eff_dl = deadline_dt(day, eff_deadline)
-        # If official race deadline was delayed, update card deadline so watcher re-captures at new T-3min.
+        # If official race deadline was delayed, update card deadline so watcher re-captures at new T-4min.
         if eff_dl > dl:
             card["deadline"] = eff_deadline
             print(f"{key}: deadline shifted {dl.strftime('%H:%M')} -> {eff_deadline}", flush=True)
@@ -366,6 +450,21 @@ def capture_due_races(
             record_failure(key, fetched)
             continue
 
+        # Also capture official 2連複 (quinella, 15 combinations) without blocking 3連単 on transient glitch.
+        quinella = None
+        if pause > 0:
+            time.sleep(max(0.2, pause * 0.5))
+        html2f, _ = fetch_odds2tf(day, card["venue"], card["number"], fetcher=fetcher, now_fn=clock_now)
+        if html2f:
+            parsed2f = parse_odds2f(html2f)
+            if (
+                parsed2f
+                and not parsed2f["closed"]
+                and names_match(card["boats"], parsed2f["names"], parsed2f["scratched"])
+                and any(v is not None for v in parsed2f["quinella"])
+            ):
+                quinella = parsed2f["quinella"]
+
         row = {
             "venue": card["venue"],
             "number": card["number"],
@@ -377,13 +476,18 @@ def capture_due_races(
             "scratched": parsed["scratched"],
             "trifecta": parsed["trifecta"],
         }
+        if quinella is not None:
+            row["quinella"] = quinella
         feed["races"][key] = row
         feed["updated_at"] = row["fetched_at"]
+        feed["target_lead_sec"] = TARGET_LEAD_SEC
         if failures is not None:
             failures.pop(key, None)
         updated += 1
+        q_valid = sum(v is not None for v in quinella) if quinella is not None else 0
+        q_note = f", quinella {q_valid}/15" if quinella is not None else ""
         print(
-            f"{key}: captured {valid_count}/120 odds at {fetched.strftime('%H:%M:%S')} JST "
+            f"{key}: captured {valid_count}/120 odds{q_note} at {fetched.strftime('%H:%M:%S')} JST "
             f"(deadline {eff_deadline}, lead {lead_sec}s, official_upd {parsed['odds_updated']})",
             flush=True,
         )
@@ -397,7 +501,7 @@ def next_wait_seconds(
     now: datetime,
     failures: dict[str, tuple[int, datetime]] | None = None,
 ) -> float | None:
-    """Return seconds to sleep until the next uncaptured race reaches T-3min, or None if all done."""
+    """Return seconds to sleep until the next uncaptured race reaches T-4min, or None if all done."""
     waits = []
     for card in cards:
         key = card["key"]
@@ -433,7 +537,7 @@ def publish(path: Path, feed: dict) -> bool:
     git("add", path.name)
     diff = git("diff", "--cached", "--quiet", check=False)
     if diff.returncode != 0:
-        git("commit", "-m", f"BOAT RACE T-3m odds {feed['date']} ({len(feed['races'])}R) [skip ci]")
+        git("commit", "-m", f"BOAT RACE T-4m odds {feed['date']} ({len(feed['races'])}R) [skip ci]")
     push = git("push", "origin", "HEAD:refs/heads/boat-odds", check=False)
     if push.returncode != 0:
         # Retry once after rebasing in case of transient remote race or network blip.
@@ -464,6 +568,8 @@ def main():
     feed = json.loads(path.read_bytes()) if path.is_file() else {}
     if feed.get("date") != day or not isinstance(feed.get("races"), dict):
         feed = {"date": day, "updated_at": None, "target_lead_sec": TARGET_LEAD_SEC, "races": {}}
+    else:
+        feed["target_lead_sec"] = TARGET_LEAD_SEC
 
     program = load_program(day)
     cards = build_race_cards(program, day)
@@ -482,22 +588,29 @@ def main():
             write_github_output("finished", "true")
             return
 
+    sync_shifted_deadlines(day, cards, feed)
+
     if args.once:
         now = datetime.now(JST)
         if any(due_for_capture(deadline_dt(day, c["deadline"]), now, feed["races"].get(c["key"]), c["deadline"]) for c in cards):
             if capture_due_races(day, cards, feed):
                 publish(path, feed)
         else:
-            # Smoke-check parser against first upcoming race without publishing premature odds.
+            # Smoke-check both odds3t and odds2tf parsers against first upcoming race without publishing.
             probe = next((c for c in cards if deadline_dt(day, c["deadline"]) > now), cards[0])
             html, _ = fetch_odds3t(day, probe["venue"], probe["number"])
             parsed = parse_odds3t(html or "")
             if not parsed or not names_match(probe["boats"], parsed["names"], parsed["scratched"]):
                 raise RuntimeError(f"BOAT RACE odds3t parser smoke check failed for {probe['key']}")
             valid = sum(v is not None for v in parsed["trifecta"])
+            html2f, _ = fetch_odds2tf(day, probe["venue"], probe["number"])
+            parsed2f = parse_odds2f(html2f or "")
+            if not parsed2f or not names_match(probe["boats"], parsed2f["names"], parsed2f["scratched"]):
+                raise RuntimeError(f"BOAT RACE odds2tf parser smoke check failed for {probe['key']}")
+            q_valid = sum(v is not None for v in parsed2f["quinella"])
             print(
                 f"Smoke check OK: {probe['key']} deadline={parsed['deadline']} "
-                f"updated={parsed['odds_updated']} valid={valid}/120",
+                f"updated={parsed['odds_updated']} 3t={valid}/120 2f={q_valid}/15",
                 flush=True,
             )
         write_github_output("finished", "true")
@@ -520,7 +633,7 @@ def main():
         remaining_budget = stop - time.monotonic()
         if remaining_budget <= 1:
             break
-        # Sleep until T-3min (capped so morning shift / long idle stays responsive).
+        # Sleep until T-4min (capped so morning shift / long idle stays responsive).
         time.sleep(max(1.0, min(wait, MAX_SLEEP_SEC, remaining_budget)))
 
     if pending_push:

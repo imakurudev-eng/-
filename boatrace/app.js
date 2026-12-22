@@ -6,7 +6,7 @@ import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
-import { extractRaceAutoOdds, fetchBoatOddsFeed, oddsScheduleInfo, rankTopEvTrifectas } from "./live-odds.mjs?v=20261222-2";
+import { extractRaceAutoOdds, fetchBoatOddsFeed, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas } from "./live-odds.mjs?v=20261222-3";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -180,6 +180,7 @@ const appState = {
   trifectaHead: "all",
   ticketLimit: 15,
   evFilter: "all",
+  evQuinellaShowAll: false,
   manualEnv: { wind: false, wave: false, grade: false },
   raceSlots: [
     { reg: 4320, motor: null, exh: null },
@@ -970,7 +971,8 @@ async function refreshBoatOdds({ force = false, silent = true } = {}) {
     if (!silent) {
       const auto = activeAutoOdds();
       if (auto) {
-        showToast(`締切4分前オッズ（${auto.meta.count}/120通り）を反映しました`);
+        const qMsg = auto.meta.quinellaCount > 0 ? `・2連複 ${auto.meta.quinellaCount}/15` : "";
+        showToast(`締切4分前オッズ（3連単 ${auto.meta.count}/120${qMsg}）を反映しました`);
       } else {
         const info = oddsScheduleInfo(ACTIVE_RACE, null);
         showToast(
@@ -988,6 +990,95 @@ async function refreshBoatOdds({ force = false, silent = true } = {}) {
     if (btn && !silent) btn.disabled = false;
   });
   return boatOddsFetchInFlight;
+}
+
+function renderBoatValueQuinellas(sim, auto, info) {
+  const section = document.getElementById("ev-quinella-section");
+  const grid = document.getElementById("ev-quinella-grid");
+  const statusEl = document.getElementById("ev-quinella-status");
+  const badgeEl = document.getElementById("ev-quinella-badge");
+  const toggleBtn = document.getElementById("ev-quinella-toggle-btn");
+  if (!section || !grid) return;
+
+  const qMap = auto?.quinellaMap ?? null;
+  if (!qMap || qMap.size === 0) {
+    if (toggleBtn) toggleBtn.hidden = true;
+    const hasTrifectaOnly = Boolean(auto?.map?.size);
+    if (badgeEl) {
+      badgeEl.textContent = hasTrifectaOnly ? "2連複未取得" : info.badge;
+    }
+    const emptyMsg = hasTrifectaOnly
+      ? "このレースの2連複オッズは未取得です（以降のレースは締切約4分前に自動取得されます）。"
+      : info.state === "upcoming"
+        ? "締切約4分前の公式2連複オッズ取得後、期待値（EV≥1.00）のおいしい目を自動ピックアップします。"
+        : info.state === "imminent"
+          ? "締切4分前の公式2連複オッズを取得・反映待ちです。自動で再確認します。"
+          : "このレースの締切4分前2連複オッズ記録はありません。";
+    if (statusEl) statusEl.textContent = emptyMsg;
+    grid.innerHTML = `<div class="ev-top10-empty">${escapeHTML(emptyMsg)}</div>`;
+    return;
+  }
+
+  const ranked = rankValueQuinellas(sim.race.trifecta, {
+    autoQuinella: qMap,
+    isRefundCode: sim.isRefundCode,
+    showAll: appState.evQuinellaShowAll,
+  });
+
+  if (badgeEl) {
+    badgeEl.textContent = ranked.plusCount > 0
+      ? `妙味 ${ranked.plusCount}通り`
+      : "EV≥1.0なし";
+  }
+  if (statusEl) {
+    if (appState.evQuinellaShowAll) {
+      statusEl.textContent = `全${ranked.totalWithOdds}通りをEV降順で表示中 ｜ EV≥1.00: ${ranked.plusCount} / ${ranked.totalWithOdds}通り`;
+    } else if (ranked.mode === "value") {
+      statusEl.textContent = `EV≥1.00のおいしい目をピックアップ（${ranked.plusCount} / ${ranked.totalWithOdds}通り）`;
+    } else {
+      statusEl.textContent = `EV≥1.00の妙味目はありません（上位${ranked.items.length}通りを参考表示 / 全${ranked.totalWithOdds}通り）`;
+    }
+  }
+  if (toggleBtn) {
+    const canToggle = ranked.totalWithOdds > ranked.items.length || appState.evQuinellaShowAll;
+    toggleBtn.hidden = !canToggle;
+    toggleBtn.textContent = appState.evQuinellaShowAll
+      ? "おいしい目のみ"
+      : `全${ranked.totalWithOdds}通りを見る`;
+  }
+
+  if (ranked.items.length === 0) {
+    grid.innerHTML = `<div class="ev-top10-empty">有効な2連複オッズがありません。</div>`;
+    return;
+  }
+
+  grid.innerHTML = ranked.items.map((item, idx) => {
+    const plus = item.ev >= 1.0;
+    const tastyTag = plus
+      ? `<span class="ev-tasty-pill">${item.ev >= 1.2 ? "高妙味" : "妙味"}</span>`
+      : "";
+    return `
+      <div class="ev-top10-item ev-quinella-item ${plus ? "is-plus" : ""}">
+        <span class="ev-rank-badge">${idx + 1}</span>
+        <div class="ev-top10-main">
+          <div class="ev-top10-head">
+            <span class="ev-quinella-pair" aria-label="2連複 ${item.code}">
+              <span class="boat-pill b${item.a}">${item.a}</span><span class="ev-eq">=</span><span class="boat-pill b${item.b}">${item.b}</span>
+            </span>
+            ${tastyTag}
+            ${srcPill("api", "4分前", "締切4分前公式2連複オッズ")}
+          </div>
+          <div class="ev-top10-meta">
+            <span>確率 ${(item.prob * 100).toFixed(1)}%（${item.probRank}位）</span>
+            <span>理論 ${item.fairOdds.toFixed(1)}倍</span>
+          </div>
+        </div>
+        <div class="ev-top10-right">
+          <span class="ev-val-strong">EV ${item.ev.toFixed(2)}</span>
+          <span class="ev-odds-sub">オッズ ${item.odds.toFixed(1)}倍</span>
+        </div>
+      </div>`;
+  }).join("");
 }
 
 function renderBoatEvTop10(sim = lastBoatSim) {
@@ -1065,6 +1156,7 @@ function renderBoatEvTop10(sim = lastBoatSim) {
         </div>`;
     }).join("");
   }
+  renderBoatValueQuinellas(sim, auto, info);
   card.hidden = false;
   scheduleBoatOddsPoll(autoMeta);
 }
@@ -2048,6 +2140,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     appState.raceWind = "";
     appState.trifectaHead = "all";
     appState.evFilter = "all";
+    appState.evQuinellaShowAll = false;
     appState.manualEnv = { wind: false, wave: false, grade: false };
     EV_ODDS.clear();
     document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b.dataset.evFilter === "all"));
@@ -3431,6 +3524,13 @@ async function init() {
     const refreshOddsBtn = document.getElementById("refresh-odds-btn");
     if (refreshOddsBtn) {
       refreshOddsBtn.onclick = () => refreshBoatOdds({ force: true, silent: false });
+    }
+    const evQuinellaToggleBtn = document.getElementById("ev-quinella-toggle-btn");
+    if (evQuinellaToggleBtn) {
+      evQuinellaToggleBtn.onclick = () => {
+        appState.evQuinellaShowAll = !appState.evQuinellaShowAll;
+        renderBoatEvTop10();
+      };
     }
     document.getElementById("view-race").addEventListener("input", ({ target }) => {
       if (!target.dataset.evKey) return;

@@ -2,24 +2,24 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-22 12:16 JST 時点）
+## 現在の本番状態（2026-12-22 12:38 JST 時点）
 
-- **最新 `main` ベース**: `21da849` ＋ 本コミット（BOATRATE / JRA オッズ自動取得を締切4分前 `240s` へ前倒し・取得中トースト＆10秒再確認改善）
+- **最新 `main` ベース**: `2ca12cc` ＋ 本コミット（BOATRATE 締切4分前オッズに公式2連複15通り取得・期待値おいしい目ピックアップ追加＋遅延締切のウィンドウ引き継ぎ修正）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
-  - `boat-odds`（BOATRATE 当日締切4分前公式3連単オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
+  - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
   - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB）
 - **稼働モデル**:
   - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-21` / `rated_day: 2026-12-22`、gzip 302,574 B、`today_races.json`: `2026-12-22` 12場 144R）
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-20` 4,555R、`today_races.json`: `2026-12-22 05:35 JST`）
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**本日開始**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
-  - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
+  - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得）。
   - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
-  - `a2070ba` 初回転送量削減（通常起動 443.6 KiB / `#compare` 499.6 KiB gzip、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
+  - `a2070ba` 初回転送量削減（通常起動 443.6 KiB / `#compare` 500 KiB 前後、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
 
 ---
 
@@ -37,7 +37,21 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-22 12:16 JST | Gemini (Antigravity) | 本コミット（ベース `21da849`）
+### 2026-12-22 12:38 JST | Gemini (Antigravity) | 本コミット（ベース `2ca12cc`）
+- **担当範囲**: BOATRATE の締切4分前オッズ収集に公式2連複（`odds2tf`、15通り）を追加し、着順分布（3連単120通り）から厳密集計した2連複確率と掛け合わせて期待値の高い「おいしい目（`EV ≥ 1.00` 優先ピックアップ、全15通り展開トグル付き）」を表示する項目を追加。あわせて、ウィンドウ切替時に公式締切繰下げ済みのレース時刻を引き継ぐ `sync_shifted_deadlines` を追加（予測モデル・特徴量・凍結ピン無変更）。
+- **主な変更ファイル**:
+  - バックエンド: `scripts/boat_live_odds.py`, `scripts/test_boat_live_odds.py`
+  - フロントエンド: `boatrace/live-odds.mjs`, `boatrace/app.js`, `boatrace/index.html`, `boatrace/style.css`
+  - テスト: `scripts/test_boat_live_odds.mjs`, `scripts/check_boat_browser.py`
+- **検証結果**:
+  - 公式実データ検証: `odds2tf` 実ページ（`02-6`）で15/15通りのパース成功を確認
+  - 構文・サイズ・全単体テスト: `node --check` 全JS/MJS 合格、`check_web_size.py` 合格、Node 51/51 pass（2連複確率和 `1.0`・`P(a=b)=P(a-b)+P(b-a)` `< 1e-14`・欠場除外・妙味/参考/全表示モード含む）、Python 105/105 OK
+  - モバイルUI・メモリ回帰: `check_boat_browser.py`（390px・320px）で3連単TOP10＋2連複ピックアップ＋全15通り切替＋横はみ出しゼロ＋障害注入4種合格、`check_mobile_memory.py` 合格（`11f7ea34` 維持）、保護ファイル変更ゼロ
+  - 公開後、稼働中の `boat-odds.yml` 監視ジョブを2連複対応版へ切り替え、実レースで `trifecta` 120通り＋`quinella` 15通りの同時配信を確認
+- **次担当への引き継ぎ・注意点**:
+  - BOATRATE v7 シャドウ検証期間（`2026-12-22`〜`2027-01-20` JST）継続中につき、`scripts/shadow/v7-*` および予測モデルコードは変更禁止。
+
+### 2026-12-22 12:16 JST | Gemini (Antigravity) | コミット `2ca12cc`（ベース `21da849`）
 - **担当範囲**: 締切直前の投票余裕を確保するため、BOATRATE・JRA 双方の公式3連単オッズ自動取得タイミングを **締切3分前（180s）→ 締切4分前（240s、ウィンドウ 270s〜15s）** へ前倒し。あわせて取得中（`imminent`）に手動確認ボタンを押した際の誤認トーストを「取得・反映中です。まもなく表示されます」へ修正し、自動再確認間隔を 25秒→10秒へ短縮。
 - **主な変更ファイル**:
   - BOATRATE: `scripts/boat_live_odds.py`, `boatrace/live-odds.mjs`, `boatrace/app.js`, `boatrace/index.html`, `scripts/test_boat_live_odds.py`, `scripts/test_boat_live_odds.mjs`, `scripts/check_boat_browser.py`

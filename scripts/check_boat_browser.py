@@ -217,6 +217,7 @@ with sync_playwright() as pw:
                 "lead_sec": 235,
                 "scratched": [],
                 "trifecta": [round(12.0 + i * 2.5, 1) for i in range(120)],
+                "quinella": [round(4.5 + i * 3.0, 1) for i in range(15)],
             }
         },
     }
@@ -230,15 +231,26 @@ with sync_playwright() as pw:
     p_cmp.locator("#today-race-buttons button").first.click()
     p_cmp.wait_for_selector("#race-trifecta-grid .combo-item")
     p_cmp.wait_for_selector("#ev-top10-grid .ev-top10-item")
+    p_cmp.wait_for_selector("#ev-quinella-grid .ev-quinella-item")
     assert p_cmp.locator("#ev-top10-grid .ev-top10-item").count() == 10
     ev_vals = p_cmp.evaluate(
         "Array.from(document.querySelectorAll('#ev-top10-grid .ev-val-strong')).map(n => parseFloat(n.textContent.replace('EV ', '')))"
     )
     assert len(ev_vals) == 10 and all(ev_vals[i] >= ev_vals[i + 1] for i in range(9)), f"EV not sorted desc: {ev_vals}"
+    q_ev_vals = p_cmp.evaluate(
+        "Array.from(document.querySelectorAll('#ev-quinella-grid .ev-val-strong')).map(n => parseFloat(n.textContent.replace('EV ', '')))"
+    )
+    assert len(q_ev_vals) >= 1 and all(q_ev_vals[i] >= q_ev_vals[i + 1] for i in range(len(q_ev_vals) - 1)), f"Quinella EV not sorted desc: {q_ev_vals}"
+    if p_cmp.locator("#ev-quinella-toggle-btn").is_visible():
+        p_cmp.locator("#ev-quinella-toggle-btn").click()
+        assert p_cmp.locator("#ev-quinella-grid .ev-quinella-item").count() == 15
     cmp_width = p_cmp.evaluate("document.documentElement.scrollWidth")
-    assert cmp_width <= args.width, f"EV Top 10 caused overflow: {cmp_width} > {args.width}"
+    assert cmp_width <= args.width, f"EV Top 10 / Quinella caused overflow: {cmp_width} > {args.width}"
     cmp_bytes = owned_gzip_bytes(cmp_requests)
-    print(f"Owned assets through selected today race ({today_day} #compare): {cmp_bytes / 1024:.1f} KiB gzip (EV Top 10 verified: {ev_vals[0]:.2f}..{ev_vals[-1]:.2f})")
+    print(
+        f"Owned assets through selected today race ({today_day} #compare): {cmp_bytes / 1024:.1f} KiB gzip "
+        f"(EV Top 10: {ev_vals[0]:.2f}..{ev_vals[-1]:.2f}, 2連複 pickup: {len(q_ev_vals)}/{15} EV {q_ev_vals[0]:.2f})"
+    )
     assert cmp_bytes <= 722 * 1024, f"#compare transfer {cmp_bytes / 1024:.1f} KiB exceeds 722 KiB target"
     assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in cmp_requests), \
         f"Unexpected full roster fetch on #compare today race: {cmp_requests}"

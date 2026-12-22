@@ -2554,6 +2554,51 @@ tr.is-refund-row td {
   font-size: 11.5px;
   line-height: 1.5;
 }
+.ev-quinella-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.ev-quinella-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+}
+.ev-quinella-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.ev-quinella-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ev-quinella-pair .boat-pill {
+  width: 22px;
+  height: 22px;
+  font-size: 11.5px;
+}
+.ev-eq {
+  font-weight: 800;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.ev-tasty-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  background: var(--up-soft, var(--teal-soft));
+  color: var(--up);
+  border: 1px solid var(--teal);
+  white-space: nowrap;
+}
 @media (max-width: 640px) {
   .ev-top10-grid { grid-template-columns: minmax(0, 1fr); }
   .ev-top10-item { padding: 9px 10px; }

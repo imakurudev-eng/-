@@ -16,6 +16,16 @@ export const TRIFECTA_CODES = (() => {
   return out;
 })();
 
+export const QUINELLA_CODES = (() => {
+  const out = [];
+  for (let i = 1; i <= 6; i++) {
+    for (let j = i + 1; j <= 6; j++) {
+      out.push(`${i}=${j}`);
+    }
+  }
+  return out;
+})();
+
 const jstClockFmt = new Intl.DateTimeFormat("ja-JP", {
   timeZone: "Asia/Tokyo",
   hour: "2-digit",
@@ -81,9 +91,23 @@ export function extractRaceAutoOdds(feed, activeRace) {
       map.set(TRIFECTA_CODES[i], v);
     }
   }
-  if (map.size === 0) return null;
+
+  let quinellaMap = null;
+  if (Array.isArray(row.quinella) && row.quinella.length === 15) {
+    const qm = new Map();
+    for (let i = 0; i < 15; i++) {
+      const v = row.quinella[i];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 1.0) {
+        qm.set(QUINELLA_CODES[i], v);
+      }
+    }
+    if (qm.size > 0) quinellaMap = qm;
+  }
+
+  if (map.size === 0 && !quinellaMap) return null;
   return {
     map,
+    quinellaMap,
     meta: {
       deadline: row.deadline || activeRace.race.deadline || "",
       oddsUpdated: row.odds_updated || null,
@@ -91,6 +115,7 @@ export function extractRaceAutoOdds(feed, activeRace) {
       leadSec: Number.isFinite(row.lead_sec) ? row.lead_sec : null,
       scratched: Array.isArray(row.scratched) ? row.scratched : [],
       count: map.size,
+      quinellaCount: quinellaMap ? quinellaMap.size : 0,
     },
   };
 }
@@ -152,6 +177,83 @@ export function rankTopEvTrifectas(
     plusCount,
     hasAuto,
     hasManual,
+  };
+}
+
+export function aggregateQuinellaProbs(trifecta, { isRefundCode = () => false } = {}) {
+  if (!Array.isArray(trifecta) || trifecta.length === 0) return [];
+  const totals = new Map();
+  for (let i = 0; i < trifecta.length; i++) {
+    const [code, p] = trifecta[i];
+    if (isRefundCode(code) || !(p > 0)) continue;
+    const parts = String(code).split("-");
+    if (parts.length < 2) continue;
+    const f1 = Number(parts[0]);
+    const f2 = Number(parts[1]);
+    if (!(f1 >= 1 && f1 <= 6 && f2 >= 1 && f2 <= 6 && f1 !== f2)) continue;
+    const a = f1 < f2 ? f1 : f2;
+    const b = f1 < f2 ? f2 : f1;
+    const qCode = `${a}=${b}`;
+    const prev = totals.get(qCode);
+    if (prev) prev.prob += p;
+    else totals.set(qCode, { code: qCode, a, b, prob: p });
+  }
+  const rows = [...totals.values()];
+  rows.sort((x, y) => (y.prob - x.prob) || (x.a - y.a) || (x.b - y.b));
+  for (let i = 0; i < rows.length; i++) {
+    rows[i].probRank = i + 1;
+  }
+  return rows;
+}
+
+export function rankValueQuinellas(
+  trifecta,
+  { autoQuinella = null, isRefundCode = () => false, minEv = 1.0, maxPick = 6, fallbackCount = 3, showAll = false } = {},
+) {
+  if (!Array.isArray(trifecta) || trifecta.length === 0 || !autoQuinella || autoQuinella.size === 0) {
+    return { items: [], totalWithOdds: 0, plusCount: 0, mode: "empty" };
+  }
+  const probs = aggregateQuinellaProbs(trifecta, { isRefundCode });
+  const ranked = [];
+  for (let i = 0; i < probs.length; i++) {
+    const row = probs[i];
+    const odds = autoQuinella.get(row.code);
+    if (!(typeof odds === "number" && Number.isFinite(odds) && odds >= 1.0)) continue;
+    const ev = row.prob * odds;
+    ranked.push({
+      code: row.code,
+      a: row.a,
+      b: row.b,
+      prob: row.prob,
+      odds,
+      ev,
+      fairOdds: 1 / row.prob,
+      probRank: row.probRank,
+      source: "auto",
+    });
+  }
+  ranked.sort((x, y) => (y.ev - x.ev) || (y.prob - x.prob) || x.code.localeCompare(y.code));
+  let plusCount = 0;
+  for (let i = 0; i < ranked.length; i++) {
+    if (ranked[i].ev >= minEv) plusCount++;
+  }
+  let items;
+  let mode;
+  if (showAll) {
+    items = ranked;
+    mode = "all";
+  } else if (plusCount > 0) {
+    items = ranked.filter(x => x.ev >= minEv).slice(0, Math.max(1, maxPick));
+    mode = "value";
+  } else {
+    items = ranked.slice(0, Math.max(0, fallbackCount));
+    mode = "reference";
+  }
+  return {
+    items,
+    totalWithOdds: ranked.length,
+    plusCount,
+    mode,
   };
 }
 

@@ -1,17 +1,20 @@
-"""Unit tests for BOAT RACE T-3min official 3連単 odds collector."""
+"""Unit tests for BOAT RACE T-4min official 3連単 & 2連複 odds collector."""
 from datetime import datetime
 import itertools
 import unittest
 
 from boat_live_odds import (
     ORDERS,
+    QUINELLA_ORDERS,
     build_race_cards,
     capture_due_races,
     deadline_dt,
     due_for_capture,
     names_match,
     next_wait_seconds,
+    parse_odds2f,
     parse_odds3t,
+    sync_shifted_deadlines,
 )
 from official import JST
 
@@ -219,6 +222,114 @@ class BoatLiveOddsTest(unittest.TestCase):
         capture_due_races(day, cards, feed, now_fn=lambda: t2, fetcher=failing_fetch, pause=0, failures=failures)
         self.assertEqual(calls, 3)
         self.assertIsNone(next_wait_seconds(day, cards, feed, t2, failures))
+
+    def test_parse_odds2f_handles_15_pairs_commas_zeros_and_scratches(self):
+        names = ("岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力良", "田頭虎親", "廣瀬真也")
+        html = _sample_odds2tf_html(names=names, updated="12:24")
+        parsed = parse_odds2f(html)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(len(parsed["quinella"]), 15)
+        self.assertEqual(parsed["odds_updated"], "12:24")
+        self.assertFalse(parsed["closed"])
+        self.assertEqual(parsed["scratched"], [])
+        self.assertEqual(parsed["names"][0], "岩崎正哉")
+        # Pair (1, 2) -> index 0 -> 1,002.5 -> 1002.5
+        self.assertEqual(parsed["quinella"][0], 1002.5)
+        # Pair (5, 6) -> index 14 -> 0.0 -> None
+        self.assertIsNone(parsed["quinella"][14])
+        # Pair (1, 3) -> index 1 -> 13.0
+        self.assertEqual(parsed["quinella"][1], 13.0)
+
+        # Scratched boat 4 marks frame 4 and clears all 5 pairs containing 4
+        parsed_scr = parse_odds2f(_sample_odds2tf_html(names=names, scratched_frame=4))
+        self.assertEqual(parsed_scr["scratched"], [4])
+        for idx, (a, b) in enumerate(QUINELLA_ORDERS):
+            if 4 in (a, b):
+                self.assertIsNone(parsed_scr["quinella"][idx])
+            elif (a, b) != (5, 6):
+                self.assertIsNotNone(parsed_scr["quinella"][idx])
+
+    def test_capture_includes_quinella_and_syncs_shifted_deadlines(self):
+        day = "2026-12-22"
+        program = {
+            "date": day,
+            "venues": {
+                "23": [[1, "08:35", "一般", [[i, 4000 + i, n] for i, n in enumerate(
+                    ["岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力", "田頭虎親", "廣瀬真也"], 1
+                )]]],
+            },
+        }
+        cards = build_race_cards(program, day)
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        t_capture = datetime.fromisoformat("2026-12-22T08:31:05+09:00")
+
+        def dual_fetch(url):
+            if "odds2tf" in url:
+                return _sample_odds2tf_html(updated="8:31")
+            return _sample_odds_html(deadline="08:35", updated="8:31")
+
+        count = capture_due_races(day, cards, feed, now_fn=lambda: t_capture, fetcher=dual_fetch, pause=0)
+        self.assertEqual(count, 1)
+        row = feed["races"]["23-1"]
+        self.assertEqual(len(row["trifecta"]), 120)
+        self.assertEqual(len(row["quinella"]), 15)
+        self.assertEqual(row["quinella"][0], 1002.5)
+
+        # Delayed deadline persisted in feed is restored on fresh card build (window1 -> window2 handoff)
+        fresh_cards = build_race_cards(program, day)
+        self.assertEqual(fresh_cards[0]["deadline"], "08:35")
+        delayed_feed = {"date": day, "races": {"23-1": {"deadline": "08:50", "lead_sec": 900}}}
+        sync_shifted_deadlines(day, fresh_cards, delayed_feed)
+        self.assertEqual(fresh_cards[0]["deadline"], "08:50")
+
+
+def _sample_odds2tf_html(
+    *,
+    names=("岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力良", "田頭虎親", "廣瀬真也"),
+    updated="12:24",
+    scratched_frame=None,
+    closed=False,
+):
+    head = "<thead><tr>" + "".join(
+        f'<th class="is-boatColor{i}">{i}</th><th class="is-boatColor{i} is-borderLeftNone">{names[i - 1]}</th>'
+        for i in range(1, 7)
+    ) + "</tr></thead>"
+    # Table 0: 2連単 (5 rows x 12 tds)
+    t2t_rows = []
+    for ri in range(5):
+        cells = []
+        for col in range(6):
+            first = col + 1
+            others = [x for x in range(1, 7) if x != first]
+            cells.append(f"<td>{others[ri]}</td><td class='oddsPoint'>10.0</td>")
+        t2t_rows.append("<tr>" + "".join(cells) + "</tr>")
+    # Table 1: 2連複 (lower-triangular 5 rows x 12 tds)
+    t2f_rows = []
+    for ri in range(5):
+        sec = ri + 2
+        cells = []
+        for col in range(6):
+            first = col + 1
+            if col <= ri:
+                if scratched_frame and scratched_frame in (first, sec):
+                    tok = "欠場"
+                elif (first, sec) == (1, 2):
+                    tok = "1,002.5"
+                elif (first, sec) == (5, 6):
+                    tok = "0.0"
+                else:
+                    tok = f"{first * 10 + sec:.1f}"
+                cells.append(f"<td>{sec}</td><td class='oddsPoint'>{tok}</td>")
+            else:
+                cells.append('<td class="is-disabled">&nbsp;</td><td class="is-disabled">&nbsp;</td>')
+        t2f_rows.append("<tr>" + "".join(cells) + "</tr>")
+    upd = "締切時オッズ" if closed else f"オッズ更新時間 {updated}"
+    return (
+        f"<html><body><p>{upd}</p>"
+        f"<table>{head}<tbody class=\"is-p3-0\">{''.join(t2t_rows)}</tbody></table>"
+        f"<table>{head}<tbody class=\"is-p3-0\">{''.join(t2f_rows)}</tbody></table>"
+        "</body></html>"
+    )
 
 
 if __name__ == "__main__":
