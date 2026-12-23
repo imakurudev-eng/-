@@ -267,6 +267,7 @@ def main():
         rows = [f"件数: PRE={result['counts']['pre'].get('qualified', 0)}R / "
                 f"LIVE={result['counts']['live'].get('qualified', 0)}R。成績は期間の終了後に表示する。"]
     job_summary("BOATRATE v7 前向き評価", notes + "\n\n" + "\n".join(rows))
+    print("::notice title=BOATRATE v7::" + " / ".join(f"{m.upper()}={result['counts'][m].get('qualified', 0)}R" for m in ("pre", "live")))
 
 
 if __name__ == "__main__":
