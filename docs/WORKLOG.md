@@ -54,7 +54,7 @@
   - 実際の実行一覧で、修正前後の `checkpoint.py` が集める成果物は60件で同一。問い合わせは173回から64回に減った
   - `scripts/shadow` の30件すべて合格、actionlint 合格
 - **次担当への引き継ぎ・注意点**:
-  - 反映後の手動の `checkpoint`（run 51346869557）は成功した。LIVE の件数は作業環境からログを開けず未確認。run の `Score the v7 cohort against official results` に出ている
+  - 反映後の手動の `checkpoint`（run 51346869557）は成功した。LIVE の件数は作業環境から読めず未確認。run のページの Summary に出ている
   - 集計に失敗したまま次の予約まで置くと、対象が増えて1時間の上限を超えるので、数日以内に手動の `checkpoint` でやり直す
   - 期間が終わったら `race-shadow-pacer.yml` と `pace.py` は削除してよい
 
