@@ -576,8 +576,8 @@ def capture_due_races(
         eff_deadline = effective_deadline(day, eff_start, eff_explicit)
         eff_dl = deadline_dt(day, eff_deadline)
 
-        # Detect start-time delay / rescheduling: update card and defer if no longer in T-3m window.
-        if eff_dl > dl:
+        # Follow the official start time: a delay is deferred to the new window, an earlier one is not fetched again.
+        if eff_dl != dl:
             print(f"{rid}: deadline shifted {card['deadline']} -> {eff_deadline} (start {eff_start})", flush=True)
             card["start_time"] = eff_start
             card["explicit_deadline"] = eff_explicit

@@ -437,8 +437,8 @@ def capture_due_races(
 
         eff_deadline = parsed["deadline"] or card["deadline"]
         eff_dl = deadline_dt(day, eff_deadline)
-        # If official race deadline was delayed, update card deadline so watcher re-captures at new T-4min.
-        if eff_dl > dl:
+        # Follow the official deadline: a delay is re-captured at the new T-4min, an earlier one is not fetched again.
+        if eff_dl != dl:
             card["deadline"] = eff_deadline
             print(f"{key}: deadline shifted {dl.strftime('%H:%M')} -> {eff_deadline}", flush=True)
         lead_sec = round((eff_dl - fetched).total_seconds())

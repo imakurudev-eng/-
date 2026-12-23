@@ -169,6 +169,25 @@ class BoatLiveOddsTest(unittest.TestCase):
             )
         )
 
+    def test_earlier_official_deadline_is_captured_once(self):
+        # 2026-12-23 唐津2R: program 09:01, official page 09:00. It was fetched every 20 seconds until T-15s.
+        day = "2026-12-22"
+        names = ["岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力", "田頭虎親", "廣瀬真也"]
+        program = {"date": day, "venues": {"23": [[1, "08:36", "一般", [[i, 4000 + i, n] for i, n in enumerate(names, 1)]]]}}
+        cards = build_race_cards(program, day)
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        counts = []
+        for clock in ("08:32:10", "08:32:30", "08:33:30"):
+            now = datetime.fromisoformat(f"{day}T{clock}+09:00")
+            counts.append(capture_due_races(
+                day, cards, feed, now_fn=lambda: now,
+                fetcher=lambda _u: _sample_odds_html(deadline="08:35", updated="8:31"), pause=0,
+            ))
+            self.assertIsNone(next_wait_seconds(day, cards, feed, now))
+        self.assertEqual(counts, [1, 0, 0])
+        self.assertEqual(feed["races"]["23-1"]["deadline"], "08:35")
+        self.assertEqual(feed["races"]["23-1"]["lead_sec"], 170)
+
     def test_rejects_closed_odds_page(self):
         day = "2026-12-22"
         program = {

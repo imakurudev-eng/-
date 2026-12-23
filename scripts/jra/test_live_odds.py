@@ -284,6 +284,22 @@ class JraLiveOddsTests(unittest.TestCase):
         )
         self.assertEqual(n_dup, 0)
 
+    def test_earlier_official_start_is_captured_once(self):
+        day = "2026-12-20"
+        card = make_card(day=day, start_time="15:41")  # deadline 15:40; the official page says 15:39
+        html, cname = make_jra_odds_html(day=day, start_time="15:40", odds_updated="15:36", closed=False)
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        counts = []
+        for clock in ("15:36:10", "15:36:30", "15:37:30"):
+            now = datetime.fromisoformat(f"{day}T{clock}+09:00")
+            counts.append(lo.capture_due_races(
+                day, [card], {card["rid"]: cname}, feed, {}, now_fn=lambda: now,
+                requester=lambda *a, **k: html, pause=0.0,
+            ))
+            self.assertIsNone(lo.next_wait_seconds(day, [card], feed, now))
+        self.assertEqual(counts, [1, 0, 0])
+        self.assertEqual(feed["races"][card["rid"]]["deadline"], "15:39")
+
     def test_start_time_delay_defers_and_recaptures_at_new_t4m(self):
         day = "2026-12-20"
         card = make_card(day=day, start_time="15:40")  # initially deadline 15:39
