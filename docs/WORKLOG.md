@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-23 13:10 JST 時点）
+## 現在の本番状態（2026-12-23 13:12 JST 時点）
 
-- **最新 `main` ベース**: `e5cd532`（競馬・競艇の監査修正と v7 集計の修正まで公開済み：`docs/audit-2026-12-23.md`）＋ 本コミット（そのレビューで見つかった13件の修正。モデル・公開JSON・ワークフロー・v7 検証は無変更）
+- **最新 `main` ベース**: `916d0b8`（競馬・競艇の監査修正と、そのレビューで見つかった13件の修正。13:03 JST に Pages へ公開済み：`docs/audit-2026-12-23.md`）＋ 本コミット（競馬の画面が発走繰下げ後の締切に従う修正。モデル・公開JSON・ワークフロー・v7 検証は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -15,7 +15,7 @@
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**実施中**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
   - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得。失敗時は45秒おきに5回まで試す）。
-  - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。発走・締切の変更は、取得が済むまで `odds.json` の `shifted_deadlines` に残し、次の枠へ引き継ぐ。
+  - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。発走・締切の変更は、取得が済むまで `odds.json` の `shifted_deadlines` に残し、次の枠へ引き継ぐ。画面も、取得前はこの締切に従う。
   - **画面のオッズ再確認（競艇・競馬共通）**: 締切235秒前に最初の確認、180秒前まで20秒ごと、締切90秒後まで45秒ごと（GitHub API の未認証上限は1時間60回）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
   - **v7 のチェックポイント**: 12/23 の初回（run 51176311314）は `Late workflow receipt` で失敗。受領時刻の比べ方を直し、実際の記録で集計が最後まで通ることを手元で確認した。GitHub Actions 上での実行は次の予約（2027-01-02 01:31 JST 以降）が初めてになるので、成否を確認する。
@@ -39,7 +39,18 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-23 13:10 JST | Claude Code | 本コミット（ベース `e5cd532`）
+### 2026-12-23 13:12 JST | Claude Code | 本コミット（ベース `916d0b8`）
+- **担当範囲**: 競馬の画面が、発走が繰り下がっても元の締切の90秒後にオッズの自動再確認をやめる不具合の修正（利用者の指示）。
+- **主な変更ファイル**: `jra/app.js`（取得前のレースは `shifted_deadlines` の発走・締切を使う）, `jra/live-odds.mjs`（「変更後の締切予定」と表示）, `jra/index.html`（`?v=20261223-3` のみ）, `scripts/jra/live_odds.py`（繰下げだけを配信するときも `updated_at` を進める）, `scripts/check_refresh_browser.py`（25→27件）, 単体試験2本, `docs/audit-2026-12-23.md`
+- **検証結果**:
+  - 追加したブラウザ試験2件は `916d0b8` の画面で失敗、修正後に合格。`check_refresh_browser.py` は27件すべて合格
+  - 単体試験は Python 58＋46＋27、Node 54 がすべて合格。`check_web_size.py`、`check_boat_browser.py` 390px 合格
+  - `check_mobile_memory.py` の競馬本体（3周後）6.921→6.906 MiB、表示内容のハッシュは一致
+  - モデルと競艇の画面は変えていないため、パリティは流していない
+- **次担当への引き継ぎ・注意点**:
+  - 未確認: 実データでの繰下げ。次の開催日に、`jra-odds` の `odds.json` に `shifted_deadlines` が載ったレースで、画面に「変更後の締切予定」が出るかを確かめる。
+
+### 2026-12-23 13:02 JST | Claude Code | `916d0b8`（ベース `e5cd532`）
 - **担当範囲**: `e5cd532` のレビューで見つかった P1 5件・P2 5件と、判断待ちだった仕様3件の修正（利用者の指示）。1件ごとの内容と試験名は `docs/audit-2026-12-23.md` の「追加修正」。
 - **主な変更ファイル**:
   - 収集: `scripts/data_branch.py`（統合と push の失敗処理）, `scripts/boat_live_odds.py`（45秒おき5回、早まった締切の引き継ぎ）, `scripts/jra/live_odds.py`（繰下げの引き継ぎ）
@@ -53,7 +64,7 @@
 - **次担当への引き継ぎ・注意点**:
   - 稼働中の収集枠は開始時のコードのまま動く。収集側の修正が効くのは次の枠から。
   - 未確認: GitHub Actions 上と本番画面での動作、iPhone 実機。競馬の繰下げの引き継ぎは次の開催日に `jra-odds` の `odds.json` で確かめる。
-  - 未修正: 競馬の画面は、発走が繰り下がっても出馬表の締切の90秒後に自動の再確認をやめる（`shifted_deadlines` を画面では読んでいない）。
+  - 競馬の画面が `shifted_deadlines` を読まない点は、次のコミットで修正した。
   - `check_refresh_browser.py` で時計を進める前に `settle()` で取得の完了を待つ。待たないと、タイマーが実行中の取得に合流して不安定になる。
 
 ### 2026-12-23 11:42 JST | Claude Code | 本コミット（ベース `8173a2b`）

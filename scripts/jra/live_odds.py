@@ -611,6 +611,7 @@ def capture_due_races(
                 "deadline": eff_deadline,
                 "updated_at": fetched.isoformat(timespec="seconds"),
             }
+            feed["updated_at"] = fetched.isoformat(timespec="seconds")  # Pages keep this feed over a stale copy.
 
         lead_sec = round((eff_dl - fetched).total_seconds())
         if lead_sec > EARLY_WINDOW_SEC:

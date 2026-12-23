@@ -33,6 +33,7 @@ NO_TIMEOUT = "AbortSignal.timeout = () => new AbortController().signal;"
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 # Until 180 seconds before the deadline the odds are checked every 20 seconds, then every 45 seconds.
 FIRST_CHECK, NEXT_CHECK = 20_500, 45_500
+HELPERS = "jra_day", "jra_odds", "jra_note_of_delay", "jra_odds_of_a_delayed_race_arrive", "boat_odds"
 
 
 class Server(http.server.SimpleHTTPRequestHandler):
@@ -197,10 +198,10 @@ class Checks:
         return page, errors
 
     @staticmethod
-    def jra_odds(remote, day, venue, race, *, stamp="10:00:00"):
+    def jra_odds(remote, day, venue, race, *, stamp="10:00:00", start=None):
         horses = [h["u"] for h in race["horses"]]
         row = {"venue": venue, "number": race["rno"], "n": len(horses), "horses": horses, "scratched": [],
-               "start_time": race["time"], "deadline": None, "fetched_at": f"{day}T{stamp}+09:00",
+               "start_time": start or race["time"], "deadline": None, "fetched_at": f"{day}T{stamp}+09:00",
                "lead_sec": 232, "file": f"odds/{race['rid']}.json"}
         remote.pinned["odds.json"] = {"date": day, "updated_at": row["fetched_at"], "races": {race["rid"]: row}}
         count = len(horses) * (len(horses) - 1) * (len(horses) - 2)
@@ -248,6 +249,60 @@ class Checks:
         until(page, lambda: remote.polls("jra-odds") > before and page.locator("#jra-refresh-odds-btn").is_enabled(),
               "odds refresh did not finish")
         assert race["rid"] in page.evaluate("Object.keys(harness.index().races)"), "an older index replaced the newer one"
+        return page, errors
+
+    def jra_note_of_delay(self, remote, day, race, noticed):
+        """What the collector publishes when a start moves by 20 minutes. No odds have been taken yet."""
+        start = datetime.fromisoformat(f"{day}T{race['time']}:00+09:00") + timedelta(minutes=20)
+        note = {"start_time": f"{start:%H:%M}", "explicit_deadline": None,
+                "deadline": f"{start - timedelta(minutes=1):%H:%M}", "updated_at": noticed.isoformat()}
+        remote.pinned["odds.json"] = {"date": day, "updated_at": note["updated_at"], "races": {},
+                                      "shifted_deadlines": {race["rid"]: note}}
+        return start
+
+    def jra_odds_of_a_delayed_race_arrive(self, page, remote, day, venue, race, start):
+        """From a time before the new deadline: nothing is asked until the odds are due, and they are shown then."""
+        status = page.locator("#jra-ev-odds-status")
+        until(page, lambda: f"変更後の締切予定 {start - timedelta(minutes=1):%H:%M}" in status.inner_text(),
+              "the page still waits for the former deadline", 4)
+        settle(page)
+        before = remote.polls("jra-odds")
+        due = (start - timedelta(minutes=1, seconds=235)).timestamp() * 1000 - page.evaluate("Date.now()")
+        page.clock.run_for(int(due) - 10_000)
+        page.wait_for_timeout(150)
+        assert remote.polls("jra-odds") == before, "the odds are checked long before they are due"
+        remote.rev = "d" * 40
+        self.jra_odds(remote, day, venue, race, stamp=f"{start - timedelta(minutes=5):%H:%M:%S}", start=f"{start:%H:%M}")
+        page.clock.run_for(12_000)
+        until(page, lambda: page.locator("#race-trifecta-grid .src-pill.is-api").count(), "the odds did not arrive", 4)
+        assert "変更後" not in status.inner_text() and f"{start:%H:%M}発走" in status.inner_text(), status.inner_text()
+        settle(page)
+        before = remote.polls("jra-odds")
+        page.clock.run_for(3 * NEXT_CHECK)
+        page.wait_for_timeout(150)
+        assert remote.polls("jra-odds") == before, "polling goes on after the odds"
+
+    def jra_delay_is_followed(self):
+        """The delay is noted while the page waits for the odds."""
+        page, remote, errors, _, day, venue, race = self.jra()
+        now = self.jra_day()[-1]
+        remote.pinned["odds.json"] = {"date": day, "updated_at": None, "races": {}}
+        page.goto(self.url + "jra/#race")
+        self.pick_jra(page, venue, race)
+        assert "変更後" not in page.locator("#jra-ev-odds-status").inner_text()
+        remote.rev = "c" * 40
+        start = self.jra_note_of_delay(remote, day, race, now)
+        page.clock.run_for(FIRST_CHECK)
+        self.jra_odds_of_a_delayed_race_arrive(page, remote, day, venue, race, start)
+        return page, errors
+
+    def jra_delay_is_found_after_the_former_deadline(self):
+        now = self.jra_day()[-1] + timedelta(minutes=8)
+        page, remote, errors, _, day, venue, race = self.jra(now=now)
+        start = self.jra_note_of_delay(remote, day, race, now - timedelta(minutes=8))
+        page.goto(self.url + "jra/#race")
+        self.pick_jra(page, venue, race)
+        self.jra_odds_of_a_delayed_race_arrive(page, remote, day, venue, race, start)
         return page, errors
 
     def jra_index_without_a_time_is_ignored(self):
@@ -660,7 +715,7 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOAT_CHROMIUM", "/usr/bin/chromium"), args=["--no-sandbox"])
         checks = Checks(browser, args.site, f"http://127.0.0.1:{server.server_port}/", json.loads(args.race_json.read_bytes()))
-        names = [n for n in vars(Checks) if n.startswith(("jra_", "boat_")) and n not in ("jra_day", "jra_odds", "boat_odds")]
+        names = [n for n in vars(Checks) if n.startswith(("jra_", "boat_")) and n not in HELPERS]
         for name in itertools.filterfalse(lambda n: args.only and args.only not in n, names):
             try:
                 _, errors = getattr(checks, name)()

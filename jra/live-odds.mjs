@@ -722,6 +722,8 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
   const dlMs = Date.parse(`${activeRace.date}T${dlClock}:00+09:00`);
   const leadSec = (dlMs - nowMs) / 1000;
   const targetClock = formatJstClock(dlMs - 240 * 1000);
+  // The racecard on display still shows the former time.
+  const label = indexRow && !indexRow.file ? "変更後の締切予定" : "締切予定";
 
   if (leadSec > 235) {
     // The collector commit lands on jra-odds a few seconds after T-4m.
@@ -729,7 +731,7 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
     return {
       state: "upcoming",
       badge: "締切4分前に自動取得",
-      message: `締切予定 ${dlClock}${startClock && startClock !== dlClock ? `（${startClock}発走）` : ""} の約4分前（${targetClock}頃）に自動取得します。`,
+      message: `${label} ${dlClock}${startClock && startClock !== dlClock ? `（${startClock}発走）` : ""} の約4分前（${targetClock}頃）に自動取得します。`,
       nextPollMs,
     };
   }
@@ -737,7 +739,7 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
     return {
       state: "imminent",
       badge: "4分前オッズ取得中",
-      message: `締切予定 ${dlClock} の約4分前（${targetClock}頃）オッズを取得・反映待ちです。自動で再確認します。`,
+      message: `${label} ${dlClock} の約4分前（${targetClock}頃）オッズを取得・反映待ちです。自動で再確認します。`,
       // Each check costs one of the 60 GitHub API calls an hour. Slow down once the usual arrival has passed.
       nextPollMs: leadSec >= 180 ? 20000 : 45000,
     };

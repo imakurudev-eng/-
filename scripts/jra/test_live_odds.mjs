@@ -402,6 +402,19 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   assert.deepEqual(at(-90), ["imminent", 45000]);
   assert.deepEqual(at(-91), ["closed", null]);
 
+  // The collector noted a delay to 15:50 -> polling follows the new deadline, also after the old one has passed
+  const note = { start_time: "15:50", explicit_deadline: null, deadline: "15:49", updated_at: "2026-12-20T15:34:35+09:00" };
+  const delayed = (clock, ar = active) => jraOddsScheduleInfo(ar, note, null, Date.parse(`2026-12-20T${clock}+09:00`));
+  assert.deepEqual([delayed("15:35:10").state, delayed("15:35:10").nextPollMs], ["upcoming", 595000]);
+  assert.match(delayed("15:42:00").message, /変更後の締切予定 15:49（15:50発走）.*15:45頃/);
+  assert.equal(delayed("15:42:00").nextPollMs, 185000);
+  assert.deepEqual([delayed("15:45:10").state, delayed("15:45:10").nextPollMs], ["imminent", 20000]);
+  assert.match(delayed("15:45:10").message, /変更後の締切予定 15:49/);
+  assert.deepEqual([delayed("15:50:40").state, delayed("15:50:40").nextPollMs], ["closed", null]);
+  assert.match(delayed("15:50:40").message, /記録なし/);
+  assert.equal(delayed("15:42:00", { ...active, race: { ...active.race, result: { order: [] } } }).state, "closed");
+  assert.doesNotMatch(up.message + imm.message, /変更後/);
+
   // 15:42 JST -> closed, no poll
   const cls = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:42:00+09:00"));
   assert.equal(cls.state, "closed");

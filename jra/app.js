@@ -10,7 +10,7 @@ import {
   isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
-} from "./live-odds.mjs?v=20261223-2";
+} from "./live-odds.mjs?v=20261223-3";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261220-2";
@@ -611,7 +611,9 @@ function cacheJraOddsDetail(rid, revision, detail) {
 
 function activeJraOddsIndexRow(ar = appState.activeRace) {
   if (!ar || ar.isPreset || !jraOddsIndex || jraOddsIndex.date !== ar.date) return null;
-  return jraOddsIndex.races?.[ar.race.rid] || null;
+  const { rid } = ar.race;
+  // Until its odds are taken, a race whose start moved is listed with the new start and deadline only.
+  return jraOddsIndex.races?.[rid] || jraOddsIndex.shifted_deadlines?.[rid] || null;
 }
 
 function activeJraAutoOdds(ar = appState.activeRace) {

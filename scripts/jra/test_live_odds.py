@@ -423,6 +423,7 @@ class JraLiveOddsTests(unittest.TestCase):
             self.assertEqual((note["races"], details), ({}, []))
             self.assertEqual({k: v for k, v in note["shifted_deadlines"][rid].items() if k != "updated_at"},
                              {"start_time": "15:50", "explicit_deadline": None, "deadline": "15:49"})
+            self.assertEqual(note["updated_at"], note["shifted_deadlines"][rid]["updated_at"])
             self.assertEqual(watch(Path(tmp), 1), ("finished", "true"))
         feed, details = published[-1]
         self.assertEqual((len(published), details), (2, [rid]))
