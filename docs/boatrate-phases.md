@@ -27,7 +27,7 @@ python scripts/verify_boat_real_parity.py --work .work/real-parity \
   --model scripts/shadow/v7-model.json
 ```
 
-`scripts/shadow/v7-protocol.json` は2026年12月22日〜2027年1月20日（JST）の30日間と、v7モデル・推論コードのSHA-256を固定する。公開版のv6とv7を同じ入力で予測し、各日のv6識別子も保存する。PREは公式Bのみを締切10分前まで、LIVEは公式Bと直前情報を照合して展示3艇以上の場合に締切2分前まで取得する。PRE・LIVEを別々に保存し、Actionsアーティファクトのサーバー記録時刻が締切条件を過ぎたものは集計から除外する。B1/B4のアーカイブは従来のキーで保持する。
+`scripts/shadow/v7-protocol.json` は2026年12月22日〜2027年1月20日（JST）の30日間と、v7モデル・推論コードのSHA-256を固定する。公開版のv6とv7を同じ入力で予測し、各日のv6識別子も保存する。PREは公式Bのみを締切10分前まで、LIVEは公式Bと直前情報を照合して展示3艇以上の場合に締切2分前まで取得する。PRE・LIVEを別々に保存し、Actionsアーティファクトのサーバー記録時刻が締切条件を過ぎたものは集計から除外する。記録は `race-shadow-pacer.yml` が日本時間 08:12〜22:32 の20分おき（1日44回）に起動する。GitHubの定期実行は1日39回の設定に対して3〜4回しか動かないため、予備として残す。B1/B4のアーカイブは従来のキーで保持する。
 
 ```bash
 python scripts/shadow/capture.py boatrace --v7

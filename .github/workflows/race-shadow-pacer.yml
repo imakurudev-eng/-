@@ -1,0 +1,36 @@
+name: BOATRATE v7 capture clock
+
+# Scheduled runs are mostly dropped (3-4 of 39 a day), so start captures from a waiting job.
+# It stops by itself when the window in scripts/shadow/v7-protocol.json closes.
+on:
+  workflow_run:
+    workflows: ["BOAT RACE daily pipeline and Pages"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: boat-v7-capture-clock
+  cancel-in-progress: false
+
+jobs:
+  pace:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python -u scripts/shadow/pace.py

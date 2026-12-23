@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,8 +51,25 @@ def consolidate(paths, output):
     return len(latest)
 
 
-def api(path):
-    return subprocess.check_output(["gh", "api", path])
+def api(path, tries=3):
+    for left in reversed(range(tries)):
+        try:
+            return subprocess.check_output(["gh", "api", path])
+        except subprocess.CalledProcessError:
+            if not left:
+                raise
+            time.sleep(10)
+
+
+def pages(path, key):
+    """All items of a list. A filtered run query stops at 1,000 items without an error."""
+    items = []
+    for page in range(1, 100):
+        batch = json.loads(api(f"{path}per_page=100&page={page}"))[key]
+        items += batch
+        if len(batch) < 100:
+            return items
+    raise RuntimeError(f"Too many {key} to checkpoint safely")
 
 
 def is_checkpoint(run):
@@ -65,31 +83,31 @@ def main():
     root = f"repos/{repo}/actions"
     now = datetime.now(UTC)
     after = (now - timedelta(days=85)).date().isoformat()
-    query = f"{root}/workflows/race-shadow.yml/runs?branch=main&created=%3E%3D{after}&per_page=100"
     found = []
-    for page in range(1, 12):
-        runs = json.loads(api(query + f"&page={page}"))["workflow_runs"]
+    day = now.date() + timedelta(days=1)
+    # Read runs in five-day slices, newest first, to stay under the 1,000-item limit.
+    while day.isoformat() >= after:
+        since = day - timedelta(days=4)
+        runs = pages(f"{root}/workflows/race-shadow.yml/runs?branch=main&created={since}..{day}&", "workflow_runs")
+        if len(runs) >= 1000:
+            raise RuntimeError("Too many runs to checkpoint safely")
         if any(r.get("head_repository", {}).get("full_name") != repo for r in runs):
             raise ValueError("Unexpected source repository")
         found.extend(r for r in runs if r["conclusion"] == "success")
         prev = next((r for r in found if is_checkpoint(r)), None)
-        if (
-            prev
-            and runs
-            and parsed(runs[-1]["created_at"])
-            < parsed(prev["created_at"]) - timedelta(days=2)
-        ):
+        if prev and since < parsed(prev["created_at"]).date() - timedelta(days=2):
             break
-        if len(runs) < 100:
-            break
-    else:
-        raise RuntimeError("Too many runs to checkpoint safely")
+        day = since - timedelta(days=1)
     previous = next((r for r in found if is_checkpoint(r)), None)
     threshold = (
         parsed(previous["created_at"]) - timedelta(days=2)
         if previous
         else parsed(after + "T00:00:00Z")
     )
+    # List every artifact once: a request per run would exceed the token's 1,000 requests an hour.
+    by_run = {}
+    for a in pages(f"{root}/artifacts?", "artifacts"):
+        by_run.setdefault(a["workflow_run"]["id"], {})[a["id"]] = a
     with tempfile.TemporaryDirectory() as tmp:
         paths = []
         for run in found:
@@ -97,7 +115,7 @@ def main():
                 is_checkpoint(run) or parsed(run["created_at"]) < threshold
             ):
                 continue
-            assets = json.loads(api(f"{root}/runs/{run['id']}/artifacts"))["artifacts"]
+            assets = by_run.get(run["id"], {}).values()
             if run == previous and not any(
                 a["name"].startswith("paired-ledger-") for a in assets
             ):
