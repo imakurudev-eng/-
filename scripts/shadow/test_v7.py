@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from capture import digest, encode, parsed
+from capture import digest, encode, parsed, stamp
 from checkpoint import consolidate, stamp_verified_rows
 from evaluate_v7 import RISK_GROUPS, decision, evaluate_v7, risk_groups, risk_report
 from v7_protocol import (
@@ -245,6 +245,26 @@ class V7Test(unittest.TestCase):
         self.assertEqual(validate_v7(rows[0], config, require_receipt=True), (d, "01", 2))
         with self.assertRaisesRegex(ValueError, "Missing server receipt"):
             validate_v7(row_ok, config, require_receipt=True)
+
+    def test_whole_second_receipt_covers_its_whole_second(self):
+        # GitHub drops the fraction, so a capture stored right after its prediction looks earlier.
+        config = protocol()
+        row = self._make_v7_row(config, config["start"], 2)
+        cutoff = parsed(row["race"]["cutoff"])
+        second = cutoff - timedelta(minutes=5)
+        row["predicted"] = stamp(second + timedelta(microseconds=700000))
+        row["record_sha"] = digest(encode({k: v for k, v in row.items() if k != "record_sha"}))
+        raw = encode(row) + b"\n"
+        kept = json.loads(stamp_verified_rows(raw, second, config=config))
+        self.assertEqual(kept["receipt"], stamp(second))
+        self.assertEqual(validate_v7(kept, config, require_receipt=True), (config["start"], "01", 2))
+        with self.assertRaisesRegex(ValueError, "Late workflow receipt"):
+            stamp_verified_rows(raw, second - timedelta(seconds=1), config=config)
+        # The cutoff second may end after the cutoff, so it is not accepted as a timely receipt.
+        self.assertTrue(stamp_verified_rows(raw, cutoff - timedelta(seconds=1), config=config))
+        self.assertEqual(stamp_verified_rows(raw, cutoff, config=config), b"")
+        with self.assertRaisesRegex(ValueError, "Late workflow receipt"):
+            validate_v7(row, config, receipt=cutoff)
 
     def test_evaluate_v7_excludes_unverified_and_checks_gaps(self):
         config = protocol()

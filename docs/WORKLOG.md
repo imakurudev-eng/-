@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-23 09:24 JST 時点）
+## 現在の本番状態（2026-12-23 11:10 JST 時点）
 
-- **最新 `main` ベース**: `5c2493b` ＋ 本コミット（競馬・競艇の監査と修正：`docs/audit-2026-12-23.md`。モデル・予測・採点・公開JSON・ワークフロー無変更）
+- **最新 `main` ベース**: `b64777c`（競馬・競艇の監査と修正。11:02 JST に Pages へ公開済み：`docs/audit-2026-12-23.md`）＋ 本コミット（v7 検証の集計の修正。画面・モデル・公開JSON・ワークフロー無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -17,7 +17,7 @@
   - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得）。
   - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
-  - **要判断**: v7 のチェックポイント（`race-shadow` の `Prospective race audit checkpoint`）は、受領時刻が秒精度のため `Late workflow receipt` で失敗する（run 51176311314）。記録は残っている。`docs/audit-2026-12-23.md` の提案1を参照。
+  - **v7 のチェックポイント**: 12/23 の初回（run 51176311314）は `Late workflow receipt` で失敗。受領時刻の比べ方を直し、実際の記録で集計が最後まで通ることを手元で確認した。GitHub Actions 上での実行は次の予約（2027-01-02 01:31 JST 以降）が初めてになるので、成否を確認する。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
   - `a2070ba` 初回転送量削減（通常起動 443.6 KiB / `#compare` 500 KiB 前後、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
@@ -38,7 +38,18 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-23 09:24 JST | Claude Code | 本コミット（ベース `5c2493b`）
+### 2026-12-23 11:10 JST | Claude Code | 本コミット（ベース `b64777c`）
+- **担当範囲**: BOATRATE v7 検証のチェックポイント（集計）が `Late workflow receipt` で止まる不具合の修正（利用者の指示）。
+- **主な変更ファイル**: `scripts/shadow/v7_protocol.py`（`receipt_end` を追加）, `scripts/shadow/checkpoint.py`, `scripts/shadow/test_v7.py`, `docs/audit-2026-12-23.md`
+- **変更内容**: GitHub の受領時刻は秒までしかないため、その秒の終わりとして予測時刻・締切と比べる。締切と同じ秒の受領は採らない。`v7-protocol.json`・`capture.py`・`predict.mjs`・モデル・評価の指標としきい値は変えていない。
+- **検証結果**:
+  - 追加した試験は修正前に失敗、修正後に合格。`scripts/shadow` の27件すべて合格
+  - 実際の記録18回分・2,049件で集計が完了（同じ秒に受領した174件を含む）。締切の扱いを変えたことで外れた記録は0件。台帳のv7の323件は評価側の検証もすべて通った。成績は計算も表示もしていない
+  - 直前の `b64777c` は公開済み。競艇・競馬・実績画面を 390 / 320px で開き、エラーと横はみ出しなし
+- **次担当への引き継ぎ・注意点**:
+  - 未確認: GitHub Actions 上でのチェックポイントの実行。続けて動く `evaluate_v7.py` は、実データではまだ一度も動いていない。
+
+### 2026-12-23 09:24 JST | Claude Code | `b64777c`（ベース `5c2493b`）
 - **担当範囲**: 競馬・競艇・共通実績画面・収集処理のメモリ、非同期競合、障害耐性の監査と修正。P0 なし、P1 10件と P2 6件を修正、仕様判断が要る4件は提案として分離。詳細と再現条件は `docs/audit-2026-12-23.md`。
 - **主な変更ファイル**:
   - 画面: `boatrace/app.js`, `boatrace/live-odds.mjs`, `boatrace/screenshot-ocr.mjs`, `jra/app.js`, `jra/live-odds.mjs`, 両 `index.html`（`?v=` のみ）
@@ -50,7 +61,7 @@
   - メモリ（修正前→後）: 競馬本体 全36R巡回3周後 6.682→6.692 MiB、競艇本体 当日全場巡回3周後 7.864→7.877 MiB、DOMノード数は同じ。転送量は競艇の通常起動 480.1→480.7 KiB
   - 凍結・保護ファイル、`index.html`、`eva/`、ワークフローの変更なし（`git diff --name-only`）
 - **次担当への引き継ぎ・注意点**:
-  - 未確認: iPhone 実機、修正後の収集処理の GitHub Actions 上での実行、公開後の本番画面。
+  - 未確認: iPhone 実機、修正後の収集処理の GitHub Actions 上での実行。
   - 画面のオッズ更新まわりを変えたら、`python3 scripts/check_refresh_browser.py --site .work/pages-check --race-json .work/real-parity/20261220.json` も流す（CI には未登録）。
   - `live_weights.py` の既存試験は、push 失敗時の呼び出し回数を3回から5回（再送2回分）に変えた。全部失敗したら例外になり、実績処理を起動しない点は同じ。
 

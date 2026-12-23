@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from capture import encode, parsed, stamp
-from v7_protocol import validate_v7, protocol
+from v7_protocol import protocol, receipt_end, validate_v7
 
 
 def stamp_verified_rows(contents, receipt, config=None):
@@ -20,7 +20,7 @@ def stamp_verified_rows(contents, receipt, config=None):
     for line in contents.splitlines(keepends=True):
         row = json.loads(line)
         if row.get("experiment"):
-            if receipt > parsed(row["race"]["cutoff"]):
+            if receipt_end(receipt) > parsed(row["race"]["cutoff"]):
                 continue
             validate_v7(row, cfg, receipt=receipt)
             row["receipt"] = stamp(receipt)

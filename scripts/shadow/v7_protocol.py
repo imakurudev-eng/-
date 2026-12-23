@@ -276,6 +276,11 @@ def capture_v7(day, out):
     print(f"{EXPERIMENT}: {count}")
 
 
+def receipt_end(receipt):
+    """GitHub reports artifact times in whole seconds; use the last instant that second covers."""
+    return receipt.replace(microsecond=999999)
+
+
 def validate_v7(row, config, *, receipt=None, check_hash=True, protocol_sha=None, require_receipt=False):
     race, pair = row["race"], row["pair"]
     if row.get("experiment") != EXPERIMENT or row["app"] != "boatrace":
@@ -303,7 +308,7 @@ def validate_v7(row, config, *, receipt=None, check_hash=True, protocol_sha=None
     eff_receipt = receipt if receipt is not None else (parsed(row["receipt"]) if row.get("receipt") else None)
     if require_receipt and eff_receipt is None:
         raise ValueError("Missing server receipt timestamp")
-    if eff_receipt is not None and not predicted <= eff_receipt <= cutoff:
+    if eff_receipt is not None and not predicted <= receipt_end(eff_receipt) <= cutoff:
         raise ValueError("Late workflow receipt")
     deadline = parsed(race["day"] + "T" + race["clock"] + "+09:00")
     if deadline != parsed(race["deadline"]) or [b[0] for b in race["entries"]] != list(range(1, 7)):
