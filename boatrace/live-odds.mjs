@@ -39,6 +39,13 @@ function formatJstClock(isoOrMs) {
   return jstClockFmt.format(new Date(t));
 }
 
+// While the commit lookup is rate limited, the branch URL can return a copy that is minutes old.
+export function isOlderFeed(current, next) {
+  if (!current || !next) return false;
+  if (current.date !== next.date) return next.date < current.date;
+  return Date.parse(next.updated_at) < Date.parse(current.updated_at);
+}
+
 export async function fetchBoatOddsFeed(request = fetch) {
   const rev = await publicRevision("boat-odds", request);
   const fetchFrom = async ref => {

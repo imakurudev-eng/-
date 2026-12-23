@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import fetch_jra as jra
+from data_branch import push_commit
 from official import write_json
 
 CARDS = Path("jra/data/today_races.json")
@@ -147,7 +148,7 @@ def publish(path, feed, before, notify):
 
     git("add", "weights.json")
     git("commit", "-m", f"JRA racecard weights {feed['date']} [skip ci]")
-    git("push", "origin", "HEAD:refs/heads/jra-weights")
+    push_commit(path.parent, "jra-weights")
 
     # Check the clock after the push. A single capture covers every race in this batch.
     now = datetime.now(jra.JST)

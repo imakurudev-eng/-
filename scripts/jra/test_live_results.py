@@ -1,7 +1,9 @@
+from pathlib import Path
+import subprocess
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import patch
-from live_results import valid_result, collect, due
+from live_results import valid_result, collect, due, publish
 
 DAY = "2026-12-20"
 CARD = {"rid": "202609050607", "rno": 7, "time": "13:20",
@@ -14,6 +16,13 @@ NOW = datetime.fromisoformat(DAY + "T13:30:00+09:00")
 
 
 class ResultTest(unittest.TestCase):
+    @patch("live_results.subprocess.run")
+    def test_one_refused_push_does_not_stop_collection(self, run):
+        run.side_effect = [None, None, subprocess.CalledProcessError(1, "git push"), None]
+        with patch("time.sleep"), patch("builtins.print"), patch("live_results.write_json"):
+            publish(Path("unused/results.json"), {"date": DAY, "races": {}})
+        self.assertEqual([call.args[0][3] for call in run.call_args_list], ["add", "commit", "push", "push"])
+
     def test_require_official_identity(self):
         self.assertTrue(valid_result(DAY, "09", CARD, RESULT))
         self.assertFalse(valid_result(DAY, "06", CARD, RESULT))

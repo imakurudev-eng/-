@@ -111,10 +111,20 @@ class TestRecordDispatch(unittest.TestCase):
         run.reset_mock()
         self.assertEqual(len(self.publish_mock(run, notify=False)), 3)
         run.reset_mock()
-        run.side_effect = [None, None, subprocess.CalledProcessError(1, "git push")]
-        with self.assertRaises(subprocess.CalledProcessError):
+        # Three refused pushes: no dispatch.
+        run.side_effect = [None, None, *[subprocess.CalledProcessError(1, "git push")] * 3]
+        with patch("time.sleep"), patch("builtins.print"), self.assertRaises(subprocess.CalledProcessError):
             self.publish_mock(run)
-        self.assertEqual(run.call_count, 3)
+        self.assertEqual(run.call_count, 5)
+        self.assertTrue(all(call.args[0][0] == "git" for call in run.call_args_list))
+
+    @patch("live_weights.subprocess.run")
+    def test_one_refused_push_does_not_stop_collection(self, run):
+        run.side_effect = [None, None, subprocess.CalledProcessError(1, "git push"), None, None]
+        with patch("time.sleep"), patch("builtins.print"):
+            commands = self.publish_mock(run)
+        self.assertEqual([cmd[3] for cmd in commands[:-1]], ["add", "commit", "push", "push"])
+        self.assertEqual(commands[-1][:3], ["gh", "workflow", "run"])
 
     @patch("live_weights.subprocess.run")
     def test_dispatch_error_does_not_stop_collection(self, run):

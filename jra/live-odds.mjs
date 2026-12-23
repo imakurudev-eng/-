@@ -32,6 +32,13 @@ export function effectiveDeadlineClock(date, startTime, explicitDeadline = null)
   return formatJstClock(stMs - 60 * 1000);
 }
 
+// While the commit lookup is rate limited, the branch URL can return a copy that is minutes old.
+export function isOlderFeed(current, next) {
+  if (!current || !next) return false;
+  if (current.date !== next.date) return next.date < current.date;
+  return Date.parse(next.updated_at) < Date.parse(current.updated_at);
+}
+
 export async function fetchJraOddsIndex(request = fetch) {
   const rev = await publicRevision("jra-odds", request);
   const fetchFrom = async ref => {
@@ -685,11 +692,13 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
   }
 
   const todayJst = jstDateStr(nowMs);
+  // The index lists this race, so a missing detail file is a failed download and not a missing record.
+  const unread = indexRow?.file ? "締切4分前オッズの記録はありますが、まだ読み込めていません。「オッズ更新」で再取得できます。" : null;
   if (race.result) {
     return {
       state: "closed",
       badge: "発売締切済",
-      message: "このレースは発売締切済・確定済です（締切4分前オッズ記録なし）。",
+      message: unread ?? "このレースは発売締切済・確定済です（締切4分前オッズ記録なし）。",
       nextPollMs: null,
     };
   }
@@ -700,7 +709,7 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
       badge: upcomingDay ? "開催日4分前に自動取得" : "発売締切済",
       message: upcomingDay
         ? `${activeRace.date} の発売締切約4分前に公式3連単オッズを自動取得します。`
-        : "このレースの締切4分前オッズ記録はありません（手入力オッズで期待値フォーメーションを算出できます）。",
+        : unread ?? "このレースの締切4分前オッズ記録はありません（手入力オッズで期待値フォーメーションを算出できます）。",
       nextPollMs: null,
     };
   }
@@ -730,7 +739,7 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
   return {
     state: "closed",
     badge: "発売締切済",
-    message: "このレースは発売締切済です（締切4分前オッズ記録なし。手入力オッズで算出できます）。",
+    message: unread ?? "このレースは発売締切済です（締切4分前オッズ記録なし。手入力オッズで算出できます）。",
     nextPollMs: null,
   };
 }

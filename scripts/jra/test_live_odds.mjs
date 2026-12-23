@@ -9,6 +9,7 @@ import {
   fetchJraOddsIndex,
   fetchJraRaceOdds,
   formatFormationCopyMemo,
+  isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
 } from "../../jra/live-odds.mjs";
@@ -390,6 +391,19 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   const cls = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:42:00+09:00"));
   assert.equal(cls.state, "closed");
   assert.equal(cls.nextPollMs, null);
+
+  // Listed in the index without a readable detail file -> not reported as a missing record
+  const unread = jraOddsScheduleInfo(active, { file: "odds/202606050611.json" }, null, Date.parse("2026-12-20T15:42:00+09:00"));
+  assert.equal(unread.state, "closed");
+  assert.match(unread.message, /記録はありますが/);
+
+  // A copy published before the one on display is recognised
+  const feedAt = (date, time) => ({ date, updated_at: `${date}T${time}+09:00`, races: {} });
+  assert.equal(isOlderFeed(feedAt("2026-12-20", "15:35:00"), feedAt("2026-12-20", "15:30:00")), true);
+  assert.equal(isOlderFeed(feedAt("2026-12-20", "15:35:00"), feedAt("2026-12-20", "15:35:00")), false);
+  assert.equal(isOlderFeed(feedAt("2026-12-20", "15:35:00"), feedAt("2026-12-26", "09:00:00")), false);
+  assert.equal(isOlderFeed(feedAt("2026-12-26", "09:00:00"), feedAt("2026-12-20", "15:35:00")), true);
+  assert.equal(isOlderFeed(null, feedAt("2026-12-20", "15:35:00")), false);
 
   // Captured -> shows fetched time & stops polling
   const cap = jraOddsScheduleInfo(active, null, {

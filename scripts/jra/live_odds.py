@@ -22,6 +22,7 @@ import unicodedata
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fetch_jra as jra
+from data_branch import push_odds
 from official import write_json
 
 CARDS = Path("jra/data/today_races.json")
@@ -727,31 +728,21 @@ def publish(
     def git(*args, check=True):
         return subprocess.run(["git", "-C", str(publish_dir), *args], check=check)
 
+    message = f"JRA T-3m 3連単 odds {feed['date']} ({len(feed['races'])}R) [skip ci]"
     git("add", "-A", "odds.json", "odds")
     diff = git("diff", "--cached", "--quiet", check=False)
     if diff.returncode != 0:
-        git("commit", "-m", f"JRA T-3m 3連単 odds {feed['date']} ({len(feed['races'])}R) [skip ci]")
+        git("commit", "-m", message)
     elif not force_push:
         if status_out is not None:
             status_out["pushed"] = True
         return sizes
 
-    push = git("push", "origin", "HEAD:refs/heads/jra-odds", check=False)
-    if push.returncode != 0:
-        time.sleep(2.0)
-        git("fetch", "origin", "jra-odds", check=False)
-        rebase = git("rebase", "origin/jra-odds", check=False)
-        if rebase.returncode != 0:
-            git("rebase", "--abort", check=False)
-            write_json(index_path, feed)
-            for rid, detail in race_details.items():
-                write_json(odds_dir / f"{rid}.json", detail)
-        push = git("push", "origin", "HEAD:refs/heads/jra-odds", check=False)
-        if push.returncode != 0:
-            print("::warning::Failed to push jra-odds snapshot; will retry on next capture.", flush=True)
-            if status_out is not None:
-                status_out["pushed"] = False
-            return sizes
+    if not push_odds(publish_dir, "jra-odds", feed, message):
+        print("::warning::Failed to push jra-odds snapshot; will retry on next capture.", flush=True)
+        if status_out is not None:
+            status_out["pushed"] = False
+        return sizes
 
     if status_out is not None:
         status_out["pushed"] = True

@@ -11,6 +11,7 @@ if __package__:
     from . import fetch_jra as jra
 else:
     import fetch_jra as jra
+from data_branch import push_commit
 from official import write_json
 
 CARDS = Path("jra/data/today_races.json")
@@ -93,9 +94,9 @@ def publish(path, feed):
     if len(gzip.compress(raw)) >= 500 * 1024:
         raise ValueError("JRA results exceed the publication limit")
     write_json(path, feed)
-    for command in (["add", "results.json"], ["commit", "-m", f"Verified JRA results {feed['date']} [skip ci]"],
-                    ["push", "origin", "HEAD:refs/heads/jra-results"]):
+    for command in (["add", "results.json"], ["commit", "-m", f"Verified JRA results {feed['date']} [skip ci]"]):
         subprocess.run(["git", "-C", str(path.parent), *command], check=True)
+    push_commit(path.parent, "jra-results")
 
 
 def main():

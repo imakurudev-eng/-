@@ -6,7 +6,7 @@ import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
-import { extractRaceAutoOdds, fetchBoatOddsFeed, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas } from "./live-odds.mjs?v=20261222-3";
+import { extractRaceAutoOdds, fetchBoatOddsFeed, isOlderFeed, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas } from "./live-odds.mjs?v=20261223-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -97,6 +97,7 @@ let programBoard;
 let lastBoatUpset = null;
 let BOAT_ODDS_FEED = null;
 let boatOddsFetchInFlight = null;
+let boatGridStale = false;
 let boatOddsPollTimer = null;
 let boatOddsLastFetchedAt = 0;
 
@@ -953,43 +954,59 @@ function scheduleBoatOddsPoll(autoMeta) {
   }, info.nextPollMs);
 }
 
+// A hidden page or another tab drops the timer. Restart it, and catch up on odds that may have landed.
+function resumeBoatOdds() {
+  if (document.hidden || appState.view !== "race" || !lastBoatSim || activeAutoOdds()) return;
+  scheduleBoatOddsPoll(null);
+  if (ACTIVE_RACE?.date === getJstDate() && oddsScheduleInfo(ACTIVE_RACE, null).state !== "upcoming") refreshBoatOdds();
+}
+
 async function refreshBoatOdds({ force = false, silent = true } = {}) {
   const btn = document.getElementById("refresh-odds-btn");
   if (!force && BOAT_ODDS_FEED && Date.now() - boatOddsLastFetchedAt < 15000) {
     return BOAT_ODDS_FEED;
   }
-  if (boatOddsFetchInFlight) return boatOddsFetchInFlight;
-  if (btn && !silent) btn.disabled = true;
-  boatOddsFetchInFlight = fetchBoatOddsFeed().then(({ feed }) => {
+  boatOddsFetchInFlight ??= fetchBoatOddsFeed().then(({ feed }) => {
     if (feed) {
-      BOAT_ODDS_FEED = feed;
+      if (!isOlderFeed(BOAT_ODDS_FEED, feed)) BOAT_ODDS_FEED = feed;
       boatOddsLastFetchedAt = Date.now();
     }
     if (lastBoatSim && appState.view === "race") {
-      renderBoatTicketGrids(lastBoatSim, { exacta: false });
-    }
-    if (!silent) {
-      const auto = activeAutoOdds();
-      if (auto) {
-        const qMsg = auto.meta.quinellaCount > 0 ? `・2連複 ${auto.meta.quinellaCount}/15` : "";
-        showToast(`締切4分前オッズ（3連単 ${auto.meta.count}/120${qMsg}）を反映しました`);
+      // Rebuilding the grid would remove the field being typed in. focusout redraws it.
+      if (document.activeElement?.matches("#race-trifecta-grid input")) {
+        boatGridStale = true;
+        renderBoatEvTop10();
+        updateBoatEvFilterBadges();
       } else {
-        const info = oddsScheduleInfo(ACTIVE_RACE, null);
-        showToast(
-          info.state === "upcoming"
-            ? "締切4分前の自動取得待ちです"
-            : info.state === "imminent"
-              ? "締切4分前オッズを取得・反映中です。まもなく表示されます"
-              : "このレースの締切4分前オッズは未配信です",
-        );
+        renderBoatTicketGrids(lastBoatSim, { exacta: false });
       }
     }
     return feed;
   }).finally(() => {
     boatOddsFetchInFlight = null;
-    if (btn && !silent) btn.disabled = false;
   });
-  return boatOddsFetchInFlight;
+  if (silent) return boatOddsFetchInFlight;
+  // A press during an automatic check waits for that check and reports its outcome.
+  if (btn) btn.disabled = true;
+  return boatOddsFetchInFlight.then(feed => {
+    const auto = activeAutoOdds();
+    if (auto) {
+      const qMsg = auto.meta.quinellaCount > 0 ? `・2連複 ${auto.meta.quinellaCount}/15` : "";
+      showToast(`締切4分前オッズ（3連単 ${auto.meta.count}/120${qMsg}）を反映しました`);
+    } else {
+      const info = oddsScheduleInfo(ACTIVE_RACE, null);
+      showToast(
+        info.state === "upcoming"
+          ? "締切4分前の自動取得待ちです"
+          : info.state === "imminent"
+            ? "締切4分前オッズを取得・反映中です。まもなく表示されます"
+            : "このレースの締切4分前オッズは未配信です",
+      );
+    }
+    return feed;
+  }).finally(() => {
+    if (btn) btn.disabled = false;
+  });
 }
 
 function renderBoatValueQuinellas(sim, auto, info) {
@@ -1327,8 +1344,11 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
   updateBoatEvFilterBadges(sim);
 }
 
+let raceSimSeq = 0;
+
 function renderRaceSimulation() {
   debouncedRaceSim.cancel();
+  const seq = ++raceSimSeq;
   if (!ACTIVE_RACE && !userEditedRaceSlots && location.hash === "#compare") return;
   viewDirty.race = false;
   const stadium = stadiumById.get(appState.raceJcd);
@@ -1385,7 +1405,8 @@ function renderRaceSimulation() {
     if (needsFull) {
       document.getElementById("race-model-mode").textContent = "全選手データ読込中…";
       ensureFullRoster?.().then(ok => {
-        if (!ok && appState.view === "race") {
+        // A later render, perhaps of another race, decides for itself.
+        if (!ok && seq === raceSimSeq && appState.view === "race") {
           haltIncompleteRace(
             "特徴量取得エラー（予測停止）",
             "全選手の特徴量データを取得できなかったため、このレースの予測を停止しています。正常な当日選手データは保持されており、当日開催レースの予想は引き続き利用できます。"
@@ -2521,7 +2542,7 @@ function initRaceDaySelector() {
     fetchAndRenderRaceDay(dateInput.value, { forceRefresh: true, keepCurrentSelection: true, background: true });
   };
   setInterval(check, 60000);
-  document.addEventListener("visibilitychange", () => check(true));
+  document.addEventListener("visibilitychange", () => { check(true); resumeBoatOdds(); });
   window.addEventListener("pageshow", e => { if (e.persisted) check(true); });
   window.addEventListener("online", () => check(true));
   clearExhBtn.onclick = () => {
@@ -2619,7 +2640,7 @@ function initScreenshot() {
         }
       }
       const known = new Set(racerById.keys());
-      const { recognizeScreenshot } = await import("./screenshot-ocr.mjs");
+      const { recognizeScreenshot } = await import("./screenshot-ocr.mjs?v=20261223-1");
       const { entries, observed } = await recognizeScreenshot(file, known, value => {
         if (value > 0) status.textContent = `画像を端末内で読み取り中… ${value}%`;
       });
@@ -3239,6 +3260,7 @@ function switchView(viewName) {
     btn.setAttribute("aria-selected", String(active));
   });
   flushView(viewName);
+  resumeBoatOdds();
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 
@@ -3282,13 +3304,14 @@ function clearDataWarning() {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem("boatrate_theme");
+  let saved = null;
+  try { saved = localStorage.getItem("boatrate_theme"); } catch { /* Storage may be disabled. */ }
   const dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
   applyTheme(dark);
   document.getElementById("theme-toggle").onclick = () => {
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
     applyTheme(!isDark);
-    localStorage.setItem("boatrate_theme", !isDark ? "dark" : "light");
+    try { localStorage.setItem("boatrate_theme", !isDark ? "dark" : "light"); } catch { /* Not saved. */ }
   };
 }
 
@@ -3547,6 +3570,11 @@ async function init() {
         renderBoatTicketGrids(lastBoatSim, { exacta: false });
       }
     });
+    document.getElementById("race-trifecta-grid").addEventListener("focusout", () => setTimeout(() => {
+      if (!boatGridStale || document.activeElement?.matches("#race-trifecta-grid input")) return;
+      boatGridStale = false;
+      if (lastBoatSim) renderBoatTicketGrids(lastBoatSim, { exacta: false });
+    }, 0));
     const clearEvBtn = document.getElementById("clear-ev-odds-btn");
     if (clearEvBtn) {
       clearEvBtn.onclick = () => {

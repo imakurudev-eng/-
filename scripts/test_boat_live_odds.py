@@ -1,8 +1,16 @@
 """Unit tests for BOAT RACE T-4min official 3連単 & 2連複 odds collector."""
 from datetime import datetime
+import http.server
 import itertools
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 
+import boat_live_odds
 from boat_live_odds import (
     ORDERS,
     QUINELLA_ORDERS,
@@ -330,6 +338,100 @@ def _sample_odds2tf_html(
         f"<table>{head}<tbody class=\"is-p3-0\">{''.join(t2f_rows)}</tbody></table>"
         "</body></html>"
     )
+
+
+class TruncatedReply(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "1000")
+        self.end_headers()
+        self.wfile.write(b"cut")
+
+    def log_message(self, *_):
+        pass
+
+
+class FetchFailureTest(unittest.TestCase):
+    def test_reply_cut_short_does_not_stop_the_watch(self):
+        server = http.server.HTTPServer(("127.0.0.1", 0), TruncatedReply)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with patch("boat_live_odds.time.sleep"), patch("builtins.print"):
+                page, _ = boat_live_odds._fetch_page(f"http://127.0.0.1:{server.server_port}/", "odds3t 02-10")
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIsNone(page)
+
+
+class PublishTest(unittest.TestCase):
+    """Runs against real repositories in a temporary folder."""
+
+    def git(self, folder, *args):
+        return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True).stdout
+
+    def clone(self, name):
+        folder = self.root / name
+        self.git(self.root, "clone", "-q", "-b", "boat-odds", str(self.root / "remote.git"), str(folder))
+        for key, value in (("user.name", "test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")):
+            self.git(folder, "config", key, value)
+        return folder
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.git(self.root, "init", "-q", "--bare", "-b", "boat-odds", str(self.root / "remote.git"))
+        seed = self.root / "seed"
+        self.git(self.root, "init", "-q", "-b", "boat-odds", str(seed))
+        (seed / "odds.json").write_text("{}\n", encoding="utf-8")
+        self.git(seed, "add", "odds.json")
+        self.git(seed, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                 "commit", "-qm", "seed")
+        self.git(seed, "push", "-q", str(self.root / "remote.git"), "boat-odds")
+
+    @staticmethod
+    def feed(day, **races):
+        return {"date": day, "updated_at": None, "races": {
+            key.replace("_", "-"): {"fetched_at": f"{day}T{clock}+09:00", "mark": mark}
+            for key, (clock, mark) in races.items()}}
+
+    def published(self):
+        return json.loads(self.git(self.root / "remote.git", "show", "boat-odds:odds.json"))
+
+    def publish(self, folder, feed):
+        with patch("time.sleep"), patch("builtins.print"):
+            return boat_live_odds.publish(folder / "odds.json", feed)
+
+    def test_captures_of_another_run_are_kept(self):
+        one, two = self.clone("one"), self.clone("two")
+        day = "2026-12-23"
+        self.assertTrue(self.publish(one, self.feed(day, v02_1=("10:00:00", "one"), v02_2=("10:30:00", "old"))))
+        feed = self.feed(day, v02_2=("10:31:00", "new"), v02_3=("11:00:00", "two"))
+        self.assertTrue(self.publish(two, feed))
+        marks = {key: row["mark"] for key, row in self.published()["races"].items()}
+        self.assertEqual(marks, {"v02-1": "one", "v02-2": "new", "v02-3": "two"})
+        self.assertEqual(set(feed["races"]), set(marks))
+        # History is extended, never rewritten.
+        self.assertEqual(self.git(self.root / "remote.git", "rev-list", "--count", "boat-odds").strip(), "3")
+        feed["races"]["v02-4"] = {"fetched_at": f"{day}T11:30:00+09:00", "mark": "two"}
+        self.assertTrue(self.publish(two, feed))
+
+    def test_newer_day_is_not_replaced(self):
+        one, two = self.clone("one"), self.clone("two")
+        self.assertTrue(self.publish(one, self.feed("2026-12-24", v02_1=("08:00:00", "new"))))
+        self.assertFalse(self.publish(two, self.feed("2026-12-23", v02_1=("20:00:00", "old"))))
+        self.assertEqual(self.published()["date"], "2026-12-24")
+
+    def test_refused_push_is_sent_with_the_next_one(self):
+        one = self.clone("one")
+        feed = self.feed("2026-12-23", v02_1=("10:00:00", "one"))
+        remote = self.root / "remote.git"
+        remote.rename(self.root / "away.git")
+        self.assertFalse(self.publish(one, feed))
+        (self.root / "away.git").rename(remote)
+        self.assertTrue(self.publish(one, feed))
+        self.assertEqual(set(self.published()["races"]), {"v02-1"})
 
 
 if __name__ == "__main__":

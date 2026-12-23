@@ -6,9 +6,11 @@ import gzip
 import json
 from pathlib import Path
 import random
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_jra as jra
@@ -365,6 +367,49 @@ class JraLiveOddsTests(unittest.TestCase):
             for p in [pub / "odds.json", *sorted((pub / "odds").glob("*.json"))]:
                 gz = len(gzip.compress(p.read_bytes(), mtime=0))
                 self.assertLess(gz, 500 * 1024, f"On-disk {p.name} exceeded 500 KiB gzip")
+
+    def test_captures_and_details_of_another_run_are_kept(self):
+        day = "2026-12-20"
+
+        def git(folder, *args):
+            return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True,
+                                  encoding="utf-8").stdout
+
+        def capture(rid, clock, mark):
+            return {rid: {"fetched_at": f"{day}T{clock}+09:00", "file": f"odds/{rid}.json"}}, {rid: {"mark": mark}}
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            remote = root / "remote.git"
+            git(root, "init", "-q", "--bare", "-b", "jra-odds", str(remote))
+            folders = [root / "one", root / "two"]
+            for i, folder in enumerate(folders):
+                git(root, "clone", "-q", str(remote), str(folder))
+                for key, value in (("user.name", "test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")):
+                    git(folder, "config", key, value)
+                if i == 0:
+                    git(folder, "checkout", "-qB", "jra-odds")
+                    git(folder, "commit", "-q", "--allow-empty", "-m", "seed")
+                    git(folder, "push", "-q", "origin", "jra-odds")
+            # The second run captures one race while the branch is unreachable, and another after it moved.
+            runs = [(folders[1], capture("202609050601", "10:00:00", "two"), False),
+                    (folders[0], capture("202609050602", "10:30:00", "one"), True),
+                    (folders[1], capture("202609050603", "11:00:00", "two"), True)]
+            feeds = {folder: {"date": day, "races": {}} for folder in folders}
+            for folder, (row, detail), online in runs:
+                feeds[folder]["races"].update(row)
+                if not online:
+                    remote.rename(root / "away.git")
+                status = {}
+                with patch("time.sleep"), patch("builtins.print"):
+                    lo.publish(folder, feeds[folder], detail, force_push=True, status_out=status)
+                if not online:
+                    (root / "away.git").rename(remote)
+                self.assertEqual(status["pushed"], online)
+            races = json.loads(git(remote, "show", "jra-odds:odds.json"))["races"]
+            self.assertEqual(sorted(races), ["202609050601", "202609050602", "202609050603"])
+            marks = [json.loads(git(remote, "show", f"jra-odds:odds/{rid}.json"))["mark"] for rid in sorted(races)]
+            self.assertEqual(marks, ["two", "one", "two"])
 
     def test_failure_backoff_and_closed_terminal_prevent_rate_block_spin(self):
         day = "2026-06-05"

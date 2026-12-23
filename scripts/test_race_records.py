@@ -1,11 +1,12 @@
 from datetime import date
+from http.client import IncompleteRead
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from race_records import boat_outcomes, grade, has_unsettled, number_one, qualifies, settle, tally
+from race_records import boat_outcomes, grade, has_unsettled, number_one, public_bytes, qualifies, settle, tally
 
 
 class ForecastRecordsTest(unittest.TestCase):
@@ -14,6 +15,17 @@ class ForecastRecordsTest(unittest.TestCase):
                          "top1": [1, .7], "top15": [["1-2-3", .3]]}
         self.outcome = {"ids": self.forecast["ids"], "special": False,
                         "podium": [[1, 1], [2, 2], [3, 3]], "pays": {"1-2-3": 2100}, "source": "K"}
+
+    def test_reply_cut_short_is_retried_as_a_network_failure(self):
+        url = "https://example.invalid/data.json"
+        with patch("race_records.urlopen") as opened, patch("race_records.time.sleep"):
+            reply = opened.return_value.__enter__.return_value
+            reply.url = url
+            reply.read.side_effect = [IncompleteRead(b"cut"), b"whole"]
+            self.assertEqual(public_bytes(url), b"whole")
+            reply.read.side_effect = IncompleteRead(b"cut")
+            with self.assertRaises(OSError):
+                public_bytes(url)
 
     def test_cutoff_uses_server_completion(self):
         meta = {"seen": "2026-12-20T05:40:00Z"}

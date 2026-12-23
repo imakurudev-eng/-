@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-23 07:54 JST 時点）
+## 現在の本番状態（2026-12-23 09:24 JST 時点）
 
-- **最新 `main` ベース**: `e806538` ＋ 本コミット（ドキュメントのみ更新：`docs/arima-kinen-2026-notes.md` 第2版 — 他AI検証指摘の一次ソース再照合・反論補足・720R追加定量検証・印改定。コード・モデル・配信JSON無変更）
+- **最新 `main` ベース**: `5c2493b` ＋ 本コミット（競馬・競艇の監査と修正：`docs/audit-2026-12-23.md`。モデル・予測・採点・公開JSON・ワークフロー無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -17,6 +17,7 @@
   - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得）。
   - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。
   - **JRA公式発売締切付き記録**: 現状 `race-records` 上は公式締切確認済み 0R / 参考 35R。週末開催時の `official` 記録取得状況を引き続き監視。
+  - **要判断**: v7 のチェックポイント（`race-shadow` の `Prospective race audit checkpoint`）は、受領時刻が秒精度のため `Late workflow receipt` で失敗する（run 51176311314）。記録は残っている。`docs/audit-2026-12-23.md` の提案1を参照。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
   - `a2070ba` 初回転送量削減（通常起動 443.6 KiB / `#compare` 500 KiB 前後、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
@@ -36,6 +37,22 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-23 09:24 JST | Claude Code | 本コミット（ベース `5c2493b`）
+- **担当範囲**: 競馬・競艇・共通実績画面・収集処理のメモリ、非同期競合、障害耐性の監査と修正。P0 なし、P1 10件と P2 6件を修正、仕様判断が要る4件は提案として分離。詳細と再現条件は `docs/audit-2026-12-23.md`。
+- **主な変更ファイル**:
+  - 画面: `boatrace/app.js`, `boatrace/live-odds.mjs`, `boatrace/screenshot-ocr.mjs`, `jra/app.js`, `jra/live-odds.mjs`, 両 `index.html`（`?v=` のみ）
+  - 収集: `scripts/data_branch.py`（新規。配信ブランチへの push と衝突時の統合）, `scripts/boat_live_odds.py`, `scripts/jra/live_odds.py`, `scripts/jra/live_weights.py`, `scripts/jra/live_results.py`, `scripts/race_records.py`
+  - 試験: `scripts/check_refresh_browser.py`（新規。通信はすべて差し替え）, `scripts/check_mobile_memory.py`（競馬本体とオッズ込みの競艇本体を追加）, 各単体試験
+- **検証結果**:
+  - 指定の回帰試験12項目すべて合格: Node 52、Python 48＋39＋26、v6・v7 パリティ最大差 `4.44e-15`、`check_boat_browser.py` 390 / 320px、`check_mobile_memory.py`
+  - `check_refresh_browser.py`: 修正前は19件中16件失敗、修正後は19件すべて合格
+  - メモリ（修正前→後）: 競馬本体 全36R巡回3周後 6.682→6.692 MiB、競艇本体 当日全場巡回3周後 7.864→7.877 MiB、DOMノード数は同じ。転送量は競艇の通常起動 480.1→480.7 KiB
+  - 凍結・保護ファイル、`index.html`、`eva/`、ワークフローの変更なし（`git diff --name-only`）
+- **次担当への引き継ぎ・注意点**:
+  - 未確認: iPhone 実機、修正後の収集処理の GitHub Actions 上での実行、公開後の本番画面。
+  - 画面のオッズ更新まわりを変えたら、`python3 scripts/check_refresh_browser.py --site .work/pages-check --race-json .work/real-parity/20261220.json` も流す（CI には未登録）。
+  - `live_weights.py` の既存試験は、push 失敗時の呼び出し回数を3回から5回（再送2回分）に変えた。全部失敗したら例外になり、実績処理を起動しない点は同じ。
 
 ### 2026-12-23 07:54 JST | Gemini (Antigravity) | 本コミット（ベース `e806538`）
 - **担当範囲**: 他AIによる `docs/arima-kinen-2026-notes.md` の検証結果を全出典URL・JRA公式レーティング表（`04/05/06/11-g1.html`）・JRA履歴DB（4,555R）で直接裏取りしたうえで第2版へ更新。「確認できた事実（出典URL＋日付付き）」「推測」「未確認」を厳密分離し、元の12/22推論出力を保持したまま EV制約（`model_eval.json` `pre_deployed`）・720R追加検証3件（EV帯別データ制約＋人気順代理EV・市場代理ブレンド・古馬混合芝GⅠの3歳×短縮 `n=6` 判断不能）と改定予想印・見直し条件を反映（モデル重み・コード・公開JSON一切無変更）。

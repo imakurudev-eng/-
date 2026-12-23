@@ -7,9 +7,10 @@ import {
   fetchJraOddsIndex,
   fetchJraRaceOdds,
   formatFormationCopyMemo,
+  isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
-} from "./live-odds.mjs?v=20261222-2";
+} from "./live-odds.mjs?v=20261223-1";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261220-2";
@@ -49,9 +50,9 @@ function requestToday() {
 function ensureToday() {
   if (todayLoaded) return;
   requestToday().then(today => {
+    pendingToday = null;
     if (todayLoaded) return; // A manual refresh may have completed first.
     TODAY = today;
-    pendingToday = null;
     todayLoaded = true;
     initTodayRaceSelector();
     if (appState.view === "race") flushView("race");
@@ -439,6 +440,18 @@ function initTodayRaceSelector() {
     });
   }
 
+  // Attach these before the early return. A later refresh fills the same selectors.
+  dateSel.onchange = () => {
+    appState.raceDate = dateSel.value;
+    appState.activePresetKey = null;
+    populateTodayVenues(true);
+  };
+  venueSel.onchange = () => {
+    appState.raceJyo = venueSel.value;
+    appState.activePresetKey = null;
+    renderTodayRaceButtons(true);
+  };
+
   if (!TODAY || !TODAY.dates?.length) {
     document.getElementById("today-race-status").textContent = todayLoaded
       ? "直近の公式出馬表が未取得です。上のG1プリセットからシミュレーションできます。"
@@ -457,17 +470,6 @@ function initTodayRaceSelector() {
   appState.raceDate = TODAY.dates.includes(jstDate()) ? jstDate() : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
   dateSel.value = appState.raceDate;
 
-  dateSel.onchange = () => {
-    appState.raceDate = dateSel.value;
-    appState.activePresetKey = null;
-    populateTodayVenues(true);
-  };
-  venueSel.onchange = () => {
-    appState.raceJyo = venueSel.value;
-    appState.activePresetKey = null;
-    renderTodayRaceButtons(true);
-  };
-
   populateTodayVenues(true);
 }
 
@@ -482,7 +484,7 @@ function populateTodayVenues(autoSelect) {
   venueSel.innerHTML = jyos.map(jyo => {
     const races = dayMap[jyo];
     const main = races.find(r => r.rno === 11);
-    const tag = main && ["G1", "G2", "G3"].includes(main.grade) ? ` ★${main.grade} ${main.title.slice(0, 10)}` : "";
+    const tag = main && ["G1", "G2", "G3"].includes(main.grade) ? ` ★${main.grade} ${esc(main.title.slice(0, 10))}` : "";
     return `<option value="${esc(jyo)}">${esc(JYO_NAMES[jyo] || jyo)}（${races.length}R${tag}）</option>`;
   }).join("");
 
@@ -641,7 +643,7 @@ async function fetchJraOddsIndexCached(force = false) {
   if (jraOddsIndexInFlight) return jraOddsIndexInFlight;
   jraOddsIndexInFlight = fetchJraOddsIndex().then(({ feed, revision }) => {
     jraOddsLastIndexCheck = Date.now();
-    if (feed) {
+    if (feed && !isOlderFeed(jraOddsIndex, feed)) {
       if (jraOddsIndex && jraOddsIndex.date !== feed.date) {
         jraOddsDetailCache.clear();
       }
@@ -665,6 +667,7 @@ async function refreshJraOdds({ force = false, silent = true } = {}) {
   }
   const targetRid = ar.race.rid;
   const targetDate = ar.date;
+  const shownDetail = jraOddsDetailCache.get(targetRid)?.detail;
   try {
     const { feed, revision } = await fetchJraOddsIndexCached(force);
     const indexRow = feed && feed.date === targetDate ? feed.races?.[targetRid] : null;
@@ -688,7 +691,12 @@ async function refreshJraOdds({ force = false, silent = true } = {}) {
     }
     if (lastJraSim && appState.view === "race" && appState.activeRace?.race?.rid === targetRid) {
       renderJraEvFormationCard(lastJraSim);
-      renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
+      // Rebuilding the grid would remove the field being typed in. focusout flushes new odds.
+      if (!document.activeElement?.matches("#race-trifecta-grid input")) {
+        renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
+      } else if (jraOddsDetailCache.get(targetRid)?.detail !== shownDetail) {
+        viewDirty.race = true;
+      }
     }
     if (!silent) {
       const auto = activeJraAutoOdds();
@@ -701,7 +709,9 @@ async function refreshJraOdds({ force = false, silent = true } = {}) {
             ? "締切4分前の自動取得待ちです"
             : info.state === "imminent"
               ? "締切4分前オッズを取得・反映中です。まもなく表示されます"
-              : "このレースの締切4分前オッズは未配信です",
+              : activeJraOddsIndexRow()?.file
+                ? "締切4分前オッズを読み込めませんでした。時間をおいて再取得してください"
+                : "このレースの締切4分前オッズは未配信です",
         );
       }
     }
@@ -786,6 +796,9 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   });
   const blocks = buildExactFormations(ranked.items);
   const wakuByU = new Map(sim.race.horses.map(h => [h.u, h.w || 1]));
+  // An automatic check redraws the same race. Keep the blocks the user has opened.
+  const opened = new Set(lastEvFormationState?.race === sim.race
+    ? [...bodyEl.querySelectorAll("details[open] .ev-form-notation")].map(el => el.textContent) : []);
   lastEvFormationState = { blocks, ranked, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
 
   if (headingEl) {
@@ -894,6 +907,7 @@ function renderJraEvFormationCard(sim = lastJraSim) {
           <div class="ev-form-detail" data-ev-detail-slot></div>
         </details>`;
     }).join("")}</div>`;
+    if (opened.size) bodyEl.querySelectorAll("details").forEach((d, i) => { d.open = opened.has(blocks[i].display); });
   }
 
   card.hidden = false;
@@ -1348,7 +1362,7 @@ function renderRunnerTable(sim) {
                 const grTag = ["G1", "G2", "G3", "L"].includes(rn.gr) ? ` ${rn.gr}` : "";
                 const l3Tag = rn.l3 != null ? ` 3F${rn.l3.toFixed(1)}` : "";
                 const prefix = idx === 0 ? "前" : (idx === 1 ? "2" : "3");
-                return `<span class="run-chip ${finCls}" title="${esc(rn.d)} ${esc(rn.v)} ${esc(rn.nm)} (${rn.gr}) ${rn.f ?? "-"}着/${rn.n}頭">${prefix}:${rn.f ?? "-"}着 <span class="${isNar ? "run-chip-nar" : ""}">${esc(rn.v)}</span>${rn.dist || ""}${esc(rn.sf || "")}${esc(grTag)}${l3Tag}</span>`;
+                return `<span class="run-chip ${finCls}" title="${esc(rn.d)} ${esc(rn.v)} ${esc(rn.nm)} (${esc(rn.gr)}) ${rn.f ?? "-"}着/${rn.n}頭">${prefix}:${rn.f ?? "-"}着 <span class="${isNar ? "run-chip-nar" : ""}">${esc(rn.v)}</span>${rn.dist || ""}${esc(rn.sf || "")}${esc(grTag)}${l3Tag}</span>`;
               }).join("")}</div>`
             : "";
 
@@ -2462,13 +2476,14 @@ function readInitialUrl() {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem("turfrate_theme");
+  let saved = null;
+  try { saved = localStorage.getItem("turfrate_theme"); } catch { /* Storage may be disabled. */ }
   const dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
   applyTheme(dark);
   document.getElementById("theme-toggle").onclick = () => {
     const isDark = document.documentElement.getAttribute("data-theme") === "dark";
     applyTheme(!isDark);
-    localStorage.setItem("turfrate_theme", !isDark ? "dark" : "light");
+    try { localStorage.setItem("turfrate_theme", !isDark ? "dark" : "light"); } catch { /* Not saved. */ }
   };
 }
 
@@ -2527,7 +2542,7 @@ async function fetchAllPayloads(bustCache = false, { includeToday = true } = {})
       model.model_id !== data.meta?.model_id) {
     throw new Error("予測データの更新世代が一致しません");
   }
-  if (bustCache && TODAY && !today?.dates?.length) throw new Error("出馬表を取得できませんでした");
+  if (bustCache && (!today || (TODAY && !today.dates?.length))) throw new Error("出馬表を取得できませんでした");
   return { data, model, report, hist, today };
 }
 

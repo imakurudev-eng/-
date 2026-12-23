@@ -6,6 +6,7 @@ import {
   aggregateQuinellaProbs,
   extractRaceAutoOdds,
   fetchBoatOddsFeed,
+  isOlderFeed,
   oddsScheduleInfo,
   rankTopEvTrifectas,
   rankValueQuinellas,
@@ -207,4 +208,17 @@ test("fetchBoatOddsFeed resolves pinned SHA and falls back gracefully when api.g
   assert.equal(fb.revision, null);
   assert.equal(fb.feed.date, "2026-12-22");
   assert.ok(fallbackCalls[1].endsWith("/boat-odds/odds.json"));
+});
+
+test("a feed published before the one on display is recognised", () => {
+  const feed = (date, time) => ({ date, updated_at: `${date}T${time}+09:00`, races: {} });
+  const shown = feed("2026-12-20", "14:50:10");
+  assert.equal(isOlderFeed(shown, feed("2026-12-20", "14:44:00")), true);
+  assert.equal(isOlderFeed(shown, feed("2026-12-20", "14:50:10")), false);
+  assert.equal(isOlderFeed(shown, feed("2026-12-20", "14:58:00")), false);
+  assert.equal(isOlderFeed(shown, feed("2026-12-21", "08:00:00")), false);
+  assert.equal(isOlderFeed(feed("2026-12-21", "08:00:00"), shown), true);
+  assert.equal(isOlderFeed(null, shown), false);
+  // An unreadable time must not block updates.
+  assert.equal(isOlderFeed(shown, { ...shown, updated_at: null }), false);
 });

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta
 import gzip
+from http.client import HTTPException
 import itertools
 import json
 import os
@@ -20,6 +21,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from data_branch import push_odds
 from official import JST, write_json
 
 CARDS = Path("boatrace/data/today_races.json")
@@ -297,7 +299,7 @@ def _fetch_page(url: str, label: str, *, fetcher=None, now_fn=None) -> tuple[str
                 print(f"::warning::{label} HTTP {exc.code}", flush=True)
                 return None, clock_now()
             time.sleep(1.0)
-        except OSError as exc:
+        except (OSError, HTTPException) as exc:  # HTTPException: the reply was cut short.
             if attempt == 1:
                 print(f"::warning::{label} fetch failed: {exc}", flush=True)
                 return None, clock_now()
@@ -534,23 +536,14 @@ def publish(path: Path, feed: dict) -> bool:
     def git(*args, check=True):
         return subprocess.run(["git", "-C", str(path.parent), *args], check=check)
 
+    message = f"BOAT RACE T-4m odds {feed['date']} ({len(feed['races'])}R) [skip ci]"
     git("add", path.name)
     diff = git("diff", "--cached", "--quiet", check=False)
     if diff.returncode != 0:
-        git("commit", "-m", f"BOAT RACE T-4m odds {feed['date']} ({len(feed['races'])}R) [skip ci]")
-    push = git("push", "origin", "HEAD:refs/heads/boat-odds", check=False)
-    if push.returncode != 0:
-        # Retry once after rebasing in case of transient remote race or network blip.
-        time.sleep(2.0)
-        git("fetch", "origin", "boat-odds", check=False)
-        rebase = git("rebase", "origin/boat-odds", check=False)
-        if rebase.returncode != 0:
-            git("rebase", "--abort", check=False)
-            write_json(path, feed)
-        push = git("push", "origin", "HEAD:refs/heads/boat-odds", check=False)
-        if push.returncode != 0:
-            print("::warning::Failed to push boat-odds snapshot; will retry on next capture.", flush=True)
-            return False
+        git("commit", "-m", message)
+    if not push_odds(path.parent, "boat-odds", feed, message):
+        print("::warning::Failed to push boat-odds snapshot; will retry on next capture.", flush=True)
+        return False
     print(f"Published {path.name}: {len(feed['races'])} races ({gz_size:,} B gzip)", flush=True)
     return True
 

@@ -117,18 +117,36 @@ export async function recognizeScreenshot(file, roster, progress) {
     throw new Error("15 MB以下のPNG・JPEG・WebPなどの画像を選択してください。");
   }
   const image = await createImageBitmap(file);
-  let worker;
+  let worker, thread;
   try {
     const { default: { createWorker, OEM, PSM } } = await import(new URL("tesseract.esm.min.js", ASSETS).href);
-    worker = await createWorker("eng", OEM.LSTM_ONLY, {
-      corePath: ASSETS.href,
-      workerPath: new URL("worker.min.js", ASSETS).href,
-      langPath: ASSETS.href,
-      workerBlobURL: false,
-      logger: ({ status, progress: fraction }) => {
-        if (status === "recognizing text") progress(Math.round(fraction * 100));
-      },
-    });
+    // When start-up fails, tesseract.js can leave this call pending with its worker running.
+    // Keep a handle to the thread, and end the wait from the error report.
+    const NativeWorker = globalThis.Worker;
+    let fail;
+    const failed = new Promise((_, reject) => { fail = reject; });
+    globalThis.Worker = class extends NativeWorker {
+      constructor(...args) {
+        super(...args);
+        thread = this;
+      }
+    };
+    let starting;
+    try {
+      starting = createWorker("eng", OEM.LSTM_ONLY, {
+        corePath: ASSETS.href,
+        workerPath: new URL("worker.min.js", ASSETS).href,
+        langPath: ASSETS.href,
+        workerBlobURL: false,
+        logger: ({ status, progress: fraction }) => {
+          if (status === "recognizing text") progress(Math.round(fraction * 100));
+        },
+        errorHandler: fail,
+      });
+    } finally {
+      globalThis.Worker = NativeWorker;
+    }
+    worker = await Promise.race([starting, failed]);
     await worker.setParameters({
       tessedit_pageseg_mode: PSM.SPARSE_TEXT,
       tessedit_char_whitelist: "0123456789AB/,.-:| ",
@@ -152,5 +170,6 @@ export async function recognizeScreenshot(file, roster, progress) {
   } finally {
     image.close();
     if (worker) await worker.terminate();
+    else thread?.terminate();
   }
 }

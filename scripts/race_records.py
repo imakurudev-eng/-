@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 import gzip
 import hashlib
+from http.client import HTTPException
 import json
 import math
 import os
@@ -57,10 +58,13 @@ def checked_write(path, value):
 
 
 def url_bytes(url, headers=None):
-    with urlopen(Request(url, headers=headers or {}), timeout=15) as response:
-        if response.url != url:
-            raise ValueError(f"Unexpected redirect: {url}")
-        return response.read(12_000_001)
+    try:
+        with urlopen(Request(url, headers=headers or {}), timeout=15) as response:
+            if response.url != url:
+                raise ValueError(f"Unexpected redirect: {url}")
+            return response.read(12_000_001)
+    except HTTPException as exc:  # The reply was cut short. Callers treat it like any network failure.
+        raise OSError(f"{url}: {exc!r}") from exc
 
 
 def public_bytes(url):
