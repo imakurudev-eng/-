@@ -198,7 +198,8 @@ def evaluate_v7(db, ledger, config, today, *, require_receipt=True, protocol_sha
         }
         for d in sorted(target_days)
     }
-    metrics = {m: summary(d)[1] if d else {} for m, d in by_day.items()}
+    # Until the locked window closes, report coverage only: no v6/v7 comparison to act on early.
+    metrics = {m: summary(d)[1] if complete and d else {} for m, d in by_day.items()}
     n_pre = counts["pre"]["qualified"]
     n_live = counts["live"]["qualified"]
     status = decision(
@@ -229,7 +230,7 @@ def evaluate_v7(db, ledger, config, today, *, require_receipt=True, protocol_sha
         "daily_coverage": daily_coverage,
         "shortfall": shortfall,
         "metrics": metrics,
-        "risk": {m: risk_report(r) for m, r in risk.items()},
+        "risk": {m: risk_report(r) if complete else {} for m, r in risk.items()},
     }
 
 
@@ -262,6 +263,9 @@ def main():
         notes += f"\n\n除外レコード（未検証・時刻不備等）: {result['rejected_records']}"
     if sf["pre"] > 0 or sf["live"] > 0:
         notes += f"\n\n欠測時間帯 (JST): PRE={sf['missing_hours_jst']['pre']} / LIVE={sf['missing_hours_jst']['live']}"
+    if result["status"] == "collecting":
+        rows = [f"件数: PRE={result['counts']['pre'].get('qualified', 0)}R / "
+                f"LIVE={result['counts']['live'].get('qualified', 0)}R。成績は期間の終了後に表示する。"]
     job_summary("BOATRATE v7 前向き評価", notes + "\n\n" + "\n".join(rows))
 
 

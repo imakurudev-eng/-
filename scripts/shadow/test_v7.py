@@ -311,6 +311,16 @@ class V7Test(unittest.TestCase):
             self.assertEqual(res["rejected_records"].get("Missing server receipt timestamp"), 1)
             self.assertEqual(res["shortfall"]["mid_period_gap_days"], [(start_d + timedelta(days=5)).isoformat()])
             self.assertEqual(res["status"], "hold_mid_period_gap")
+            self.assertTrue(res["metrics"]["pre"] and res["metrics"]["live"] and res["risk"]["pre"])
+
+            # Before the window closes, or before its last results arrive, only coverage is reported.
+            interim = evaluate_v7(db, ledger, config, config["end"])
+            db.execute("DELETE FROM ingested WHERE race_date=?", (config["end"],))
+            for early in (interim, evaluate_v7(db, ledger, config, "2027-01-21")):
+                self.assertEqual(early["status"], "collecting")
+                self.assertEqual(early["counts"], res["counts"])
+                self.assertEqual(early["metrics"], {"pre": {}, "live": {}})
+                self.assertEqual(early["risk"], {"pre": {}, "live": {}})
 
         # Also check decision() direct gates: <30 days, missing results, missing race day.
         pre = {m: dict(lo=-.001, hi=.001, delta=0, alt=.01)
