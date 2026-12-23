@@ -7,6 +7,7 @@ import {
   extractRaceAutoOdds,
   fetchBoatOddsFeed,
   isOlderFeed,
+  isProvisionalOdds,
   oddsScheduleInfo,
   rankTopEvTrifectas,
   rankValueQuinellas,
@@ -170,7 +171,7 @@ test("oddsScheduleInfo transitions cleanly across upcoming, imminent, captured, 
 
   const sImminent = oddsScheduleInfo(active, null, Date.parse("2026-12-22T08:31:10+09:00"));
   assert.equal(sImminent.state, "imminent");
-  assert.equal(sImminent.nextPollMs, 10000);
+  assert.equal(sImminent.nextPollMs, 20000);
 
   const sCaptured = oddsScheduleInfo(
     active,
@@ -184,6 +185,56 @@ test("oddsScheduleInfo transitions cleanly across upcoming, imminent, captured, 
   const sClosed = oddsScheduleInfo(active, null, Date.parse("2026-12-22T08:40:00+09:00"));
   assert.equal(sClosed.state, "closed");
   assert.equal(sClosed.nextPollMs, null);
+});
+
+test("polling waits for T-235s, then checks every 20 seconds, then every 45 seconds", () => {
+  const active = { date: "2026-12-22", jcd: "23", race: { rno: 1, deadline: "08:35" } };
+  const deadline = Date.parse("2026-12-22T08:35:00+09:00");
+  const at = lead => {
+    const { state, nextPollMs } = oddsScheduleInfo(active, null, deadline - lead * 1000);
+    return [state, nextPollMs];
+  };
+  assert.deepEqual(at(6 * 3600), ["upcoming", 3600000]);
+  assert.deepEqual(at(295), ["upcoming", 60000]);
+  assert.deepEqual(at(236), ["upcoming", 5000]);
+  assert.deepEqual(at(235), ["imminent", 20000]);
+  assert.deepEqual(at(180), ["imminent", 20000]);
+  assert.deepEqual(at(179), ["imminent", 45000]);
+  assert.deepEqual(at(-90), ["imminent", 45000]);
+  assert.deepEqual(at(-91), ["closed", null]);
+});
+
+test("odds taken before a postponement stay on display while polling follows the new deadline", () => {
+  // The race page still shows the old deadline; the feed carries the postponed one.
+  const active = { date: "2026-12-22", jcd: "23", race: { rno: 1, deadline: "08:35" } };
+  const meta = leadSec => ({
+    deadline: "08:55", oddsUpdated: "08:31", fetchedAt: "2026-12-22T08:31:05+09:00", leadSec, count: 120,
+  });
+  const at = (clock, leadSec = 1435) => oddsScheduleInfo(active, meta(leadSec), Date.parse(`2026-12-22T${clock}+09:00`));
+
+  const waiting = at("08:31:05");
+  assert.equal(waiting.state, "upcoming");
+  assert.match(waiting.badge, /仮オッズ/);
+  assert.match(waiting.message, /仮オッズ.*締切予定 08:55.*120\/120通り.*08:51頃/);
+  assert.equal(waiting.nextPollMs, (20 * 60) * 1000);
+
+  // Later than T+90s of the old deadline, but not of the new one.
+  assert.deepEqual([at("08:40:00").state, at("08:40:00").nextPollMs], ["upcoming", 665000]);
+  assert.deepEqual([at("08:51:10").state, at("08:51:10").nextPollMs], ["imminent", 20000]);
+  assert.deepEqual([at("08:53:00").state, at("08:53:00").nextPollMs], ["imminent", 45000]);
+  const missed = at("08:57:00");
+  assert.deepEqual([missed.state, missed.nextPollMs], ["closed", null]);
+  assert.match(missed.badge, /仮オッズ/);
+
+  // Regular odds end the polling, as do those of an older feed without lead_sec.
+  for (const leadSec of [270, 235, 15, null]) {
+    const regular = at("08:51:20", leadSec);
+    assert.deepEqual([regular.state, regular.nextPollMs], ["captured", null], String(leadSec));
+    assert.doesNotMatch(regular.badge + regular.message, /仮/);
+    assert.equal(isProvisionalOdds(meta(leadSec)), false);
+  }
+  assert.equal(isProvisionalOdds(meta(271)), true);
+  assert.equal(isProvisionalOdds(null), false);
 });
 
 test("fetchBoatOddsFeed resolves pinned SHA and falls back gracefully when api.github.com fails", async () => {
@@ -219,6 +270,19 @@ test("a feed published before the one on display is recognised", () => {
   assert.equal(isOlderFeed(shown, feed("2026-12-21", "08:00:00")), false);
   assert.equal(isOlderFeed(feed("2026-12-21", "08:00:00"), shown), true);
   assert.equal(isOlderFeed(null, shown), false);
-  // An unreadable time must not block updates.
-  assert.equal(isOlderFeed(shown, { ...shown, updated_at: null }), false);
+  assert.equal(isOlderFeed(shown, null), false);
+  // A copy without a readable time never replaces one that has it, and never blocks one that has it.
+  const untimed = { ...shown, updated_at: null };
+  assert.equal(isOlderFeed(shown, untimed), true);
+  assert.equal(isOlderFeed(shown, { ...shown, updated_at: "?" }), true);
+  assert.equal(isOlderFeed(untimed, shown), false);
+  assert.equal(isOlderFeed(untimed, untimed), false);
+  // Two versions published within the same second differ by their races.
+  const holding = (feed, ...keys) => ({ ...feed, races: Object.fromEntries(keys.map(key => [key, {}])) });
+  for (const feed of [shown, untimed]) {
+    assert.equal(isOlderFeed(holding(feed, "23-1", "23-2"), holding(feed, "23-1")), true);
+    assert.equal(isOlderFeed(holding(feed, "23-1"), holding(feed, "23-1", "23-2")), false);
+    assert.equal(isOlderFeed(holding(feed, "23-1"), holding(feed, "23-1")), false);
+  }
+  assert.equal(isOlderFeed(holding(shown, "23-1", "23-2"), holding({ ...shown, updated_at: "2026-12-20T14:58:00+09:00" }, "23-1")), false);
 });

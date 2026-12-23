@@ -43,7 +43,12 @@ function formatJstClock(isoOrMs) {
 export function isOlderFeed(current, next) {
   if (!current || !next) return false;
   if (current.date !== next.date) return next.date < current.date;
-  return Date.parse(next.updated_at) < Date.parse(current.updated_at);
+  const shown = Date.parse(current.updated_at);
+  const incoming = Date.parse(next.updated_at);
+  // A copy without a readable time never replaces one that has it.
+  if (Number.isFinite(shown) !== Number.isFinite(incoming)) return Number.isFinite(shown);
+  if (Number.isFinite(shown) && shown !== incoming) return incoming < shown;
+  return Object.keys(next.races || {}).length < Object.keys(current.races || {}).length;
 }
 
 export async function fetchBoatOddsFeed(request = fetch) {
@@ -264,6 +269,11 @@ export function rankValueQuinellas(
   };
 }
 
+// Odds taken before a postponed deadline moved. The collector takes them again at the new T-4min.
+export function isProvisionalOdds(autoMeta) {
+  return autoMeta?.leadSec != null && autoMeta.leadSec > 270;
+}
+
 export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
   if (!activeRace?.race) {
     return { state: "manual", badge: "手入力", message: "各買い目の発売オッズを入力すると期待値順に上位10通りを表示します。", nextPollMs: null };
@@ -275,10 +285,26 @@ export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
     if (fetchedClock) bits.push(`${fetchedClock} JST取得`);
     if (autoMeta.oddsUpdated) bits.push(`公式更新 ${autoMeta.oddsUpdated}`);
     if (dlStr) bits.push(`締切予定 ${dlStr}`);
+    const taken = `${bits.join(" · ")}（${autoMeta.count}/120通り）`;
+    if (isProvisionalOdds(autoMeta)) {
+      // Keep the odds on display, and wait for the regular ones by the postponed deadline.
+      const wait = oddsScheduleInfo({ ...activeRace, race: { ...activeRace.race, deadline: dlStr } }, null, nowMs);
+      const outlook = wait.state === "upcoming"
+        ? `締切約4分前（${formatJstClock(Date.parse(`${activeRace.date}T${dlStr}:00+09:00`) - 240 * 1000)}頃）に自動で再取得します`
+        : wait.state === "imminent"
+          ? "締切4分前オッズの反映待ちです。自動で再確認します"
+          : "締切4分前オッズの記録はありません";
+      return {
+        state: wait.state,
+        badge: wait.state === "closed" ? "繰下げ前の仮オッズ" : "仮オッズ（再取得待ち）",
+        message: `締切繰下げ前の仮オッズ：${taken}。${outlook}。`,
+        nextPollMs: wait.nextPollMs,
+      };
+    }
     return {
       state: "captured",
       badge: "締切4分前オッズ",
-      message: `${bits.join(" · ")}（${autoMeta.count}/120通り）`,
+      message: taken,
       nextPollMs: null,
     };
   }
@@ -296,9 +322,9 @@ export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
   const leadSec = (dlMs - nowMs) / 1000;
   const targetClock = formatJstClock(dlMs - 240 * 1000);
 
-  if (leadSec > 270) {
-    // Wake ~10s after T-4min (T-230s) so the collector commit has landed.
-    const nextPollMs = Math.max(15000, Math.min(dlMs - 230 * 1000 - nowMs, 3600 * 1000));
+  if (leadSec > 235) {
+    // The collector commit lands a few seconds after T-4min.
+    const nextPollMs = Math.max(5000, Math.min(dlMs - 235 * 1000 - nowMs, 3600 * 1000));
     return {
       state: "upcoming",
       badge: `${targetClock}頃 自動取得`,
@@ -311,7 +337,8 @@ export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
       state: "imminent",
       badge: "4分前オッズ取得中",
       message: `締切4分前オッズ（${targetClock}頃）を取得・反映待ちです。自動で再確認します。`,
-      nextPollMs: 10000,
+      // Each check costs one of the 60 GitHub API calls an hour. Slow down once the usual arrival has passed.
+      nextPollMs: leadSec >= 180 ? 20000 : 45000,
     };
   }
   return {

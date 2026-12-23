@@ -125,6 +125,8 @@ export async function recognizeScreenshot(file, roster, progress) {
     const NativeWorker = globalThis.Worker;
     let fail;
     const failed = new Promise((_, reject) => { fail = reject; });
+    // Either promise may still reject when the other has settled the wait.
+    failed.catch(() => {});
     globalThis.Worker = class extends NativeWorker {
       constructor(...args) {
         super(...args);
@@ -146,6 +148,7 @@ export async function recognizeScreenshot(file, roster, progress) {
     } finally {
       globalThis.Worker = NativeWorker;
     }
+    starting.catch(() => {});
     worker = await Promise.race([starting, failed]);
     await worker.setParameters({
       tessedit_pageseg_mode: PSM.SPARSE_TEXT,

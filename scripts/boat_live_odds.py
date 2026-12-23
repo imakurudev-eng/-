@@ -37,8 +37,8 @@ TARGET_LEAD_SEC = 240   # Capture at T-4 minutes before scheduled deadline.
 EARLY_WINDOW_SEC = 270  # Begin capture window at T-4m30s (handles burst overlap).
 MIN_LEAD_SEC = 15       # Never publish post-close odds as T-4min snapshot.
 REQUEST_PAUSE_SEC = 0.6
-RETRY_COOLDOWN_SEC = 30
-MAX_FAILED_ATTEMPTS = 3
+RETRY_COOLDOWN_SEC = 45  # Five attempts 45 seconds apart cover T-240s to T-60s.
+MAX_FAILED_ATTEMPTS = 5
 DEFAULT_MAX_HOURS = 5.2
 MAX_SLEEP_SEC = 60
 
@@ -345,14 +345,14 @@ def build_race_cards(program: dict, day: str) -> list[dict]:
 
 
 def sync_shifted_deadlines(day: str, cards: list[dict], feed: dict) -> None:
-    """Restore any delayed race deadlines already recorded in feed across window handoffs."""
+    """Restore any delayed or advanced race deadlines already recorded in feed across window handoffs."""
     races = feed.get("races") if isinstance(feed, dict) else None
     if not isinstance(races, dict):
         return
     for card in cards:
         prev = races.get(card["key"])
         prev_dl = _norm_clock(prev.get("deadline")) if isinstance(prev, dict) else None
-        if prev_dl and deadline_dt(day, prev_dl) > deadline_dt(day, card["deadline"]):
+        if prev_dl and deadline_dt(day, prev_dl) != deadline_dt(day, card["deadline"]):
             card["deadline"] = prev_dl
 
 

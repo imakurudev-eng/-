@@ -36,7 +36,12 @@ export function effectiveDeadlineClock(date, startTime, explicitDeadline = null)
 export function isOlderFeed(current, next) {
   if (!current || !next) return false;
   if (current.date !== next.date) return next.date < current.date;
-  return Date.parse(next.updated_at) < Date.parse(current.updated_at);
+  const shown = Date.parse(current.updated_at);
+  const incoming = Date.parse(next.updated_at);
+  // A copy without a readable time never replaces one that has it.
+  if (Number.isFinite(shown) !== Number.isFinite(incoming)) return Number.isFinite(shown);
+  if (Number.isFinite(shown) && shown !== incoming) return incoming < shown;
+  return Object.keys(next.races || {}).length < Object.keys(current.races || {}).length;
 }
 
 export async function fetchJraOddsIndex(request = fetch) {
@@ -718,9 +723,9 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
   const leadSec = (dlMs - nowMs) / 1000;
   const targetClock = formatJstClock(dlMs - 240 * 1000);
 
-  if (leadSec > 270) {
-    // Wake ~10s after T-4m so the collector commit has landed on jra-odds.
-    const nextPollMs = Math.max(15000, Math.min(dlMs - 230 * 1000 - nowMs, 3600 * 1000));
+  if (leadSec > 235) {
+    // The collector commit lands on jra-odds a few seconds after T-4m.
+    const nextPollMs = Math.max(5000, Math.min(dlMs - 235 * 1000 - nowMs, 3600 * 1000));
     return {
       state: "upcoming",
       badge: "締切4分前に自動取得",
@@ -733,7 +738,8 @@ export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Da
       state: "imminent",
       badge: "4分前オッズ取得中",
       message: `締切予定 ${dlClock} の約4分前（${targetClock}頃）オッズを取得・反映待ちです。自動で再確認します。`,
-      nextPollMs: 10000,
+      // Each check costs one of the 60 GitHub API calls an hour. Slow down once the usual arrival has passed.
+      nextPollMs: leadSec >= 180 ? 20000 : 45000,
     };
   }
   return {

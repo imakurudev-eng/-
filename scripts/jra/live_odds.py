@@ -22,7 +22,7 @@ import unicodedata
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fetch_jra as jra
-from data_branch import push_odds
+from data_branch import push_odds, timestamp
 from official import write_json
 
 CARDS = Path("jra/data/today_races.json")
@@ -399,6 +399,25 @@ def build_race_cards(program: dict | None, day: str) -> list[dict]:
     return cards
 
 
+def sync_shifted_deadlines(day: str, cards: list[dict], feed: dict) -> None:
+    """Restore start times and deadlines which an earlier window saw change, delayed or advanced."""
+    races = feed.get("races") or {}
+    shifts = feed.get("shifted_deadlines") or {}
+    for card in cards:
+        row, shift = races.get(card["rid"]) or {}, shifts.get(card["rid"]) or {}
+        # Of a capture and a noted change, the later one saw the later official page.
+        newer = timestamp(shift.get("updated_at")) > timestamp(row.get("fetched_at"))
+        noted = shift if newer or not row else row
+        start, deadline = _norm_clock(noted.get("start_time")), _norm_clock(noted.get("deadline"))
+        if not start or not deadline or (start, deadline) == (card["start_time"], card["deadline"]):
+            continue
+        # A captured row does not say whether its deadline was announced or derived from the start time.
+        derived = deadline == effective_deadline(day, start)
+        card["explicit_deadline"] = _norm_clock(noted.get("explicit_deadline")) or (None if derived else deadline)
+        card["start_time"] = start
+        card["deadline"] = deadline
+
+
 def load_program(day: str, path: Path = CARDS) -> dict | None:
     local = json.loads(path.read_bytes()) if path.is_file() else None
     if local and (local.get("days") or {}).get(day):
@@ -572,7 +591,10 @@ def capture_due_races(
             continue
 
         eff_start = parsed["start_time"] or card["start_time"]
-        eff_explicit = parsed["explicit_deadline"] or card.get("explicit_deadline")
+        eff_explicit = parsed["explicit_deadline"]
+        # The deadline on the racecard belongs to the start time on the racecard.
+        if not eff_explicit and eff_start == card["start_time"]:
+            eff_explicit = card.get("explicit_deadline")
         eff_deadline = effective_deadline(day, eff_start, eff_explicit)
         eff_dl = deadline_dt(day, eff_deadline)
 
@@ -582,6 +604,13 @@ def capture_due_races(
             card["start_time"] = eff_start
             card["explicit_deadline"] = eff_explicit
             card["deadline"] = eff_deadline
+            # The next window starts from the racecard again. Leave it a note until the odds are captured.
+            feed.setdefault("shifted_deadlines", {})[rid] = {
+                "start_time": eff_start,
+                "explicit_deadline": eff_explicit,
+                "deadline": eff_deadline,
+                "updated_at": fetched.isoformat(timespec="seconds"),
+            }
 
         lead_sec = round((eff_dl - fetched).total_seconds())
         if lead_sec > EARLY_WINDOW_SEC:
@@ -638,6 +667,10 @@ def capture_due_races(
 
         feed["races"][rid] = summary
         feed["updated_at"] = fetched_iso
+        shifts = feed.get("shifted_deadlines") or {}
+        shifts.pop(rid, None)
+        if not shifts:
+            feed.pop("shifted_deadlines", None)
         race_details[rid] = detail
         if failures is not None:
             failures.pop(rid, None)
@@ -807,6 +840,7 @@ def main():
         print(f"No JRA races scheduled for {day}. Exiting cleanly.", flush=True)
         write_github_output("finished", "true")
         return
+    sync_shifted_deadlines(day, cards, feed)
 
     if not args.once and now_start.hour < 6:
         print(f"Before 06:00 JST on {day}; deferring continuous watch to morning window.", flush=True)
@@ -825,7 +859,9 @@ def main():
         now = datetime.now(jra.JST)
         if any(due_for_capture(deadline_dt(day, c["deadline"]), now, feed["races"].get(c["rid"]), c["deadline"]) for c in cards):
             details: dict[str, dict] = {}
-            if capture_due_races(day, cards, cnames, feed, details):
+            shifts = dict(feed.get("shifted_deadlines") or {})
+            captured = capture_due_races(day, cards, cnames, feed, details)
+            if captured or (feed.get("shifted_deadlines") or {}) != shifts:
                 publish(args.publish, feed, details)
         else:
             probe = next((c for c in cards if not c.get("result") and deadline_dt(day, c["deadline"]) > now), cards[0])
@@ -844,8 +880,9 @@ def main():
     stop = time.monotonic() + args.max_hours * 3600
     while time.monotonic() < stop:
         details = {}
+        shifts = dict(feed.get("shifted_deadlines") or {})
         captured = capture_due_races(day, cards, cnames, feed, details, failures=failures)
-        if captured or pending_push:
+        if captured or pending_push or (feed.get("shifted_deadlines") or {}) != shifts:
             pub_status: dict = {}
             publish(args.publish, feed, details, force_push=pending_push, status_out=pub_status)
             pending_push = not pub_status.get("pushed", True)

@@ -10,7 +10,7 @@ import {
   isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
-} from "./live-odds.mjs?v=20261223-1";
+} from "./live-odds.mjs?v=20261223-2";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261220-2";

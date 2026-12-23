@@ -1,7 +1,7 @@
 """Unit tests for scripts/jra/live_odds.py (JRA T-3m official 3連単 odds collector)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import gzip
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_jra as jra
+import data_branch
 import live_odds as lo
 
 
@@ -341,6 +342,94 @@ class JraLiveOddsTests(unittest.TestCase):
         self.assertEqual(feed["races"][card["rid"]]["odds_updated"], "15:45")
         self.assertEqual(details[card["rid"]]["t"][0], 255)
 
+    def test_deadline_on_the_racecard_does_not_outlive_its_start_time(self):
+        day = "2026-12-20"
+        for start, announced, expected in (("15:50", None, "15:49"), ("15:50", "15:48", "15:48"), ("15:40", None, "15:38")):
+            with self.subTest(start=start, announced=announced):
+                card = make_card(day=day, start_time="15:40", explicit_deadline="15:38")
+                html, cname = make_jra_odds_html(day=day, start_time=start, explicit_deadline=announced, odds_updated="15:34")
+                feed = {"date": day, "updated_at": None, "races": {}}
+                now = datetime.fromisoformat(f"{day}T15:34:00+09:00")
+                with patch("builtins.print"):
+                    count = lo.capture_due_races(day, [card], {card["rid"]: cname}, feed, {}, now_fn=lambda: now,
+                                                 requester=lambda *a, **k: html, pause=0.0)
+                self.assertEqual(card["deadline"], expected)
+                self.assertEqual(count, int(start == "15:40"))
+
+    def test_sync_restores_delayed_and_advanced_races(self):
+        day = "2026-12-20"
+        cards = [make_card(day=day, rno=rno, start_time="15:40", explicit_deadline=explicit)
+                 for rno, explicit in ((1, "15:38"), (2, None), (3, "15:38"), (4, None), (5, None))]
+        rids = [card["rid"] for card in cards]
+        stamp = f"{day}T15:3%d:00+09:00"
+        feed = {
+            "date": day,
+            "shifted_deadlines": {
+                rids[0]: {"start_time": "15:50", "explicit_deadline": None, "deadline": "15:49", "updated_at": stamp % 4},
+                rids[1]: {"start_time": "15:35", "explicit_deadline": "15:33", "deadline": "15:33", "updated_at": stamp % 0},
+                rids[3]: {"start_time": "15:50", "explicit_deadline": None, "deadline": "15:49", "updated_at": stamp % 1},
+            },
+            "races": {
+                rids[2]: {"start_time": "15:36", "deadline": "15:35", "fetched_at": stamp % 1, "lead_sec": 235},
+                rids[3]: {"start_time": "15:38", "deadline": "15:37", "fetched_at": stamp % 3, "lead_sec": 235},
+            },
+        }
+        lo.sync_shifted_deadlines(day, cards, feed)
+        self.assertEqual([(c["start_time"], c["explicit_deadline"], c["deadline"]) for c in cards], [
+            ("15:50", None, "15:49"), ("15:35", "15:33", "15:33"), ("15:36", None, "15:35"),
+            ("15:38", None, "15:37"), ("15:40", None, "15:39")])
+
+    def test_delay_survives_the_change_of_window(self):
+        """Window 1 ends between the notice of a delay and the new T-4min. Window 2 must capture the race."""
+        day = "2026-12-20"
+        program_card = make_card(day=day, start_time="15:40")
+        rid = program_card["rid"]
+        delayed, cname = make_jra_odds_html(day=day, start_time="15:50", odds_updated="15:35")
+
+        class Clock:
+            now = datetime.fromisoformat(f"{day}T15:34:30+09:00")
+
+        def sleep(seconds):
+            Clock.now += timedelta(seconds=seconds)
+
+        published = []
+
+        def watch(folder, hours):
+            real = lo.publish
+
+            def publish(target, feed, details, **options):
+                real(target, feed, details, git_push=False, status_out=options.get("status_out"))
+                published.append((json.loads((target / "odds.json").read_bytes()), sorted(details)))
+
+            with patch.object(lo, "datetime", wraps=datetime) as clock, \
+                    patch.object(lo.time, "sleep", side_effect=sleep), \
+                    patch.object(lo.time, "monotonic", side_effect=lambda: Clock.now.timestamp()), \
+                    patch.object(lo, "load_program", return_value={}), \
+                    patch.object(lo, "build_race_cards", side_effect=lambda *_: [dict(program_card)]), \
+                    patch.object(lo, "discover_odds3t_cnames", return_value={rid: cname}), \
+                    patch.object(lo.jra, "jra_request", return_value=delayed), \
+                    patch.object(lo, "publish", side_effect=publish), \
+                    patch.object(lo, "write_github_output") as output, \
+                    patch.object(sys, "argv", ["live_odds.py", "--publish", str(folder), "--max-hours", str(hours)]), \
+                    patch("builtins.print"):
+                clock.now.side_effect = lambda _tz=None: Clock.now
+                lo.main()
+            return output.call_args.args
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(watch(Path(tmp), 4 / 60), ("finished", "false"))
+            self.assertEqual(len(published), 1)  # The note is sent once, without any odds.
+            note, details = published[0]
+            self.assertEqual((note["races"], details), ({}, []))
+            self.assertEqual({k: v for k, v in note["shifted_deadlines"][rid].items() if k != "updated_at"},
+                             {"start_time": "15:50", "explicit_deadline": None, "deadline": "15:49"})
+            self.assertEqual(watch(Path(tmp), 1), ("finished", "true"))
+        feed, details = published[-1]
+        self.assertEqual((len(published), details), (2, [rid]))
+        self.assertEqual(feed["races"][rid]["deadline"], "15:49")
+        self.assertIn(feed["races"][rid]["lead_sec"], range(240, 271))
+        self.assertNotIn("shifted_deadlines", feed)
+
     def test_36_full_gate_18h_races_stay_far_below_500kib_gzip_and_prune_stale(self):
         rng = random.Random(20261220)
         day = "2026-12-20"
@@ -426,6 +515,85 @@ class JraLiveOddsTests(unittest.TestCase):
             self.assertEqual(sorted(races), ["202609050601", "202609050602", "202609050603"])
             marks = [json.loads(git(remote, "show", f"jra-odds:odds/{rid}.json"))["mark"] for rid in sorted(races)]
             self.assertEqual(marks, ["two", "one", "two"])
+
+    def test_interrupted_merge_does_not_bring_back_an_old_detail_file(self):
+        day, rid = "2026-12-20", "202609050601"
+
+        def git(folder, *args):
+            return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True,
+                                  encoding="utf-8").stdout
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            remote = root / "remote.git"
+            git(root, "init", "-q", "--bare", "-b", "jra-odds", str(remote))
+            git(root, "init", "-q", "-b", "jra-odds", str(root / "seed"))
+            identity = ("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false")
+            git(root / "seed", *identity, "commit", "-q", "--allow-empty", "-m", "seed")
+            git(root / "seed", "push", "-q", str(remote), "jra-odds")
+            feeds = {}
+            for name, clock in (("late", "10:01:00"), ("early", "10:00:00")):
+                git(root, "clone", "-q", str(remote), str(root / name))
+                for key, value in (("user.name", "test"), ("user.email", "test@example.com"), ("commit.gpgsign", "false")):
+                    git(root / name, "config", key, value)
+                feeds[name] = {"date": day, "races": {rid: {"fetched_at": f"{day}T{clock}+09:00"}}}
+            real = data_branch.git
+            failed = []
+
+            def fail_once(folder, *args, **options):
+                if args[0] == "reset" and not failed:
+                    failed.append(args)
+                    return subprocess.CompletedProcess(args, 124, b"", b"")
+                return real(folder, *args, **options)
+
+            with patch("time.sleep"), patch("builtins.print"), patch("data_branch.git", side_effect=fail_once):
+                status = {}
+                lo.publish(root / "late", feeds["late"], {rid: {"mark": "late"}}, status_out=status)
+                self.assertTrue(status["pushed"])
+                lo.publish(root / "early", feeds["early"], {rid: {"mark": "early"}}, status_out=status)
+                self.assertFalse(status["pushed"])
+                lo.publish(root / "early", feeds["early"], {}, force_push=True, status_out=status)
+                self.assertTrue(status["pushed"])
+            self.assertEqual(json.loads(git(remote, "show", "jra-odds:odds.json"))["races"], feeds["late"]["races"])
+            self.assertEqual(json.loads(git(remote, "show", f"jra-odds:odds/{rid}.json")), {"mark": "late"})
+
+    def test_merge_keeps_delays_until_the_race_is_captured(self):
+        day = "2026-12-20"
+
+        def note(deadline, clock):
+            return {"start_time": deadline, "explicit_deadline": None, "deadline": deadline,
+                    "updated_at": f"{day}T{clock}+09:00"}
+
+        def row(deadline, clock, lead):
+            return {"deadline": deadline, "fetched_at": f"{day}T{clock}+09:00", "lead_sec": lead}
+
+        mine = {"date": day, "updated_at": None, "races": {"r3": row("15:49", "15:45:00", 240)},
+                "shifted_deadlines": {"r1": note("15:49", "15:35:00"), "r2": note("15:49", "15:35:00")}}
+        theirs = {"date": day, "updated_at": None,
+                  "races": {"r4": row("15:20", "15:16:00", 240), "r5": row("15:30", "15:27:00", 180)},
+                  "shifted_deadlines": {"r2": note("15:55", "15:45:00"), "r3": note("15:49", "15:35:00"),
+                                        "r4": note("15:40", "15:18:00"), "r5": note("15:33", "15:20:00")}}
+        before = json.dumps(mine)
+        merged, taken = data_branch.merge(mine, theirs)
+        self.assertEqual(json.dumps(mine), before)
+        self.assertEqual(taken, {"r4", "r5"})
+        # r3 is captured for the noted deadline and r5 after the note. r4 moved again after its capture.
+        self.assertEqual({rid: shift["deadline"] for rid, shift in merged["shifted_deadlines"].items()},
+                         {"r1": "15:49", "r2": "15:55", "r4": "15:40"})
+        mine["shifted_deadlines"] = {"r3": note("15:49", "15:35:00")}
+        self.assertNotIn("shifted_deadlines", data_branch.merge(mine, {"races": {}})[0])
+
+    def test_push_that_hangs_is_tried_again(self):
+        hang = subprocess.TimeoutExpired("git push", 90)
+        with patch("data_branch.subprocess.run", side_effect=[hang, None]) as run, \
+                patch("time.sleep") as pause, patch("builtins.print"):
+            data_branch.push_commit(Path("unused"), "jra-weights")
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list], [90, 90])
+        self.assertEqual(pause.call_count, 1)
+        with patch("data_branch.subprocess.run", side_effect=[hang] * 3) as run, \
+                patch("time.sleep"), patch("builtins.print"), self.assertRaises(subprocess.TimeoutExpired):
+            data_branch.push_commit(Path("unused"), "jra-weights")
+        self.assertEqual(run.call_count, 3)
 
     def test_failure_backoff_and_closed_terminal_prevent_rate_block_spin(self):
         day = "2026-06-05"

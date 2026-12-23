@@ -23,8 +23,16 @@ from playwright.sync_api import sync_playwright
 CORS = {"access-control-allow-origin": "*"}
 HIDE = """v => { Object.defineProperty(document, "hidden", { configurable: true, get: () => v });
   document.dispatchEvent(new Event("visibilitychange")); }"""
+FOREGROUND = """v => { Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+  window.dispatchEvent(v === "pageshow" ? new PageTransitionEvent(v, { persisted: true }) : new Event(v)); }"""
 BLOCK_STORAGE = """Object.defineProperty(window, "localStorage", { configurable: true,
   get() { throw new DOMException("denied", "SecurityError"); } });"""
+# The page clock moves by leaps, which would time out every request under way.
+NO_TIMEOUT = "AbortSignal.timeout = () => new AbortController().signal;"
+# Any decodable picture will do where recognition never starts.
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+# Until 180 seconds before the deadline the odds are checked every 20 seconds, then every 45 seconds.
+FIRST_CHECK, NEXT_CHECK = 20_500, 45_500
 
 
 class Server(http.server.SimpleHTTPRequestHandler):
@@ -70,6 +78,11 @@ def until(page, ready, message, timeout=8):
     raise AssertionError(message)
 
 
+def settle(page):
+    """Wait for the odds check under way. A timer that runs out meanwhile joins it instead of starting another."""
+    until(page, lambda: not page.evaluate("harness.busy()"), "an odds check never ends")
+
+
 class Checks:
     def __init__(self, browser, site, url, race_json):
         self.browser, self.site, self.url = browser, site, url
@@ -79,6 +92,7 @@ class Checks:
         page = self.browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, timezone_id="Asia/Tokyo")
         page.set_default_timeout(12000)
         page.clock.install(time=now)
+        page.add_init_script(NO_TIMEOUT)
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         remote = Remote()
@@ -99,13 +113,14 @@ class Checks:
         venue, race = max(((v, r) for v, rows in data["days"][day].items() for r in rows),
                           key=lambda x: (len(x[1]["horses"]), x[1]["time"]))
         start = datetime.fromisoformat(f"{day}T{race['time']}:00+09:00")
-        # Three minutes before betting closes, while the odds are awaited.
-        return data, day, venue, race, start - timedelta(minutes=4)
+        # 220 seconds before betting closes, while the odds are awaited.
+        return data, day, venue, race, start - timedelta(minutes=4, seconds=40)
 
     def jra(self, *, now=None, init=None, today=None):
         data, day, venue, race, imminent = self.jra_day()
         page, remote, errors = self.open("jra", now or imminent, """
-          window.harness = { state: appState, index: () => jraOddsIndex, held: () => pendingToday ?? null };""", init=init)
+          window.harness = { state: appState, index: () => jraOddsIndex, held: () => pendingToday ?? null,
+            busy: () => !!jraOddsIndexInFlight || jraOddsDetailInFlight.size > 0 };""", init=init)
         page.route("**/data/today_races.json*", today or (lambda r: r.fulfill(json=data)))
         return page, remote, errors, data, day, venue, race
 
@@ -115,6 +130,7 @@ class Checks:
         page.locator("#today-race-buttons button", has_text=f"{race['rno']}R").first.click()
         page.wait_for_function("rid => harness.state.activeRace?.race?.rid === rid", arg=race["rid"])
         page.wait_for_selector("#race-trifecta-grid input")
+        settle(page)
 
     def jra_selectors_recover(self):
         failed = []
@@ -156,11 +172,11 @@ class Checks:
         key = field.get_attribute("data-ticket-key")
         field.focus()
         page.keyboard.type("12")
-        for _ in range(2):
+        for wait in (FIRST_CHECK, NEXT_CHECK):
             before = remote.polls("jra-odds")
-            page.clock.run_for(10_500)
+            page.clock.run_for(wait)
             until(page, lambda: remote.polls("jra-odds") > before, "odds polling stopped while typing")
-            page.wait_for_timeout(150)
+            settle(page)
         page.keyboard.type("3")
         assert page.evaluate("document.activeElement?.dataset?.ticketKey ?? null") == key, "odds poll removed the focus"
         assert page.locator(f'[data-ticket-key="{key}"]').first.input_value() == "123"
@@ -173,7 +189,7 @@ class Checks:
         self.pick_jra(page, venue, race)
         page.locator("#race-trifecta-grid input").first.focus()
         self.jra_odds(remote, day, venue, race)
-        page.clock.run_for(10_500)
+        page.clock.run_for(FIRST_CHECK)
         page.wait_for_function("document.getElementById('jra-ev-odds-badge').textContent.includes('取得済')")
         page.evaluate("document.activeElement.blur()")
         page.clock.run_for(200)
@@ -201,9 +217,9 @@ class Checks:
         page.locator("details.ev-form-block summary").first.click()
         until(page, lambda: page.locator("details.ev-form-block[open] .ev-ticket-row").count(), "the block did not open")
         before = remote.polls("jra-odds")
-        page.clock.run_for(10_500)
+        page.clock.run_for(FIRST_CHECK)
         until(page, lambda: remote.polls("jra-odds") > before, "odds polling stopped")
-        page.wait_for_timeout(200)
+        settle(page)
         assert page.locator("details.ev-form-block[open] .ev-ticket-row").count(), "the odds check closed the opened block"
         return page, errors
 
@@ -232,6 +248,29 @@ class Checks:
         until(page, lambda: remote.polls("jra-odds") > before and page.locator("#jra-refresh-odds-btn").is_enabled(),
               "odds refresh did not finish")
         assert race["rid"] in page.evaluate("Object.keys(harness.index().races)"), "an older index replaced the newer one"
+        return page, errors
+
+    def jra_index_without_a_time_is_ignored(self):
+        page, remote, errors, _, day, venue, race = self.jra()
+        self.jra_odds(remote, day, venue, race)
+        page.goto(self.url + "jra/#race")
+        self.pick_jra(page, venue, race)
+        page.wait_for_function("harness.index()?.races")
+
+        def refresh(letter, stamp, races):
+            remote.rev = letter * 40
+            remote.pinned["odds.json"] = {"date": day, "updated_at": stamp, "races": races}
+            before = remote.polls("jra-odds")
+            page.click("#jra-refresh-odds-btn")
+            until(page, lambda: remote.polls("jra-odds") > before and page.locator("#jra-refresh-odds-btn").is_enabled(),
+                  "odds refresh did not finish")
+            return page.evaluate("Object.keys(harness.index().races)")
+
+        shown = remote.pinned["odds.json"]
+        assert race["rid"] in refresh("c", None, {}), "an index without a time erased the odds"
+        assert race["rid"] in refresh("d", shown["updated_at"], {}), "a poorer index of the same second erased the odds"
+        assert "202600000000" in refresh("e", f"{day}T23:00:00+09:00", {**shown["races"], "202600000000": {}}), \
+            "a newer index was refused"
         return page, errors
 
     def jra_storage_blocked(self):
@@ -270,7 +309,8 @@ class Checks:
             if int(number) >= 10:
                 race["result"] = None
         page, remote, errors = self.open("boatrace", datetime.fromisoformat(now), """
-          window.harness = { active: () => ACTIVE_RACE, feed: () => BOAT_ODDS_FEED, sim: () => lastBoatSim };""", init=init)
+          window.harness = { active: () => ACTIVE_RACE, feed: () => BOAT_ODDS_FEED, sim: () => lastBoatSim,
+            busy: () => !!boatOddsFetchInFlight };""", init=init)
         page.route("**/branches/gh-pages*", lambda r: r.fulfill(json={"commit": {
             "sha": "b" * 40, "commit": {"committer": {"date": "2026-12-20T05:45:00Z"}}}}, headers=CORS))
         page.route("**/boatraceopenapi/api/*/docs/v1/**", lambda r: r.fulfill(json=raw, headers=CORS))
@@ -281,13 +321,14 @@ class Checks:
         page.locator("#today-race-buttons button").nth(number - 1).click()
         page.wait_for_function("n => harness.active()?.race?.rno === n && harness.sim()", arg=number)
         page.wait_for_selector("#race-trifecta-grid input")
+        settle(page)
 
     @staticmethod
-    def boat_odds(raw, number, stamp):
+    def boat_odds(raw, number, stamp, *, deadline="14:54", lead_sec=230):
         racers = raw["programs"]["stadiums"]["2"]["races"][str(number)]["racers"]
         return {"date": "2026-12-20", "updated_at": stamp, "races": {f"02-{number}": {
             "venue": "02", "number": number, "ids": [racers[str(i)]["number"] for i in range(1, 7)],
-            "deadline": "14:54", "odds_updated": "14:50", "fetched_at": stamp, "lead_sec": 230, "scratched": [],
+            "deadline": deadline, "odds_updated": stamp[11:16], "fetched_at": stamp, "lead_sec": lead_sec, "scratched": [],
             "trifecta": [10.0 + i for i in range(120)], "quinella": [3.0 + i for i in range(15)]}}}
 
     def boat_typing_survives_poll(self):
@@ -298,11 +339,11 @@ class Checks:
         key = field.get_attribute("data-ev-key")
         field.focus()
         page.keyboard.type("12")
-        for _ in range(2):
+        for wait in (FIRST_CHECK, NEXT_CHECK):
             before = remote.polls("boat-odds")
-            page.clock.run_for(10_500)
+            page.clock.run_for(wait)
             until(page, lambda: remote.polls("boat-odds") > before, "odds polling stopped while typing")
-            page.wait_for_timeout(150)
+            settle(page)
         page.keyboard.type("3")
         assert page.evaluate("document.activeElement?.dataset?.evKey ?? null") == key, "odds poll removed the focus"
         assert page.locator(f'#race-trifecta-grid [data-ev-key="{key}"]').input_value() == "123"
@@ -314,7 +355,7 @@ class Checks:
         self.pick_boat(page)
         page.locator("#race-trifecta-grid input").first.focus()
         remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")
-        page.clock.run_for(10_500)
+        page.clock.run_for(FIRST_CHECK)
         page.wait_for_selector("#ev-top10-grid .src-pill.is-api")
         page.evaluate("document.activeElement.blur()")
         page.clock.run_for(200)
@@ -337,19 +378,156 @@ class Checks:
         assert page.locator("#race-trifecta-grid .src-pill.is-api").count(), "an older feed erased the odds on display"
         return page, errors
 
+    def boat_feed_without_a_time_is_ignored(self):
+        page, remote, errors, raw = self.boat()
+        remote.pinned["odds.json"] = shown = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        page.wait_for_selector("#race-trifecta-grid .src-pill.is-api")
+
+        def refresh(letter, feed):
+            remote.rev = letter * 40
+            remote.pinned["odds.json"] = feed
+            before = remote.polls("boat-odds")
+            page.click("#refresh-odds-btn")
+            until(page, lambda: remote.polls("boat-odds") > before and page.locator("#refresh-odds-btn").is_enabled(),
+                  "odds refresh did not finish")
+            page.wait_for_timeout(100)
+            assert page.locator("#race-trifecta-grid .src-pill.is-api").count(), "the odds on display were erased"
+            return page.evaluate("harness.feed().updated_at")
+
+        refresh("c", {**shown, "updated_at": None, "races": {}})
+        refresh("d", {**shown, "races": {}})
+        assert refresh("e", {**shown, "updated_at": "2026-12-20T14:50:30+09:00"}) == "2026-12-20T14:50:30+09:00", \
+            "a newer feed was refused"
+        return page, errors
+
+    def boat_provisional_odds_are_replaced(self):
+        """The deadline moved by 16 minutes after the odds had been taken. The race page still shows the old one."""
+        page, remote, errors, raw = self.boat()
+        remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00", deadline="15:10", lead_sec=1190)
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        grids = "#ev-top10-grid", "#ev-quinella-grid", "#race-trifecta-grid"
+        for grid in grids:
+            page.wait_for_selector(f"{grid} .src-pill.is-missing:text-is('仮')")
+            assert not page.locator(f"{grid} .src-pill.is-api").count(), f"provisional odds are shown as final in {grid}"
+        assert "仮オッズ" in page.locator("#ev-top10-badge").inner_text()
+        assert "15:06" in page.locator("#ev-top10-status").inner_text()
+        # A field in use holds back the racecard check every three minutes, which reads the odds as well.
+        page.locator("#trifecta-head-filter").focus()
+        before = remote.polls("boat-odds")
+        page.clock.run_for(14 * 60_000)
+        page.wait_for_timeout(150)
+        assert remote.polls("boat-odds") == before, "the odds are checked long before they are due"
+        remote.rev = "c" * 40
+        remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T15:06:02+09:00", deadline="15:10", lead_sec=238)
+        page.clock.run_for(2 * 60_000)
+        for grid in grids[:2]:
+            until(page, lambda: page.locator(f"{grid} .src-pill.is-api").count(), f"the regular odds did not reach {grid}", 3)
+        assert "仮" not in page.locator("#race-ev-top10-card").inner_text()
+        settle(page)
+        before = remote.polls("boat-odds")
+        page.clock.run_for(3 * NEXT_CHECK)
+        page.wait_for_timeout(150)
+        assert remote.polls("boat-odds") == before, "polling goes on after the regular odds"
+        page.evaluate("document.activeElement.blur()")
+        page.clock.run_for(200)
+        page.wait_for_selector("#race-trifecta-grid .src-pill.is-api")
+        assert not page.locator("#race-trifecta-grid .src-pill.is-missing").count()
+        return page, errors
+
+    def boat_day_without_races_is_cleared(self):
+        page, remote, errors, raw = self.boat()
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        page.locator("#race-trifecta-grid input").first.fill("77")
+        slots = page.evaluate("[...document.querySelectorAll('.quick-exh-name')].map(e => e.textContent)")
+        blank = """() => !harness.sim() && !harness.active()
+          && ["race-ev-top10-card", "race-forecast-summary", "race-tactics-panel", "preview-mode-btn", "ticket-coverage",
+              "scratch-mode-btn", "today-race-summary", "race-result-review"].every(id => document.getElementById(id).hidden)
+          && !document.querySelector("#race-trifecta-grid > *, #race-exacta-grid > *, #race-table-wrap table")
+          && document.querySelector("#race-table-wrap .scratch-banner")?.textContent.includes("非開催")
+          && document.getElementById("race-model-mode").textContent.includes("手入力")"""
+
+        def choose(day):
+            page.fill("#today-date", day)
+            page.dispatch_event("#today-date", "change")
+            until(page, lambda: page.locator("#today-refresh-btn").is_enabled(), "the racecard check did not finish")
+
+        choose("2026-12-25")
+        until(page, lambda: page.evaluate(blank), "an earlier forecast stays on a day without races", 4)
+        assert page.evaluate("[...document.querySelectorAll('.quick-exh-name')].map(e => e.textContent)") == slots
+        assert page.locator("#race-slots > *").count() == 6
+        before = remote.polls("boat-odds")
+        page.clock.run_for(2 * NEXT_CHECK)
+        page.click("#nav-stadiums")
+        page.click("#nav-race")
+        page.wait_for_timeout(300)
+        assert page.evaluate(blank), "a change of tab brought the earlier forecast back"
+        assert remote.polls("boat-odds") == before, "odds are checked without a race"
+
+        # Any of the six slots starts a forecast from manual input, which a repeated check must not erase.
+        page.click("#race-editor > summary")
+        page.fill("#quick-exh-1", "6.70")
+        page.clock.run_for(1000)
+        until(page, lambda: page.evaluate("!!harness.sim()"), "manual input does not bring a forecast back", 5)
+        assert page.locator("#race-trifecta-grid .combo-item").count()
+        assert not page.locator("#race-table-wrap .scratch-banner").count()
+        assert not page.locator("#race-trifecta-grid .src-pill").count(), "odds of the earlier race are still in use"
+        page.click("#today-refresh-btn")
+        until(page, lambda: page.locator("#today-refresh-btn").is_enabled(), "the racecard check did not finish")
+        assert page.evaluate("!!harness.sim()") and page.locator("#quick-exh-1").input_value() == "6.70", \
+            "a repeated check erased the manual forecast"
+
+        # Another day without races starts afresh, and a day with races works as before.
+        choose("2026-12-26")
+        until(page, lambda: page.evaluate(blank), "a manual forecast stays on another day without races", 4)
+        remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")
+        choose("2026-12-20")
+        self.pick_boat(page)
+        until(page, lambda: page.locator("#race-trifecta-grid .src-pill.is-api").count(), "the odds did not return", 5)
+        assert page.locator("#race-trifecta-grid input").first.input_value() == "77", "the odds typed for this race are lost"
+        assert not page.locator("#race-table-wrap .scratch-banner").count()
+        assert page.locator("#race-ev-top10-card").is_visible() and page.locator("#race-forecast-summary").is_visible()
+        return page, errors
+
     def boat_poll_resumes_after_background(self):
         page, remote, errors, _ = self.boat()
         page.goto(self.url + "boatrace/#compare")
         self.pick_boat(page)
-        page.clock.run_for(10_500)
+        page.clock.run_for(FIRST_CHECK)
         until(page, lambda: remote.polls("boat-odds") > 0, "polling never started")
-        page.wait_for_timeout(150)
+        settle(page)
         page.evaluate(HIDE, True)
-        page.clock.run_for(12_000)
-        hidden = remote.polls("boat-odds")
+        shown = remote.polls("boat-odds")
+        page.clock.run_for(2 * NEXT_CHECK)
+        page.wait_for_timeout(150)
+        assert remote.polls("boat-odds") == shown, "a hidden page keeps checking the odds"
         page.evaluate(HIDE, False)
-        page.clock.run_for(12_000)
-        until(page, lambda: remote.polls("boat-odds") > hidden, "odds polling did not resume in the foreground", 3)
+        until(page, lambda: remote.polls("boat-odds") > shown, "the return to the foreground did not check the odds", 3)
+        settle(page)
+        caught_up = remote.polls("boat-odds")
+        page.clock.run_for(NEXT_CHECK)
+        until(page, lambda: remote.polls("boat-odds") > caught_up, "odds polling did not resume in the foreground", 3)
+        return page, errors
+
+    def boat_poll_resumes_without_a_visibility_event(self):
+        """A page restored by the back button, or a phone that is online again, checks at once and keeps checking."""
+        for event in ("pageshow", "online"):
+            page, remote, errors, _ = self.boat()
+            page.goto(self.url + "boatrace/#compare")
+            self.pick_boat(page)
+            until(page, lambda: page.locator("#today-refresh-btn").is_enabled(), "the racecard was not loaded")
+            page.evaluate(HIDE, True)
+            before = remote.polls("boat-odds")
+            page.evaluate(FOREGROUND, event)
+            until(page, lambda: remote.polls("boat-odds") > before, f"{event} did not check the odds", 3)
+            settle(page)
+            before = remote.polls("boat-odds")
+            page.clock.run_for(NEXT_CHECK)
+            until(page, lambda: remote.polls("boat-odds") > before, f"odds polling did not resume after {event}", 3)
+            assert not errors, errors
         return page, errors
 
     def boat_poll_resumes_after_tab_change(self):
@@ -358,9 +536,13 @@ class Checks:
         self.pick_boat(page)
         page.click("#nav-stadiums")
         page.clock.run_for(20_000)
+        before = remote.polls("boat-odds")
         page.click("#nav-race")
+        # The return checks at once. Let that check end before the odds are published for the next one.
+        until(page, lambda: remote.polls("boat-odds") > before, "the return to the tab did not check the odds", 3)
+        settle(page)
         remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")
-        page.clock.run_for(20_000)
+        page.clock.run_for(NEXT_CHECK)
         until(page, lambda: page.locator("#race-trifecta-grid .src-pill.is-api").count(),
               "odds polling did not resume after a tab change", 3)
         return page, errors
@@ -372,7 +554,7 @@ class Checks:
         self.pick_boat(page)
         held = []
         page.route("**/commits/boat-odds", lambda r: held.append(r))
-        page.clock.run_for(10_500)
+        page.clock.run_for(FIRST_CHECK)
         until(page, lambda: held, "the automatic check did not start")
         page.evaluate("document.getElementById('toast').textContent = ''")
         page.click("#refresh-odds-btn")
@@ -409,6 +591,22 @@ class Checks:
         assert page.locator("#race-trifecta-grid input").count()
         return page, errors
 
+    def boat_ocr_reports_one_failure_once(self):
+        """tesseract.js may report an error and then throw. The report must not end up as an unhandled rejection."""
+        page, _, errors, _ = self.boat()
+        page.route("**/ocr-assets/tesseract.esm.min.js", lambda r: r.fulfill(content_type="text/javascript", body="""
+          export default { OEM: {}, PSM: {}, createWorker(language, mode, { errorHandler }) {
+            errorHandler("the worker reported an error");
+            throw new Error("the worker did not start");
+          } };"""))
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        page.set_input_files("#race-screenshot", {"name": "card.png", "mimeType": "image/png", "buffer": base64.b64decode(PIXEL)})
+        until(page, lambda: "読み取れませんでした" in page.locator("#race-screenshot-status").text_content(),
+              "a failed reading never ends", 6)
+        page.wait_for_timeout(300)
+        return page, errors
+
     def boat_ocr_failure_is_released(self):
         """tesseract.js reports neither success nor failure when its language file is missing."""
         page, _, errors, _ = self.boat()
@@ -416,10 +614,8 @@ class Checks:
         page.goto(self.url + "boatrace/#compare")
         self.pick_boat(page)
         page.evaluate("document.getElementById('race-editor').open = true")
-        # Any decodable picture will do. Recognition never starts.
-        pixel = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
         page.set_input_files("#race-screenshot", {"name": "card.png", "mimeType": "image/png",
-                                                  "buffer": base64.b64decode(pixel)})
+                                                  "buffer": base64.b64decode(PIXEL)})
         until(page, lambda: page.workers, "the OCR worker did not start")
         until(page, lambda: page.locator("#race-screenshot").is_enabled(), "a failed reading never ends", 6)
         status = page.locator("#race-screenshot-status").text_content()

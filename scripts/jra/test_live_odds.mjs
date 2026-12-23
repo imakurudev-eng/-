@@ -376,16 +376,31 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   assert.equal(effectiveDeadlineClock("2026-12-20", "15:40"), "15:39");
   assert.equal(effectiveDeadlineClock("2026-12-20", "15:40", "15:35"), "15:35");
 
-  // 15:20 JST -> upcoming (19m before 15:39 deadline), wakes near T-230s
+  // 15:20 JST -> upcoming (19m before 15:39 deadline), wakes at T-235s
   const up = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:20:00+09:00"));
   assert.equal(up.state, "upcoming");
   assert.match(up.message, /15:39.*15:35頃/);
   assert.ok(up.nextPollMs > 0);
 
-  // 15:35:10 JST -> imminent, polls every 10s
+  // 15:35:10 JST -> imminent, polls every 20s
   const imm = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:35:10+09:00"));
   assert.equal(imm.state, "imminent");
-  assert.equal(imm.nextPollMs, 10000);
+  assert.equal(imm.nextPollMs, 20000);
+
+  // Up to T-235s one timer, down to T-180s every 20s, until 90s after the deadline every 45s
+  const deadline = Date.parse("2026-12-20T15:39:00+09:00");
+  const at = lead => {
+    const { state, nextPollMs } = jraOddsScheduleInfo(active, null, null, deadline - lead * 1000);
+    return [state, nextPollMs];
+  };
+  assert.deepEqual(at(6 * 3600), ["upcoming", 3600000]);
+  assert.deepEqual(at(295), ["upcoming", 60000]);
+  assert.deepEqual(at(236), ["upcoming", 5000]);
+  assert.deepEqual(at(235), ["imminent", 20000]);
+  assert.deepEqual(at(180), ["imminent", 20000]);
+  assert.deepEqual(at(179), ["imminent", 45000]);
+  assert.deepEqual(at(-90), ["imminent", 45000]);
+  assert.deepEqual(at(-91), ["closed", null]);
 
   // 15:42 JST -> closed, no poll
   const cls = jraOddsScheduleInfo(active, null, null, Date.parse("2026-12-20T15:42:00+09:00"));
@@ -404,6 +419,21 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   assert.equal(isOlderFeed(feedAt("2026-12-20", "15:35:00"), feedAt("2026-12-26", "09:00:00")), false);
   assert.equal(isOlderFeed(feedAt("2026-12-26", "09:00:00"), feedAt("2026-12-20", "15:35:00")), true);
   assert.equal(isOlderFeed(null, feedAt("2026-12-20", "15:35:00")), false);
+  assert.equal(isOlderFeed(feedAt("2026-12-20", "15:35:00"), null), false);
+  // A copy without a readable time never replaces one that has it, and never blocks one that has it.
+  const timed = feedAt("2026-12-20", "15:35:00");
+  const untimed = { ...timed, updated_at: null };
+  assert.equal(isOlderFeed(timed, untimed), true);
+  assert.equal(isOlderFeed(untimed, timed), false);
+  assert.equal(isOlderFeed(untimed, untimed), false);
+  // Two versions published within the same second differ by their races.
+  for (const feed of [timed, untimed]) {
+    const one = { ...feed, races: { 202609050601: {} } };
+    const two = { ...feed, races: { 202609050601: {}, 202609050602: {} } };
+    assert.equal(isOlderFeed(two, one), true);
+    assert.equal(isOlderFeed(one, two), false);
+    assert.equal(isOlderFeed(two, two), false);
+  }
 
   // Captured -> shows fetched time & stops polling
   const cap = jraOddsScheduleInfo(active, null, {

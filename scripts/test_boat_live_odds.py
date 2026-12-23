@@ -1,5 +1,6 @@
 """Unit tests for BOAT RACE T-4min official 3連単 & 2連複 odds collector."""
 from datetime import datetime
+import gzip
 import http.server
 import itertools
 import json
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import boat_live_odds
+import data_branch
 from boat_live_odds import (
     ORDERS,
     QUINELLA_ORDERS,
@@ -234,21 +236,35 @@ class BoatLiveOddsTest(unittest.TestCase):
             calls += 1
             return None
 
-        t0 = datetime.fromisoformat("2026-12-22T08:32:00+09:00")
-        capture_due_races(day, cards, feed, now_fn=lambda: t0, fetcher=failing_fetch, pause=0, failures=failures)
+        def attempt(clock):
+            now = datetime.fromisoformat(f"2026-12-22T{clock}+09:00")
+            capture_due_races(day, cards, feed, now_fn=lambda: now, fetcher=failing_fetch, pause=0, failures=failures)
+            return next_wait_seconds(day, cards, feed, now, failures)
+
+        # Five attempts, 45 seconds apart, cover T-240s to T-60s.
+        self.assertAlmostEqual(attempt("08:31:00"), 45.0, delta=0.5)
         self.assertEqual(calls, 1)
-        # Immediately after failure, next_wait_seconds backs off by 30s and capture_due_races skips within cooldown.
-        self.assertAlmostEqual(next_wait_seconds(day, cards, feed, t0, failures), 30.0, delta=0.5)
-        t_soon = datetime.fromisoformat("2026-12-22T08:32:10+09:00")
-        capture_due_races(day, cards, feed, now_fn=lambda: t_soon, fetcher=failing_fetch, pause=0, failures=failures)
-        self.assertEqual(calls, 1)
-        # After cooldown elapses twice more (total 3 failed attempts), race is dropped from wait queue.
-        t1 = datetime.fromisoformat("2026-12-22T08:32:31+09:00")
-        capture_due_races(day, cards, feed, now_fn=lambda: t1, fetcher=failing_fetch, pause=0, failures=failures)
-        t2 = datetime.fromisoformat("2026-12-22T08:33:02+09:00")
-        capture_due_races(day, cards, feed, now_fn=lambda: t2, fetcher=failing_fetch, pause=0, failures=failures)
-        self.assertEqual(calls, 3)
-        self.assertIsNone(next_wait_seconds(day, cards, feed, t2, failures))
+        self.assertAlmostEqual(attempt("08:31:44"), 1.0, delta=0.5)
+        self.assertEqual(calls, 1)  # Still cooling down.
+        for number, clock in enumerate(("08:31:45", "08:32:30", "08:33:15"), 2):
+            self.assertAlmostEqual(attempt(clock), 45.0, delta=0.5)
+            self.assertEqual(calls, number)
+        self.assertIsNone(attempt("08:34:00"))  # The fifth failure drops the race from the queue.
+        self.assertEqual(calls, 5)
+        self.assertIsNone(attempt("08:34:45"))
+        self.assertEqual(calls, 5)
+
+    def test_outage_of_two_minutes_does_not_lose_the_race(self):
+        day = "2026-12-22"
+        names = ["岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力", "田頭虎親", "廣瀬真也"]
+        program = {"date": day, "venues": {"23": [[1, "08:35", "一般", [[i, 4000 + i, n] for i, n in enumerate(names, 1)]]]}}
+        cards = build_race_cards(program, day)
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        failures = {}
+        for clock, page in (("08:31:00", None), ("08:31:45", None), ("08:32:30", None), ("08:33:15", _sample_odds_html())):
+            now = datetime.fromisoformat(f"{day}T{clock}+09:00")
+            capture_due_races(day, cards, feed, now_fn=lambda: now, fetcher=lambda _u: page, pause=0, failures=failures)
+        self.assertEqual(feed["races"]["23-1"]["lead_sec"], 105)
 
     def test_parse_odds2f_handles_15_pairs_commas_zeros_and_scratches(self):
         names = ("岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力良", "田頭虎親", "廣瀬真也")
@@ -308,6 +324,17 @@ class BoatLiveOddsTest(unittest.TestCase):
         delayed_feed = {"date": day, "races": {"23-1": {"deadline": "08:50", "lead_sec": 900}}}
         sync_shifted_deadlines(day, fresh_cards, delayed_feed)
         self.assertEqual(fresh_cards[0]["deadline"], "08:50")
+
+    def test_advanced_deadline_is_kept_by_the_next_window(self):
+        day = "2026-12-22"
+        boats = [[i, 4000 + i, f"選手{i}"] for i in range(1, 7)]
+        cards = build_race_cards({"date": day, "venues": {"23": [[1, "08:36", "一般", boats], [2, "09:06", "一般", boats]]}}, day)
+        feed = {"date": day, "races": {"23-1": {"deadline": "08:35", "lead_sec": 170}, "23-2": {"deadline": "09:06"}}}
+        sync_shifted_deadlines(day, cards, feed)
+        self.assertEqual([card["deadline"] for card in cards], ["08:35", "09:06"])
+        # Captured for that deadline already, so the next window does not fetch it again.
+        now = datetime.fromisoformat(f"{day}T08:32:20+09:00")
+        self.assertFalse(due_for_capture(deadline_dt(day, "08:35"), now, feed["races"]["23-1"], cards[0]["deadline"]))
 
 
 def _sample_odds2tf_html(
@@ -435,6 +462,115 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(self.git(self.root / "remote.git", "rev-list", "--count", "boat-odds").strip(), "3")
         feed["races"]["v02-4"] = {"fetched_at": f"{day}T11:30:00+09:00", "mark": "two"}
         self.assertTrue(self.publish(two, feed))
+
+    def diverge(self):
+        """Two runs hold different races and only the first one has reached the branch."""
+        one, two = self.clone("one"), self.clone("two")
+        day = "2026-12-23"
+        first = self.feed(day, v02_1=("11:05:00", "one"))
+        first["updated_at"] = f"{day}T11:05:00+09:00"
+        self.assertTrue(self.publish(one, first))
+        second = self.feed(day, v02_2=("11:00:00", "two"))
+        second["updated_at"] = f"{day}T11:00:00+09:00"
+        return two, second
+
+    def git_stub(self, command, outcome):
+        """Let one git command fail or time out. Everything else runs for real."""
+        real = subprocess.run
+        seen = []
+
+        def run(args, **options):
+            if args[0] == "git" and args[3] == command:
+                seen.append(command)
+                if outcome == "timeout":
+                    raise subprocess.TimeoutExpired(args, options.get("timeout"))
+                return subprocess.CompletedProcess(args, 128, b"", b"")
+            return real(args, **options)
+
+        return patch("data_branch.subprocess.run", side_effect=run), seen
+
+    def test_merged_feed_carries_the_newest_time(self):
+        two, feed = self.diverge()
+        self.assertTrue(self.publish(two, feed))
+        self.assertEqual(self.published()["updated_at"], "2026-12-23T11:05:00+09:00")
+        self.assertEqual(feed["updated_at"], "2026-12-23T11:05:00+09:00")
+        # The time of a capture counts when neither feed has one, whatever its offset.
+        rows = {"date": "2026-12-23", "updated_at": None, "races": {
+            "a": {"fetched_at": "2026-12-23T11:06:00+09:00"}, "b": {"fetched_at": "2026-12-23T02:07:00+00:00"}}}
+        merged, _ = data_branch.merge({"date": "2026-12-23", "updated_at": None, "races": {}}, rows)
+        self.assertEqual(merged["updated_at"], "2026-12-23T02:07:00+00:00")
+
+    def test_unreadable_remote_is_never_replaced(self):
+        for outcome in ("error", "timeout"):
+            with self.subTest(outcome):
+                self.setUp()
+                two, feed = self.diverge()
+                before = self.git(self.root / "remote.git", "rev-parse", "boat-odds")
+                stub, seen = self.git_stub("show", outcome)
+                with stub:
+                    self.assertFalse(self.publish(two, feed))
+                self.assertEqual(seen, ["show"])
+                self.assertEqual(set(feed["races"]), {"v02-2"})
+                self.assertEqual(self.git(self.root / "remote.git", "rev-parse", "boat-odds"), before)
+                # The next capture sends both.
+                self.assertTrue(self.publish(two, feed))
+                self.assertEqual(set(self.published()["races"]), {"v02-1", "v02-2"})
+
+    def test_damaged_remote_index_is_never_replaced(self):
+        for text in ('{"date":"2026-12-23","races":{"v02', '{"date":"2026-12-23"}', "[]"):
+            with self.subTest(text):
+                self.setUp()
+                one, two = self.clone("one"), self.clone("two")
+                (one / "odds.json").write_text(text, encoding="utf-8")
+                self.git(one, "commit", "-qam", "damaged")
+                self.git(one, "push", "-q", "origin", "boat-odds")
+                self.assertFalse(self.publish(two, self.feed("2026-12-23", v02_2=("11:00:00", "two"))))
+                self.assertEqual(self.git(self.root / "remote.git", "show", "boat-odds:odds.json"), text)
+
+    def test_branch_without_an_index_is_filled(self):
+        one, two = self.clone("one"), self.clone("two")
+        self.git(one, "rm", "-q", "odds.json")
+        self.git(one, "commit", "-qm", "empty")
+        self.git(one, "push", "-q", "origin", "boat-odds")
+        self.assertTrue(self.publish(two, self.feed("2026-12-23", v02_2=("11:00:00", "two"))))
+        self.assertEqual(set(self.published()["races"]), {"v02-2"})
+
+    def test_failed_step_of_the_merge_neither_stops_the_watch_nor_loses_races(self):
+        for command in ("fetch", "reset", "add", "commit"):
+            for outcome in ("error", "timeout"):
+                with self.subTest(command=command, outcome=outcome):
+                    self.setUp()
+                    two, feed = self.diverge()
+                    # The regular commit of the run itself comes first. Only the merge fails.
+                    self.git(two, "commit", "-q", "--allow-empty", "-m", "local")
+                    before = self.git(self.root / "remote.git", "rev-parse", "boat-odds")
+                    stub, seen = self.git_stub(command, outcome)
+                    with stub, patch("time.sleep"), patch("builtins.print"):
+                        self.assertFalse(data_branch.push_odds(two, "boat-odds", feed, "merge"))
+                    self.assertEqual(seen, [command])
+                    self.assertEqual(self.git(self.root / "remote.git", "rev-parse", "boat-odds"), before)
+                    self.assertTrue(self.publish(two, feed))
+                    self.assertEqual(set(self.published()["races"]), {"v02-1", "v02-2"})
+
+    def test_killed_git_leaves_no_lock(self):
+        folder = self.clone("one")
+        lock = folder / ".git" / "index.lock"
+        lock.touch()
+        stub, _ = self.git_stub("reset", "timeout")
+        with stub, patch("builtins.print"):
+            self.assertEqual(data_branch.git(folder, "reset", "--hard").returncode, 124)
+        self.assertFalse(lock.exists())
+
+    def test_merged_index_over_the_size_limit_is_not_sent(self):
+        two, feed = self.diverge()
+        before = self.git(self.root / "remote.git", "rev-parse", "boat-odds")
+        one_race = len(gzip.compress(json.dumps(feed, separators=(",", ":")).encode(), mtime=0))
+        with patch("data_branch.MAX_GZIP_BYTES", one_race + 5):
+            self.assertFalse(self.publish(two, feed))
+        self.assertEqual(set(feed["races"]), {"v02-2"})
+        self.assertEqual(json.loads((two / "odds.json").read_bytes()), feed)
+        self.assertEqual(self.git(self.root / "remote.git", "rev-parse", "boat-odds"), before)
+        self.assertEqual(data_branch.MAX_GZIP_BYTES, 500 * 1024)
 
     def test_newer_day_is_not_replaced(self):
         one, two = self.clone("one"), self.clone("two")
