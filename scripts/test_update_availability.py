@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -8,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import fetch_results_and_programs as boat
 import official
+import today_card
 from jra import fetch_jra as jra
 
 
@@ -35,6 +38,93 @@ class ProgramRecoveryTests(unittest.TestCase):
         self.assertEqual(action(folder, day), "current")
         self.assertEqual(action(folder, "2026-12-21"), "program")
         self.assertEqual(action(folder, prev), "blocked")
+
+
+class TodayCardTests(unittest.TestCase):
+    """The evening run publishes the day's program through a real clone and the real push script."""
+    DAY = "2026-12-24"
+
+    def git(self, where, *args):
+        return subprocess.run(["git", *args], cwd=where, check=True, capture_output=True, text=True).stdout.strip()
+
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin, self.clone = folder / "origin.git", folder / "clone"
+        self.git(folder, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.git(folder, "clone", "-q", str(self.origin), str(self.clone))
+        self.configure(self.clone)
+        data = self.clone / "boatrace/data"
+        data.mkdir(parents=True)
+        for name in ("model_params", "racer_features", "local_course_counts"):
+            (data / (name + ".json")).write_text(json.dumps({"as_of": "2026-12-23"}))
+        (data / "local_affinity.json").write_text(json.dumps({"_as_of": "2026-12-23"}))
+        (data / "boatrace_data.json").write_text(json.dumps({"meta": {"to": "2026-12-23"}}))
+        self.card(data, "2026-12-23")
+        scripts = self.clone / "scripts"
+        (scripts / "shadow").mkdir(parents=True)
+        shutil.copy(Path(today_card.__file__).with_name("push_data.sh"), scripts)
+        (scripts / "check_web_size.py").write_text("")
+        # The stub counts its calls and stays pending until `ready_at`.
+        (scripts / "fetch_results_and_programs.py").write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "n = Path('.work/calls'); n.parent.mkdir(exist_ok=True)\n"
+            "k = int(n.read_text()) + 1 if n.exists() else 1; n.write_text(str(k))\n"
+            "if k < int(Path('.work/ready_at').read_text()): sys.exit(75)\n"
+            "out = Path(sys.argv[3]); out.parent.mkdir(exist_ok=True)\n"
+            f"out.write_text(json.dumps({{'date': '{self.DAY}', 'fetched_at': 'x', 'venues': {{'01': [[1]]}}}}))\n")
+        (scripts / "shadow/export_board.py").write_text(
+            "import sys\nfrom pathlib import Path\nd = Path(sys.argv[2])\n"
+            "(d / 'program_scores.json').write_bytes((d / 'today_races.json').read_bytes())\n")
+        (self.clone / ".gitignore").write_text(".work\n")
+        self.git(self.clone, "add", ".")
+        self.git(self.clone, "commit", "-qm", "evening")
+        self.git(self.clone, "push", "-q", "origin", "HEAD:main")
+        (self.clone / ".work").mkdir()
+        self.enterContext(patch.object(today_card, "ROOT", self.clone))
+        self.pauses = self.enterContext(patch.object(today_card.time, "sleep"))
+
+    def configure(self, where):
+        self.git(where, "config", "user.name", "t")
+        self.git(where, "config", "user.email", "t@example.com")
+        self.git(where, "config", "commit.gpgsign", "false")
+
+    def card(self, data, day):
+        for name in ("today_races", "program_scores"):
+            (data / (name + ".json")).write_text(json.dumps({"date": day, "fetched_at": "x", "venues": {"01": [[1]]}}))
+
+    def published(self):
+        return [json.loads(self.git(self.origin, "show", f"main:boatrace/data/{name}.json"))["date"]
+                for name in ("today_races", "program_scores")]
+
+    def test_program_and_scores_are_pushed_together_after_a_short_wait(self):
+        (self.clone / ".work/ready_at").write_text("3")
+        self.assertTrue(today_card.publish(self.DAY))
+        self.assertEqual(self.published(), [self.DAY, self.DAY])
+        self.assertEqual(self.pauses.call_count, 2)
+
+    def test_pending_program_leaves_the_previous_publication(self):
+        (self.clone / ".work/ready_at").write_text("9")
+        before = self.git(self.origin, "rev-parse", "main")
+        self.assertFalse(today_card.publish(self.DAY))
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
+        self.assertEqual((self.clone / ".work/calls").read_text(), "4")
+
+    def test_program_published_meanwhile_is_left_alone(self):
+        other = self.clone.with_name("other")
+        self.git(other.parent, "clone", "-q", str(self.origin), str(other))
+        self.configure(other)
+        self.card(other / "boatrace/data", self.DAY)
+        self.git(other, "commit", "-qam", "morning")
+        self.git(other, "push", "-q", "origin", "HEAD:main")
+        head = self.git(self.origin, "rev-parse", "main")
+        self.assertFalse(today_card.publish(self.DAY))
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), head)
+        self.assertFalse((self.clone / ".work/calls").exists())
+
+    def test_only_a_run_near_midnight_waits_for_the_next_day(self):
+        at = lambda h, m: datetime(2026, 12, 23, h, m, tzinfo=today_card.JST)
+        self.assertEqual([today_card.wait_seconds(at(*t)) for t in ((5, 8), (14, 30), (22, 59))], [0, 0, 0])
+        self.assertEqual(today_card.wait_seconds(at(23, 28)), 77 * 60)
 
 
 class BoatArchiveTests(unittest.TestCase):

@@ -303,6 +303,12 @@ jobs:
           if [ "$PHASE" != snapshot ] || [ "$committed" = true ]; then
             echo 'publish=true' >> "$GITHUB_OUTPUT"
           fi
+      # Runs dispatched with GITHUB_TOKEN start no workflow_run, so publish here and let this run
+      # start the odds, records and v7 captures with the day's program already in place.
+      - name: Publish today's program without waiting for the morning crons
+        if: env.PHASE == 'evening'
+        continue-on-error: true
+        run: python scripts/today_card.py
 
   pages:
     if: |

@@ -123,6 +123,8 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
+    outputs:
+      finished: ${{ steps.capture.outputs.finished }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -135,10 +137,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Capture official 3連単 odds at T-3m (window 3 / 5.2h)
+      - id: capture
+        name: Capture official 3連単 odds at T-3m (window 3 / 5.2h)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git -C .work/boat-odds config user.name 'github-actions[bot]'
           git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           python -u scripts/boat_live_odds.py --publish .work/boat-odds --max-hours 5.2
+
+  # Three windows cover 15.6 hours. A watch that starts before dawn ends before the last night race.
+  handover:
+    needs: window3
+    if: >-
+      !cancelled() &&
+      needs.window3.result == 'success' &&
+      needs.window3.outputs.finished == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run boat-odds.yml --ref main -f watch=true

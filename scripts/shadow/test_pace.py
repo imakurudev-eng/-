@@ -13,10 +13,12 @@ import checkpoint
 from pace import CONFIG, JST, pace
 
 
-def run_day(start, config=CONFIG):
-    """Follow the clock and its hand-overs from `start`; return (captures, hand-overs, end)."""
+def follow(start, card_day=None, config=CONFIG):
+    """Follow the clock and its hand-overs from `start`; return the dispatches and the end."""
     clock = [datetime.fromisoformat(start).replace(tzinfo=JST)]
-    sent = {"race-shadow.yml": [], "race-shadow-pacer.yml": []}
+    sent = {name + ".yml": [] for name in
+            ("race-shadow", "race-shadow-pacer", "daily-pipeline", "boat-odds", "race-records")}
+    card_day = card_day or (lambda at, sent: at.date().isoformat())
 
     def sleep(seconds):
         assert seconds >= 0
@@ -28,9 +30,15 @@ def run_day(start, config=CONFIG):
 
     while True:
         before = len(sent["race-shadow-pacer.yml"])
-        pace(lambda: clock[0].astimezone(UTC), sleep, send, config)
+        pace(lambda: clock[0].astimezone(UTC), sleep, send, lambda: card_day(clock[0], sent), config)
         if len(sent["race-shadow-pacer.yml"]) == before:
-            return sent["race-shadow.yml"], sent["race-shadow-pacer.yml"], clock[0]
+            return sent, clock[0]
+
+
+def run_day(start, config=CONFIG):
+    sent, end = follow(start, config=config)
+    assert not sent["daily-pipeline.yml"] and not sent["boat-odds.yml"] and not sent["race-records.yml"]
+    return sent["race-shadow.yml"], sent["race-shadow-pacer.yml"], end
 
 
 class PaceTest(unittest.TestCase):
@@ -47,6 +55,33 @@ class PaceTest(unittest.TestCase):
         for start in ("2026-12-24T22:40:00", "2026-12-21T09:00:00", "2027-01-21T09:00:00"):
             self.assertEqual(run_day(start)[:2], ([], []))
         self.assertEqual(len(run_day("2027-01-20T08:00:00")[0]), 44)
+
+
+    def test_missing_program_is_requested_and_its_followers_are_started_once(self):
+        def after_request(at, sent):
+            asked = sent["daily-pipeline.yml"]
+            return at.date().isoformat() if asked and at.strftime("%H:%M") >= "05:12" else "2026-12-23"
+
+        for start in ("2026-12-24T05:08:00", "2026-12-24T02:50:00"):  # the second hands over before 08:12
+            sent, _ = follow(start, after_request)
+            self.assertEqual(sent["daily-pipeline.yml"], [start[11:16]])
+            self.assertEqual(len(sent["boat-odds.yml"]), 1)
+            self.assertLessEqual(sent["boat-odds.yml"][0], "08:12")
+            self.assertEqual(len(sent["race-records.yml"]), 1)
+            self.assertEqual(len(sent["race-shadow.yml"]), 44)
+
+    def test_program_that_never_comes_is_requested_again_without_empty_captures(self):
+        sent, _ = follow("2026-12-24T21:55:00", lambda at, sent: "2026-12-23")
+        self.assertEqual(sent["daily-pipeline.yml"], ["21:55", "22:12"])
+        self.assertEqual((sent["race-shadow.yml"], sent["boat-odds.yml"]), ([], []))
+
+    def test_failed_lookup_neither_stops_captures_nor_hides_a_missing_program(self):
+        def first_fails(at, sent):
+            return None if at.strftime("%H:%M") < "21:20" else "2026-12-23"
+
+        sent, _ = follow("2026-12-24T21:00:00", first_fails)
+        self.assertEqual(sent["race-shadow.yml"], ["21:12"])
+        self.assertEqual(sent["daily-pipeline.yml"][0], "21:32")
 
 
 class CheckpointListTest(unittest.TestCase):
