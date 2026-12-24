@@ -8,7 +8,9 @@ import json
 import shutil
 import sqlite3
 import sys
+import zlib
 from collections import defaultdict
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
@@ -66,6 +68,20 @@ def classify_style(c4_pos: int | None, n: int) -> int:
     return 3
 
 
+def observed_stables(db_path: Path) -> dict[str, str]:
+    """Trainer affiliations printed on the official racecards, the latest card winning.
+
+    The `trainers` table says 美浦 for every trainer. It feeds training, so it is left alone here.
+    """
+    with closing(sqlite3.connect(db_path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='pre_race_snapshots'").fetchone():
+            return {}
+        cards = db.execute("SELECT payload_gz FROM pre_race_snapshots WHERE source='jra_denma' "
+                           "ORDER BY race_date, fetched_at")
+        return {e[4]: e[10] for (raw,) in cards for e in json.loads(zlib.decompress(raw))["entries"]
+                if e[4] and e[10]}
+
+
 def export_all(db_path: Path, work_dir: Path, out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -91,6 +107,10 @@ def export_all(db_path: Path, work_dir: Path, out_dir: Path):
 
     # 2. Replay full walk-forward history for exact latest snapshots & descriptive aggregates
     races = load_races_from_db(db_path)
+    stables = observed_stables(db_path)
+    for _, ents in races:
+        for e in ents:
+            e["stable"] = stables.get(e["trainer_id"], "")  # unknown stays blank
     wf = WalkForwardState()
 
     # Aggregators
