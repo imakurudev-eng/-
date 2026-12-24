@@ -1891,7 +1891,7 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
           <span class="combo-odds">理論 ${formatOdds(prob)}倍</span>
         </span>
         <span class="ev-control ${ev != null && ev >= 100 ? "has-value" : ""}" style="display:flex;align-items:center;justify-content:space-between;gap:5px;margin-top:3px;">
-          <input type="number" step="0.1" min="1" class="odds-inline-input" style="width:70px;min-height:26px;"
+          <input type="number" step="0.1" min="1" class="odds-inline-input" style="width:98px;min-height:26px;"
             data-ticket-key="${esc(key)}" data-ticket-prob="${prob}" value="${manualOdds ?? ""}" placeholder="${esc(placeholder)}" />
           <span class="ev-src-slot">${pill}</span>
           <output class="num ${evCls}" style="font-size:11.5px;font-weight:800;">${ev != null ? `EV ${ev.toFixed(0)}%` : ""}</output>
