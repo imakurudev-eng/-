@@ -96,7 +96,7 @@
                 <button id="jockey-clear" type="button" class="search-clear" aria-label="入力クリア">×</button>
                 <div id="jockey-ac-list" class="ac-list" role="listbox"></div>
               </div>
-              <div id="quick-jockeys" class="quick-chips" aria-label="注目騎手クイック選択"></div>
+              <div id="quick-jockeys" class="quick-chips" role="group" aria-label="注目騎手クイック選択"></div>
             </div>
 
             <!-- Step 2: Racecourse + Surface + Distance -->
@@ -121,7 +121,7 @@
                   <option value="2400">2400m（長距離）</option>
                 </select>
               </div>
-              <div id="quick-courses" class="quick-chips" aria-label="主要競馬場クイック選択"></div>
+              <div id="quick-courses" class="quick-chips" role="group" aria-label="主要競馬場クイック選択"></div>
             </div>
 
             <!-- Step 3: Waku (1-8 Official JRA Frame Colors) -->
@@ -197,7 +197,7 @@
             <!-- Left: Ring Gauge & Top2/Top3 -->
             <div>
               <div class="kpi-cluster">
-                <div class="ring-wrap" aria-label="予測1着率ゲージ">
+                <div class="ring-wrap" role="group" aria-label="予測1着率ゲージ">
                   <svg class="ring-svg" viewBox="0 0 120 120">
                     <circle class="ring-track" cx="60" cy="60" r="50"></circle>
                     <circle id="win-ring-arc" class="ring-fill" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16"></circle>
@@ -295,7 +295,7 @@
             <div id="preset-buttons" class="quick-chips" style="margin:0;"></div>
           </div>
 
-          <div id="today-race-buttons" class="today-race-buttons" aria-label="レース番号"></div>
+          <div id="today-race-buttons" class="today-race-buttons" role="group" aria-label="レース番号"></div>
           <p id="today-race-status" class="section-sub" role="status">最新のJRA公式出馬表を読み込み中…</p>
 
           <div id="today-race-summary" class="today-race-summary" hidden></div>
@@ -538,6 +538,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261224-2"></script>
+  <script type="module" src="./app.js?v=20261225-1"></script>
 </body>
 </html>

@@ -722,6 +722,12 @@ button, input, select {
   border-color: var(--border-strong);
 }
 
+.share-btn.is-primary {
+  background: var(--navy);
+  color: var(--navy-ink);
+  border-color: var(--navy);
+}
+
 /* Result Hero Card */
 .result-hero {
   padding: 24px;
@@ -1148,6 +1154,7 @@ button, input, select {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+  container-type: inline-size;
 }
 
 .slot-mini-field {
@@ -1164,7 +1171,9 @@ button, input, select {
 }
 
 .slot-mini-field input {
+  flex: 1 1 56px;
   width: 56px;
+  min-width: 0;
   border: none;
   background: transparent;
   text-align: right;
@@ -1172,6 +1181,13 @@ button, input, select {
   font-size: 12.5px;
   outline: none;
   color: var(--ink);
+}
+
+/* Without room for the label beside the value, the label goes above it. */
+@container (max-width: 310px) {
+  .slot-mini-field { flex-wrap: wrap; row-gap: 0; }
+  .slot-mini-field > span:first-child { flex: 1 0 100%; }
+  .slot-mini-field select { flex: 1; }
 }
 
 .race-results-grid {
@@ -1727,7 +1743,7 @@ button, input, select {
 .race-results-grid > *, .two-col > * { min-width: 0; }
 .race-results-grid .section-heading { flex-wrap: wrap; }
 #race-table-wrap .ev-control { display: grid; justify-items: end; }
-.equipment-detail { display: grid; gap: 2px; }
+.equipment-detail { display: grid; gap: 2px; font-size: 12px; color: var(--ink-2); }
 .racer-stat-line {
   display: flex;
   flex-wrap: wrap;

@@ -124,6 +124,28 @@ def strip_tags(s: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", html_lib.unescape(re.sub(r"<[^>]+>", " ", s))).split())
 
 
+def unlinked_name(text: str) -> str:
+    """Jockeys and trainers from outside JRA have no profile there. Their name stands in the racecard as plain text."""
+    text = re.sub(r"[★▲◇△☆]|\([^)]*\)", " ", strip_tags(text)).strip()
+    if re.fullmatch(r"(?:[A-Z]\.)+[ァ-ヶー]+|(?:[A-Z]&[A-Z]|[^\W\d_]{1,5}) [^\W\d_]{1,5}", text):
+        return text
+    if text:
+        print(f"::warning::Racecard name not understood: {text[:40]}", flush=True)
+    return ""
+
+
+def unlinked_jockey(cell: str) -> str:
+    named = re.search(r'<(p|div) class="jockey[^"]*">(.*?)</\1>', cell, re.S)
+    return unlinked_name(named.group(2) if named else re.sub(
+        r'<(p|div) class="(?:age|weight|rating)[^"]*">.*?</\1>', " ", cell, flags=re.S))
+
+
+def unlinked_trainer(cell: str) -> str:
+    """The name comes right before the stable."""
+    named = re.search(r'>([^<>]*[^<>\s][^<>]*)(?:</\w+>\s*)?<span class="division">', cell)
+    return unlinked_name(named.group(1) if named else "")
+
+
 def parse_time_sec(s: str) -> float | None:
     s = s.strip()
     m = re.match(r"^(\d+):(\d{2}\.\d+)$", s)
@@ -706,7 +728,7 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
         # Trainer & stable
         trm = re.search(r"pw05cmk\d{2}(\d{4,5})/[0-9A-F]{2}'\);?\"?>(.*?)</a>", htd, re.S | re.I)
         trainer_id = trm.group(1).zfill(5) if trm else ""
-        trainer_name = strip_tags(trm.group(2)) if trm else ""
+        trainer_name = strip_tags(trm.group(2)) if trm else unlinked_trainer(htd)
         stm = re.search(r'<span class="division">\(([^)]+)\)</span>', htd)
         stable = stm.group(1).strip() if stm else ""
 
@@ -736,7 +758,7 @@ def parse_jra_denma(cname: str, page_html: str) -> tuple[dict, list[dict], list[
                 break
         jm = re.search(r"pw04kmk\d{2}(\d{4,5})/[0-9A-F]{2}'\);?\"?>(.*?)</a>", jtd, re.S | re.I)
         jockey_id = jm.group(1).zfill(5) if jm else ""
-        jockey_name = strip_tags(jm.group(2)) if jm else ""
+        jockey_name = strip_tags(jm.group(2)) if jm else unlinked_jockey(jtd)
 
         rt_m = re.search(r'<div class="rating">.*?<span class="num">(\d+)</span>', jtd, re.S)
         pre_rating = int(rt_m.group(1)) if rt_m else None
@@ -1589,7 +1611,10 @@ def cmd_racecard(args):
                 winner_meta_by_rid[hdr["race_id"]] = winner_meta
             horses_out = []
             for e in ents:
-                snap = hist_snap_fn(e, hdr) if hist_snap_fn else None
+                # The history has no number for a jockey without a JRA profile, so the model learned such rides as
+                # unknown. Their names are for the page only.
+                known = e if e["jockey_id"] else {**e, "jockey_name": ""}
+                snap = hist_snap_fn(known, hdr) if hist_snap_fn else None
                 # Compact last 3 official runs (includes NAR & overseas!) for View 2 display
                 compact_runs = [
                     {

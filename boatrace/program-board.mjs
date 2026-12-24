@@ -182,7 +182,9 @@ export function formatExclusionSummary(counts) {
   return `除外 ${total}R（${items.map(([label, n]) => `${label} ${n}`).join("・")}）`;
 }
 
-export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate = defaultJstDate }) {
+export function mountProgramBoard({
+  venueName, racerName = (_, name) => name, openRace, escapeHTML, todayDate = defaultJstDate,
+}) {
   const panel = document.getElementById("compare");
   const alertEl = document.getElementById("board-alert");
   const status = document.getElementById("board-status");
@@ -299,7 +301,7 @@ export function mountProgramBoard({ venueName, openRace, escapeHTML, todayDate =
             ${row.closed ? "" : `<small data-deadline="${row.deadline}">${countdown(row.deadline, now)}</small>`}
             ${row.missingHistory.length ? "<small>選手履歴なし</small>" : ""}</span>
           <span class="board-fav"><span class="boat-pill b${frame}">${frame}</span>
-            <span>${escapeHTML(row.name)}<small>1着 ${percent(row.winner)}</small></span>
+            <span>${escapeHTML(racerName(row.ids[row.first], row.name))}<small>1着 ${percent(row.winner)}</small></span>
           </span>
           <span class="board-mass"><span>TOP${count} <strong>${percent(row.mass)}</strong></span>
             <meter min="0" max="1" value="${row.mass}" aria-label="3連単上位${count}点の合計確率"></meter>

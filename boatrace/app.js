@@ -3,7 +3,7 @@ import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261220-3";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261225-1";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
 import { extractRaceAutoOdds, fetchBoatOddsFeed, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas } from "./live-odds.mjs?v=20261223-2";
@@ -384,14 +384,18 @@ function buildVerdict(racer, stadium, course, res) {
   return parts.join(" ");
 }
 
+const racerLabel = r => `${r.name} (${r.reg})`;
+
 /* ---------- Autocomplete Helper (Works for both Main & 6-Boat Slots) ---------- */
-function attachRacerAutocomplete(inputEl, listEl, onSelect) {
+function attachRacerAutocomplete(inputEl, listEl, selected, onSelect) {
   let hiIdx = -1;
   let currentMatches = [];
+  let typed = ""; // Entered since the field was opened. The name already in it is not a search.
+  let closing = null;
 
-  function renderList(query) {
+  function renderList() {
     const searchIndex = getSearchIndex();
-    const q = normSearch(query);
+    const q = normSearch(typed);
     if (!q) {
       // Show top 12 by win_rate
       currentMatches = searchIndex.slice(0, 12);
@@ -411,7 +415,7 @@ function attachRacerAutocomplete(inputEl, listEl, onSelect) {
 
     hiIdx = currentMatches.length > 0 ? 0 : -1;
     if (currentMatches.length === 0) {
-      listEl.innerHTML = `<div class="ac-item"><span class="ac-item-meta">該当する選手が見つかりません</span></div>`;
+      listEl.innerHTML = `<div class="ac-item" role="option" aria-disabled="true"><span class="ac-item-meta">該当する選手が見つかりません</span></div>`;
     } else {
       listEl.innerHTML = currentMatches.map((m, idx) => `
         <button type="button" class="ac-item ${idx === hiIdx ? "is-hi" : ""}" data-idx="${idx}" role="option">
@@ -439,41 +443,47 @@ function attachRacerAutocomplete(inputEl, listEl, onSelect) {
     inputEl.setAttribute("aria-expanded", "false");
   }
 
-  const debouncedRender = debounce(() => renderList(inputEl.value), 80);
+  const debouncedRender = debounce(renderList, 80);
+
+  function loadAllRacers() {
+    if (!partialRoster) return;
+    ensureFullRoster?.().then(ok => {
+      if (ok && listEl.classList.contains("is-open")) renderList();
+    });
+  }
 
   function pick(idx) {
     if (idx < 0 || idx >= currentMatches.length) return;
     debouncedRender.cancel();
     const item = currentMatches[idx];
-    inputEl.value = `${item.name} (${item.reg})`;
+    inputEl.value = racerLabel(item);
     closeList();
     onSelect(item.reg);
   }
 
   inputEl.addEventListener("focus", () => {
+    clearTimeout(closing);
     debouncedRender.cancel();
+    typed = "";
     inputEl.select();
-    renderList("");
-    if (partialRoster) {
-      ensureFullRoster?.().then(ok => {
-        if (ok && document.activeElement === inputEl) renderList(inputEl.value);
-      });
-    }
+    renderList();
+    loadAllRacers();
   });
   inputEl.addEventListener("input", () => {
+    typed = inputEl.value;
     debouncedRender();
-    if (partialRoster && inputEl.value.trim()) {
-      ensureFullRoster?.().then(ok => {
-        if (ok && document.activeElement === inputEl) renderList(inputEl.value);
-      });
-    }
+    if (typed.trim()) loadAllRacers();
   });
   inputEl.addEventListener("blur", () => {
     debouncedRender.cancel();
-    setTimeout(closeList, 140);
+    closing = setTimeout(() => {
+      closeList();
+      inputEl.value = racerLabel(selected()); // Text left without a choice must not stand for the racer in use.
+    }, 140);
   });
   inputEl.addEventListener("keydown", (e) => {
-    if (!listEl.classList.contains("is-open")) return;
+    // Keys that convert Japanese input belong to the input method.
+    if (e.isComposing || e.keyCode === 229 || !listEl.classList.contains("is-open")) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       hiIdx = Math.min(currentMatches.length - 1, hiIdx + 1);
@@ -543,8 +553,7 @@ function renderQuickChips() {
 function selectMainRacer(regId) {
   if (!racerById.has(regId)) return;
   appState.racerId = regId;
-  const r = racerById.get(regId);
-  document.getElementById("racer-input").value = `${r.name} (${r.reg})`;
+  document.getElementById("racer-input").value = racerLabel(racerById.get(regId));
   renderQuickChips();
   renderSinglePrediction();
   syncUrl();
@@ -776,9 +785,15 @@ function escapeHTML(value) {
   })[c]);
 }
 
+// The official program cuts names after four characters. The racer list has them in full.
+function fullName(reg, name) {
+  const known = racerById.get(reg)?.name;
+  return known?.replaceAll(" ", "").startsWith(name.replace(/[\s　]+/g, "")) ? known : name;
+}
+
 function getSlotRacer(slot) {
   const racer = racerById.get(slot.reg);
-  if (slot.name) return { ...racer, reg: slot.reg, name: slot.name, grade: slot.grade };
+  if (slot.name) return { ...racer, reg: slot.reg, name: fullName(slot.reg, slot.name), grade: slot.grade };
   return racer || { reg: slot.reg, name: `登録番号 ${slot.reg}`, grade: "—" };
 }
 
@@ -875,7 +890,7 @@ function renderRaceSlots() {
       <div class="race-slot-top">
         <span class="boat-pill b${frame}" aria-label="${frame}枠">${frame}</span>
         <div class="ac-wrap">
-          <input type="text" class="search-input" id="race-in-${frame}" value="${escapeHTML(racer.name)} (${racer.reg})" autocomplete="off" aria-label="${frame}枠の選手検索" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="race-ac-${frame}" />
+          <input type="text" class="search-input" id="race-in-${frame}" value="${escapeHTML(racerLabel(racer))}" autocomplete="off" aria-label="${frame}枠の選手検索" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="race-ac-${frame}" />
           <div class="ac-list" id="race-ac-${frame}" role="listbox"></div>
         </div>
       </div>
@@ -893,7 +908,7 @@ function renderRaceSlots() {
     `;
     wrap.appendChild(el);
 
-    attachRacerAutocomplete(el.querySelector("input[type=text]"), el.querySelector(".ac-list"), reg => {
+    attachRacerAutocomplete(el.querySelector("input[type=text]"), el.querySelector(".ac-list"), () => racer, reg => {
       userEditedRaceSlots = true;
       clearActiveRaceSelection();
       appState.raceSlots[idx] = { reg, course: slot.course, motor: null, exh: null };
@@ -3475,7 +3490,7 @@ async function init() {
 
     const initR = racerById.get(appState.racerId) || racerById.get(firstRacerReg);
     appState.racerId = initR.reg;
-    document.getElementById("racer-input").value = `${initR.name} (${initR.reg})`;
+    document.getElementById("racer-input").value = racerLabel(initR);
 
     const board = document.getElementById("compare");
     const scrollBelowHeader = element => {
@@ -3484,6 +3499,7 @@ async function init() {
     };
     programBoard = mountProgramBoard({
       venueName: jcd => stadiumById.get(jcd)?.name ?? jcd,
+      racerName: fullName,
       escapeHTML,
       todayDate: getJstDate,
       openRace: (jcd, number, count) => {
@@ -3518,6 +3534,7 @@ async function init() {
     attachRacerAutocomplete(
       document.getElementById("racer-input"),
       document.getElementById("racer-ac-list"),
+      () => racerById.get(appState.racerId),
       selectMainRacer
     );
     document.getElementById("racer-clear").onclick = () => {
@@ -3799,6 +3816,7 @@ async function init() {
         if (full.meta) DATA.meta = { ...DATA.meta, ...full.meta, active_only: false };
         if (requestedUrlRacer && racerById.has(requestedUrlRacer) && appState.racerId !== requestedUrlRacer) {
           appState.racerId = requestedUrlRacer;
+          document.getElementById("racer-input").value = racerLabel(racerById.get(requestedUrlRacer));
         }
         if (fullFeatures?.racers) {
           applyRacerFeatures(fullFeatures);

@@ -15,6 +15,7 @@ import fetch_jra as jra
 
 SAT, SUN = "2026-12-26", "2026-12-27"
 RACES = (1, 2, 11)
+PROFILE = """<a href="#" onclick="return doAction('/JRADB/accessK.html','pw04kmk001170/3A');">横山 武史</a>"""
 
 
 def rid(day, venue, rno):
@@ -38,7 +39,7 @@ class Official:
 
     def __init__(self):
         self.cards = {(day, venue, rno): {"clock": f"{9 + i}:50", "drawn": True, "up": True, "weather": "晴",
-                                          "going": "良", "career": "1.0.0.2", "result": None}
+                                          "going": "良", "career": "1.0.0.2", "jockey": "", "result": None}
                       for day in (SAT, SUN) for venue in ("06", "09") for i, rno in enumerate(RACES)}
         self.asked = []
 
@@ -72,7 +73,7 @@ class Official:
         rows = "".join(
             f'<tr><td class="waku"><img src="/waku/{u}.png"></td><td class="num">{u if card["drawn"] else ""}</td>'
             + self.horse(u, f'<div class="cell result">({card["career"]})</div>' if card["career"] else "")
-            + '<td class="jockey"><p class="age">牡3/鹿毛</p></td></tr>' for u in range(1, 6))
+            + f'<td class="jockey"><p class="age">牡3/鹿毛</p>{card["jockey"]}</td></tr>' for u in range(1, 6))
         return header(card["clock"], card["weather"], card["going"]) + f"<table><tbody>{rows}</tbody></table>"
 
     def result(self, card):
@@ -83,6 +84,42 @@ class Official:
         payout = ('<div class="refund_area"><dl><dt>3連単</dt><dd><div class="line"><div class="num">1-2-3</div>'
                   '<div class="yen">1,230円</div><div class="pop">4番人気</div></div></dd></dl></div></section>')
         return header(card["clock"], weather, going) + f"<table><tbody>{rows}</tbody></table>{payout}"
+
+
+class NameTests(unittest.TestCase):
+    """People from outside JRA have no profile page, so no link carries their name."""
+
+    def read(self, *cells):
+        rows = "".join(
+            f'<tr><td class="num">{u}</td>{Official().horse(u)}<td class="jockey"><p class="age">牡3/鹿毛</p>'
+            f'<p class="weight">57.0kg</p>{cell}</td></tr>' for u, cell in enumerate(cells, 1))
+        page = header("15:40", "", "") + f"<table><tbody>{rows}</tbody></table>"
+        entries = jra.parse_jra_denma(link("dde", SAT, "06", 11), page)[1]
+        return [(e["jockey_id"], e["jockey_name"], e["allowance"]) for e in entries]
+
+    def test_a_jockey_without_a_jra_profile_keeps_the_name(self):
+        self.assertEqual(self.read(
+            f'<p class="jockey">{PROFILE}</p>', '<p class="jockey">吉原　寛人</p>', '<p class="jockey">Ｃ．スミヨン</p>',
+            '<div class="jockey"><span>▲</span>矢野 貴之</div>', "渡辺 竜也（笠松）",
+        ), [("01170", "横山 武史", 0), ("", "吉原 寛人", 0), ("", "C.スミヨン", 0), ("", "矢野 貴之", 3), ("", "渡辺 竜也", 0)])
+
+    def test_other_text_is_not_taken_for_a_jockey(self):
+        with patch.object(jra, "print", create=True) as out:
+            self.assertEqual(self.read("", '<p class="jockey">未定</p>', "レーティング 98 105"), [("", "", 0)] * 3)
+        self.assertEqual(out.call_count, 2)  # An empty cell needs no notice.
+
+    def test_a_trainer_without_a_jra_profile_keeps_the_name(self):
+        profile = "<a href=\"#\" onclick=\"return doAction('/JRADB/accessC.html','pw05cmk001074/D0');\">奥平 雅士</a>"
+        cells = {f'<p class="trainer">{profile}<span class="division">(美浦)</span></p>': ("01074", "奥平 雅士", "美浦"),
+                 '<p class="trainer">笹野　博司<span class="division">(本会外)</span></p>': ("", "笹野 博司", "本会外"),
+                 '<p><span>Ａ．オブライエン</span> <span class="division">(本会外)</span></p>': ("", "A.オブライエン", "本会外"),
+                 '<p>J&amp;T ゴスデン <span class="division">(本会外)</span></p>': ("", "J&T ゴスデン", "本会外"),
+                 '<p class="owner">吉田 勝己</p><p><span class="division">(本会外)</span></p>': ("", "", "本会外")}
+        rows = "".join(f'<tr><td class="num">{u}</td>{Official().horse(u, cell)}<td class="jockey"></td></tr>'
+                       for u, cell in enumerate(cells, 1))
+        page = header("15:40", "", "") + f"<table><tbody>{rows}</tbody></table>"
+        entries = jra.parse_jra_denma(link("dde", SAT, "06", 11), page)[1]
+        self.assertEqual([(e["trainer_id"], e["trainer_name"], e["stable"]) for e in entries], list(cells.values()))
 
 
 class RacecardPublicationTests(unittest.TestCase):
@@ -100,7 +137,8 @@ class RacecardPublicationTests(unittest.TestCase):
         self.enterContext(patch.object(jra, "jra_request", side_effect=self.site.request))
         self.enterContext(patch.object(jra, "fetch_baba_info", return_value={}))
         # The features take the career text of the card as it is.
-        snapshots = lambda *a, **k: (lambda entry, hdr: {"career": entry["career"]}, lambda hdr: [0.0] * 5)
+        snapshots = lambda *a, **k: (lambda entry, hdr: {"career": entry["career"], "jockey": entry["jockey_name"]},
+                                     lambda hdr: [0.0] * 5)
         self.enterContext(patch.dict(sys.modules, {"train_jra": SimpleNamespace(build_latest_snapshots=snapshots)}))
 
     def run_at(self, moment):
@@ -192,6 +230,14 @@ class RacecardPublicationTests(unittest.TestCase):
         self.assertEqual((again["wth"], again["cond"], again["result"]),
                          ("小雨", "不良", finished["result"]))
         self.assertEqual(self.observed(), 12 + 8)
+
+    def test_the_features_do_not_see_a_jockey_without_a_jra_profile(self):
+        self.site.cards[SAT, "06", 1]["jockey"] = '<p class="jockey">吉原　寛人</p>'
+        self.site.cards[SAT, "06", 2]["jockey"] = f'<p class="jockey">{PROFILE}</p>'
+        data = self.run_at("2026-12-25T10:31:00")
+        seen = {rno: {(h["jid"], h["j"], h["snap"]["jockey"]) for h in self.race(data, SAT, "06", rno)["horses"]}
+                for rno in (1, 2)}
+        self.assertEqual(seen, {1: {("", "吉原 寛人", "")}, 2: {("01170", "横山 武史", "横山 武史")}})
 
     def test_a_card_without_weather_before_the_race_is_not_filled_in(self):
         self.run_at("2026-12-26T08:07:00")

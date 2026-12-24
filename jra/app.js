@@ -1404,7 +1404,7 @@ function renderRunnerTable(sim) {
                     ${fChips}
                   </div>
                   <div class="horse-sub-row">
-                    <span>騎手：<strong>${esc(h.j)}</strong></span>
+                    <span>騎手：<strong>${esc(h.j || "—")}</strong></span>
                     ${h.sire ? `<span>父：${esc(h.sire)}</span>` : ""}
                     <span>${esc(h.t)}${h.st ? "(" + esc(h.st) + ")" : ""}</span>
                     <span class="num" data-horse-wt="${h.u}">${formatHorseWeightHtml(h, r.hw, r.hwd, r.hasManualWt)}</span>
@@ -1822,7 +1822,7 @@ function renderRaceResultReview(race, rows, pred) {
           <strong>${p.fin}着</strong>
           <span class="waku-pill w${p.w || 1}">${p.u}</span>
           <strong>${esc(p.name)}</strong>
-          <span style="color:var(--ink-2);font-size:12px;">(${esc(p.j)}${p.pop ? ` · ${p.pop}人気` : ""})</span>
+          <span style="color:var(--ink-2);font-size:12px;">(${esc(p.j || "—")}${p.pop ? ` · ${p.pop}人気` : ""})</span>
         </span>`).join("")}
     </div>
     ${!payouts?.["3連単"]?.length ? '<p class="section-sub">3連単の公式払戻は確認待ちです。</p>' : ""}
@@ -2352,53 +2352,78 @@ function renderAutoLoopDashboard() {
 }
 
 /* ---------- Autocomplete, Navigation, Theme & URL Sync ---------- */
+const jockeyLabel = j => `${j.name}（${j.w}勝 / ${j.wp.toFixed(1)}%）`;
+
 function selectMainJockey(jid) {
   const j = jockeyById.get(jid);
   if (!j) return;
   appState.jockeyId = j.id;
-  document.getElementById("jockey-input").value = `${j.name}（${j.w}勝 / ${j.wp.toFixed(1)}%）`;
+  document.getElementById("jockey-input").value = jockeyLabel(j);
   renderSinglePrediction();
 }
 
 function attachJockeyAutocomplete() {
   const inp = document.getElementById("jockey-input");
   const listEl = document.getElementById("jockey-ac-list");
+  let hits = [];
+  let current = 0;
+  let closing = null;
+
+  const close = () => {
+    listEl.classList.remove("is-open");
+    inp.setAttribute("aria-expanded", "false");
+  };
+  const pick = i => {
+    if (!hits[i]) return;
+    selectMainJockey(hits[i].id);
+    close();
+  };
+  const mark = i => {
+    current = Math.max(0, Math.min(hits.length - 1, i));
+    listEl.querySelectorAll("[data-ac-jid]").forEach((item, k) => {
+      item.classList.toggle("is-hi", k === current);
+      if (k === current) item.scrollIntoView({ block: "nearest" });
+    });
+  };
 
   const showMatches = q => {
     const nq = normSearch(q);
-    const hits = nq
+    hits = nq
       ? jockeySearch.filter(x => x.hay.includes(nq)).slice(0, 12)
       : jockeySearch.slice(0, 12);
-    if (!hits.length) {
-      listEl.classList.remove("is-open");
-      return;
-    }
-    listEl.innerHTML = hits.map(h => `
-      <div class="ac-item" role="option" data-ac-jid="${esc(h.id)}">
+    current = 0;
+    listEl.innerHTML = hits.map((h, k) => `
+      <div class="ac-item ${k ? "" : "is-hi"}" role="option" data-ac-jid="${esc(h.id)}">
         <span class="ac-item-main ac-item-name">${esc(h.name)}</span>
         <span class="ac-item-meta num">${h.w}勝 · 勝率${h.wp.toFixed(1)}% · 複勝${h.t3p.toFixed(0)}%</span>
-      </div>`).join("");
+      </div>`).join("")
+      || `<div class="ac-item" role="option" aria-disabled="true"><span class="ac-item-meta">該当する騎手が見つかりません</span></div>`;
     listEl.classList.add("is-open");
     inp.setAttribute("aria-expanded", "true");
-    listEl.querySelectorAll("[data-ac-jid]").forEach(item => {
-      item.onmousedown = e => {
-        e.preventDefault();
-        selectMainJockey(item.dataset.acJid);
-        listEl.classList.remove("is-open");
-        inp.setAttribute("aria-expanded", "false");
-      };
+    listEl.querySelectorAll("[data-ac-jid]").forEach((item, k) => {
+      item.onmousedown = e => { e.preventDefault(); pick(k); };
     });
   };
 
   const debouncedShow = debounce(() => showMatches(inp.value), 80);
-  inp.onfocus = () => { debouncedShow.cancel(); inp.select(); showMatches(""); };
+  inp.onfocus = () => { clearTimeout(closing); debouncedShow.cancel(); inp.select(); showMatches(""); };
   inp.oninput = debouncedShow;
   inp.onblur = () => {
     debouncedShow.cancel();
-    setTimeout(() => {
-      listEl.classList.remove("is-open");
-      inp.setAttribute("aria-expanded", "false");
+    closing = setTimeout(() => {
+      close();
+      inp.value = jockeyLabel(jockeyById.get(appState.jockeyId)); // Text left without a choice must not stand for the jockey in use.
     }, 150);
+  };
+  inp.onkeydown = e => {
+    // Keys that convert Japanese input belong to the input method.
+    if (e.isComposing || e.keyCode === 229 || !listEl.classList.contains("is-open")) return;
+    if (e.key === "ArrowDown") mark(current + 1);
+    else if (e.key === "ArrowUp") mark(current - 1);
+    else if (e.key === "Enter") pick(current);
+    else if (e.key === "Escape") close();
+    else return;
+    e.preventDefault();
   };
 }
 
@@ -2729,7 +2754,7 @@ async function init() {
     document.getElementById("dist-select").value = String(appState.dist);
     const initJ = jockeyById.get(appState.jockeyId) || DATA.jockeys[0];
     appState.jockeyId = initJ.id;
-    document.getElementById("jockey-input").value = `${initJ.name}（${initJ.w}勝 / ${initJ.wp.toFixed(1)}%）`;
+    document.getElementById("jockey-input").value = jockeyLabel(initJ);
 
     // Quick chips for top 6 jockeys & 5 major courses
     document.getElementById("quick-jockeys").innerHTML = DATA.jockeys.slice(0, 6).map(j =>

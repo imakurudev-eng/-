@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="modulepreload" href="./race-model.mjs?v=7-support1" />
-  <link rel="modulepreload" href="./program-board.mjs?v=20261220-3" />
+  <link rel="modulepreload" href="./program-board.mjs?v=20261225-1" />
   <link rel="modulepreload" href="./live-race.mjs?v=20261221-1" />
   <link rel="modulepreload" href="./live-odds.mjs?v=20261223-2" />
   <link rel="modulepreload" href="./venue-data.mjs?v=20261221-1" />
@@ -18,7 +18,7 @@
   <meta property="og:description" content="全国24場の公式番組表・競走成績で、6艇の勝率・3連単理論オッズ・発売オッズでの期待値を比較。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./style.css?v=20261224-2" />
+  <link rel="stylesheet" href="./style.css?v=20261225-1" />
 </head>
 <body>
   <header class="site-header">
@@ -92,7 +92,7 @@
                 <button id="racer-clear" type="button" class="search-clear" aria-label="入力クリア">×</button>
                 <div id="racer-ac-list" class="ac-list" role="listbox"></div>
               </div>
-              <div id="quick-racers" class="quick-chips" aria-label="注目選手クイック選択"></div>
+              <div id="quick-racers" class="quick-chips" role="group" aria-label="注目選手クイック選択"></div>
             </div>
 
             <!-- Step 2: Stadium -->
@@ -102,7 +102,7 @@
                 <span id="stadium-quick-meta" class="section-sub num"></span>
               </div>
               <select id="stadium-select" class="field-select" aria-label="競艇場選択"></select>
-              <div id="quick-stadiums" class="quick-chips" aria-label="特徴的な競艇場クイック選択"></div>
+              <div id="quick-stadiums" class="quick-chips" role="group" aria-label="特徴的な競艇場クイック選択"></div>
             </div>
 
             <!-- Step 3: Course -->
@@ -172,7 +172,7 @@
             <!-- Left: Ring Gauge & Top2/Top3 -->
             <div>
               <div class="kpi-cluster">
-                <div class="ring-wrap" aria-label="予測1着率ゲージ">
+                <div class="ring-wrap" role="group" aria-label="予測1着率ゲージ">
                   <svg class="ring-svg" viewBox="0 0 120 120">
                     <circle class="ring-track" cx="60" cy="60" r="50"></circle>
                     <circle id="win-ring-arc" class="ring-fill" cx="60" cy="60" r="50" stroke-dasharray="314.16" stroke-dashoffset="314.16"></circle>
@@ -312,7 +312,7 @@
 
           <p id="boat-api-fallback" class="section-sub" role="status" hidden>速報API未応答のため公式番組表で表示中。<a href="#quick-exh-panel" id="boat-edit-link">クイック入力またはスクショOCRで展示タイムを反映できます。</a></p>
           <p id="today-freshness" class="section-sub num" role="status"></p>
-          <div id="today-race-buttons" class="today-race-buttons" aria-label="レース番号"></div>
+          <div id="today-race-buttons" class="today-race-buttons" role="group" aria-label="レース番号"></div>
           <p id="today-race-status" class="section-sub" role="status">最新の出走表データを取得中…</p>
 
           <div id="today-race-summary" class="today-race-summary" hidden></div>
@@ -414,7 +414,7 @@
 
           <details class="alt-input-details">
             <summary>予備：スクショ画像から6艇を読み取る</summary>
-            <div id="ocr-panel" class="ocr-panel" aria-label="スクリーンショット取り込み">
+            <div id="ocr-panel" class="ocr-panel" role="group" aria-label="スクリーンショット取り込み">
               <label id="race-screenshot-label" for="race-screenshot" class="chip-btn ocr-label" tabindex="0">スクショから6艇を入力</label>
               <input type="file" id="race-screenshot" accept="image/*" class="sr-only" tabindex="-1">
               <span class="section-sub">API未掲載レース等の予備機能。通常は上の開催場・レース選択だけで取得できます。</span>
@@ -479,7 +479,7 @@
             <div class="section-sub" style="margin-bottom:6px;">各行に「登録番号（または選手名） モーター2連率(%) 展示タイム(秒)」を1〜6コース順で貼り付け（例: <code>4320 45.2 6.72</code>）</div>
             <textarea id="race-paste-area" rows="6" style="width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface);font-family:var(--font-mono);font-size:12.5px;" placeholder="4320 45.2 6.72&#10;4238 38.5 6.76&#10;4418 41.0 6.74&#10;3941 33.4 6.80&#10;4350 36.8 6.78&#10;3897 30.1 6.81"></textarea>
             <div style="margin-top:8px;display:flex;gap:8px;justify-content:flex-end;">
-              <button id="apply-paste-btn" type="button" class="nav-btn is-active" style="min-height:34px;padding:6px 14px;font-size:12.5px;">6艇へ一括反映</button>
+              <button id="apply-paste-btn" type="button" class="share-btn is-primary">6艇へ一括反映</button>
             </div>
           </div>
 
@@ -621,6 +621,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261224-1"></script>
+  <script type="module" src="./app.js?v=20261225-1"></script>
 </body>
 </html>

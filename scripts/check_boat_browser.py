@@ -160,6 +160,17 @@ with sync_playwright() as pw:
         "[document.documentElement.scrollWidth,document.querySelector('.site-header').getBoundingClientRect().height]"
     )
     print("mobile width and header", width, height)
+    squeezed = p.evaluate("""() => {
+        document.getElementById("race-slots").closest("details")?.setAttribute("open", "");
+        const lines = node => { const r = document.createRange(); r.selectNodeContents(node); return r.getClientRects().length; };
+        return [...document.querySelectorAll("#race-slots .slot-mini-field")].filter(field => {
+            const input = field.querySelector("input");
+            if (input) input.value = "100.00";
+            return lines(field.querySelector("span")) !== 1 || (input && input.scrollWidth > input.clientWidth);
+        }).map(field => field.textContent.trim().slice(0, 8));
+    }""")
+    assert not squeezed, f"labels or values of the racer fields do not fit: {squeezed}"
+    assert not p.locator(".nav-btn:not([role=tab])").count(), "a button that is no tab loses its colour with every tab change"
     assert width <= args.width and height <= 110
     p.route(
         "**/generation/*/racer_features*.json",

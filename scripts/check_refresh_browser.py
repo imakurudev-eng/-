@@ -104,6 +104,19 @@ class Checks:
             page.add_init_script(init)
         return page, remote, errors
 
+    @staticmethod
+    def leave_search_without_a_choice(page, field, options, none_found):
+        """Text left in a search field must not stand for the person the forecast is about."""
+        name = field.input_value()
+        field.fill("ぬゐ")
+        page.clock.run_for(200)
+        assert not options.count()
+        assert none_found in page.locator(".ac-list.is-open").inner_text(), "a search without a match says nothing"
+        field.blur()
+        page.clock.run_for(300)
+        assert not page.locator(".ac-list.is-open").count(), "the candidates stay open"
+        assert field.input_value() == name, "the field names nobody, or another person than the forecast"
+
     # ----- TURFRATE -----
     def jra_day(self):
         data = json.loads((self.site / "jra/data/today_races.json").read_text(encoding="utf-8"))
@@ -328,6 +341,22 @@ class Checks:
             "a newer index was refused"
         return page, errors
 
+    def jra_search_names_the_jockey_in_use(self):
+        page, _, errors, *_ = self.jra()
+        page.goto(self.url + "jra/")
+        page.click("#nav-predict")
+        field, options = page.locator("#jockey-input"), page.locator("#jockey-ac-list.is-open [data-ac-jid]")
+        until(page, field.input_value, "the first jockey is not shown")
+        first = field.input_value()
+        field.click()
+        assert options.count() == 12
+        self.leave_search_without_a_choice(page, field, options, "該当する騎手が見つかりません")
+        field.focus()
+        for key in ("ArrowDown", "Enter"):
+            page.keyboard.press(key)
+        assert field.input_value() != first and not options.count(), "no jockey can be chosen from the keyboard"
+        return page, errors
+
     def jra_storage_blocked(self):
         page, _, errors, *_ = self.jra(init=BLOCK_STORAGE)
         page.goto(self.url + "jra/")
@@ -365,7 +394,7 @@ class Checks:
                 race["result"] = None
         page, remote, errors = self.open("boatrace", datetime.fromisoformat(now), """
           window.harness = { active: () => ACTIVE_RACE, feed: () => BOAT_ODDS_FEED, sim: () => lastBoatSim,
-            busy: () => !!boatOddsFetchInFlight };""", init=init)
+            busy: () => !!boatOddsFetchInFlight, allRacers: () => fullRosterLoaded };""", init=init)
         page.route("**/branches/gh-pages*", lambda r: r.fulfill(json={"commit": {
             "sha": "b" * 40, "commit": {"committer": {"date": "2026-12-20T05:45:00Z"}}}}, headers=CORS))
         page.route("**/boatraceopenapi/api/*/docs/v1/**", lambda r: r.fulfill(json=raw, headers=CORS))
@@ -693,6 +722,76 @@ class Checks:
               "the lineup was not read", 40)
         assert page.evaluate("harness.active()?.race?.rno") == 12, "another race was selected"
         until(page, lambda: not page.workers, f"{len(page.workers)} OCR worker left running", 3)
+        return page, errors
+
+    def boat_names_are_complete(self):
+        """The official program cuts names after four characters."""
+        program = json.loads((self.site / "boatrace/data/today_races.json").read_bytes())
+        rows = json.loads((self.site / "boatrace/data/boatrace_data.json").read_bytes())["racers"]
+        squeeze = lambda text: re.sub(r"\s", "", text)
+        full = {r[0]: squeeze(r[1]) for r in rows}
+        cut = [(venue, race[0], boat[1]) for venue, races in program["venues"].items() for race in races for boat in race[3]
+               if full.get(boat[1], "").startswith(squeeze(boat[2])) and full[boat[1]] != squeeze(boat[2])]
+        venue, number, reg = cut[0]
+        page, _, errors, _ = self.boat(now=f"{program['date']}T07:00:00+09:00")
+        page.route("**/boatraceopenapi/api/*/docs/v1/**", lambda r: r.fulfill(status=404, body="missing", headers=CORS))
+        page.goto(self.url + "boatrace/#compare")
+        page.locator("#today-venue").select_option(venue)
+        page.locator("#today-race-buttons button").nth(number - 1).click()
+        page.wait_for_function("n => harness.active()?.race?.rno === n && harness.sim()", arg=number)
+        assert full[reg] in squeeze(page.locator("#race-table-wrap").text_content()), "a name is cut in the forecast"
+        names = page.locator("#race-slots input[type=text]").evaluate_all("rows => rows.map(e => e.value)")
+        assert f"{full[reg]}({reg})" in map(squeeze, names), "a name is cut in the racer field"
+        page.evaluate("document.getElementById('compare').open = true")
+        while page.locator("#board-more").is_visible():
+            page.click("#board-more")
+        shown = page.locator(".board-fav > span:last-child").evaluate_all("rows => rows.map(e => e.firstChild.textContent)")
+        known = {boat[1] for races in program["venues"].values() for race in races for boat in race[3]} & full.keys()
+        complete = {full[r] for r in known}
+        short = [name for name in map(squeeze, shown) if name not in complete
+                 and any(other.startswith(name) for other in complete)]
+        assert shown and not short, f"names are cut in the comparison: {short[:3]}"
+        return page, errors
+
+    def boat_search_names_the_racer_in_use(self):
+        """The page starts with the racers of the day. All others arrive once a search field is opened."""
+        held = []
+        for choose_first in (False, True):
+            page, _, errors, _ = self.boat()
+            page.route("**/boatrace_data.json*", lambda r: held.append(r))
+            page.goto(self.url + "boatrace/")
+            page.wait_for_function("document.getElementById('loading-state').hidden")
+            page.click("#nav-predict")
+            field, options = page.locator("#racer-input"), page.locator("#racer-ac-list.is-open [data-idx]")
+            first = field.input_value()
+            field.click()
+            until(page, lambda: held, "the other racers are not requested")
+            assert options.count() == 12
+            if choose_first:
+                options.nth(1).click()
+                chosen = field.input_value()
+                assert chosen != first and not options.count()
+            held.pop().continue_()
+            until(page, lambda: page.evaluate("harness.allRacers()"), "the other racers did not arrive")
+            page.wait_for_timeout(100)
+            if choose_first:
+                assert not page.locator(".ac-list.is-open").count(), "the candidates open again after the choice"
+                assert field.input_value() == chosen
+            else:
+                assert options.count() == 12, "the candidates disappear once the other racers arrive"
+                self.leave_search_without_a_choice(page, field, options, "該当する選手が見つかりません")
+            assert not errors, errors
+
+        # The address the page writes for a chosen racer may be opened on a day without that racer.
+        rows = {name: {r[0] for r in json.loads(path.read_bytes())["racers"]} for name, path in (
+            ("day", next(self.site.glob("boatrace/data/generation/*/boatrace_active.json"))),
+            ("all", self.site / "boatrace/data/boatrace_data.json"))}
+        absent = min(rows["all"] - rows["day"])
+        page, _, errors, _ = self.boat()
+        page.goto(self.url + f"boatrace/?r={absent}")
+        page.click("#nav-predict")
+        until(page, lambda: str(absent) in page.locator("#res-badges").inner_text(), "the racer in the address is not shown")
+        assert f"({absent})" in page.locator("#racer-input").input_value(), "the field names another racer than the forecast"
         return page, errors
 
     def boat_storage_blocked(self):
