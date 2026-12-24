@@ -18,7 +18,7 @@
   <meta property="og:description" content="全国24場の公式番組表・競走成績で、6艇の勝率・3連単理論オッズ・発売オッズでの期待値を比較。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./style.css?v=20261222-3" />
+  <link rel="stylesheet" href="./style.css?v=20261224-1" />
 </head>
 <body>
   <header class="site-header">
@@ -88,7 +88,7 @@
               </div>
               <div class="ac-wrap">
                 <input id="racer-input" type="text" class="search-input" autocomplete="off"
-                  placeholder="例: 峰竜太 / みね / 4320 / 佐賀" aria-label="選手検索" aria-expanded="false" aria-controls="racer-ac-list" />
+                  placeholder="例: 峰竜太 / みね / 4320 / 佐賀" aria-label="選手検索" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="racer-ac-list" />
                 <button id="racer-clear" type="button" class="search-clear" aria-label="入力クリア">×</button>
                 <div id="racer-ac-list" class="ac-list" role="listbox"></div>
               </div>
@@ -338,7 +338,7 @@
           <div id="ev-quinella-section" class="ev-quinella-section">
             <div class="ev-quinella-head">
               <div>
-                <h3 id="ev-quinella-heading" class="ev-quinella-title">2連複 期待値ピックアップ（おいしい目）</h3>
+                <h3 id="ev-quinella-heading" class="ev-quinella-title">2連複 期待値ピックアップ（EV1.00以上）</h3>
                 <p id="ev-quinella-status" class="section-sub num" style="margin:2px 0 0;"></p>
               </div>
               <div class="ev-top10-actions">
@@ -348,7 +348,7 @@
             </div>
             <div id="ev-quinella-grid" class="ev-top10-grid ev-quinella-grid num"></div>
           </div>
-          <p class="section-sub ev-top10-note">※ 締切約4分前時点の公式3連単・2連複オッズ（3連単手入力時は手入力優先）×予測確率から期待値（EV）の高い順に抽出しています。最終確定オッズ・的中・利益を保証せず、低確率の高配当目は推定誤差が大きくなります。</p>
+          <p class="section-sub ev-top10-note">※ 締切約4分前時点の公式3連単・2連複オッズ（3連単手入力時は手入力優先）×予測確率から期待値（EV）の高い順に抽出しています。最終確定オッズ・的中・利益を保証せず、低確率の高配当目は推定誤差が大きくなります。EVは高めに出る傾向があります。2026年12月22・23日の257レースで3連単のEV1.00以上をすべて買った場合、的中は計算上の87回に対して65回、確定払戻での回収率は69%でした。</p>
         </section>
 
         <div class="race-results-grid">
@@ -505,14 +505,14 @@
         <div class="card card-pad">
           <div class="toolbar">
             <div class="env-controls">
-              <select id="hm-metric" class="mini-select">
+              <select id="hm-metric" class="mini-select" aria-label="表示する指標">
                 <option value="an_w">通年 1着率 (%)</option>
                 <option value="r3_w">直近3ヶ月 1着率 (%)</option>
                 <option value="an_2">通年 2連対率 (%)</option>
                 <option value="an_3">通年 3連対率 (%)</option>
                 <option value="seas">季節別 1C勝率 (春夏秋冬)</option>
               </select>
-              <select id="hm-area" class="mini-select">
+              <select id="hm-area" class="mini-select" aria-label="地区">
                 <option value="all">全国すべて（24場）</option>
                 <option value="関東">関東（5場）</option>
                 <option value="東海">東海（4場）</option>
@@ -521,7 +521,7 @@
                 <option value="中国">中国（4場）</option>
                 <option value="九州">九州（5場）</option>
               </select>
-              <select id="hm-sort" class="mini-select">
+              <select id="hm-sort" class="mini-select" aria-label="並び順">
                 <option value="c1_desc">イン強い順</option>
                 <option value="c1_asc">イン弱い（荒れやすい）順</option>
                 <option value="manshu_desc">万舟率が高い順</option>
@@ -530,7 +530,7 @@
             </div>
             <span class="section-sub">行をクリック → 勝率予測に反映</span>
           </div>
-          <div id="hm-table-wrap" class="table-wrap"></div>
+          <div id="hm-table-wrap" class="table-wrap" role="region" aria-label="競艇場ごとの傾向" tabindex="0"></div>
         </div>
       </section>
 
@@ -550,7 +550,7 @@
               <h2 style="margin:0;font-size:16px;font-weight:800;">公式レーサーランキング &amp; 独自展開指標</h2>
               <div class="section-sub">選手行をクリックするとその選手を「勝率即時予測」にセットします</div>
             </div>
-            <select id="rank-select" class="mini-select">
+            <select id="rank-select" class="mini-select" aria-label="ランキングの種類">
               <option value="overall">総合勝率 TOP10（直近1年）</option>
               <option value="women">女子レーサー TOP10（直近1年）</option>
               <option value="c1">1コース最強 TOP8</option>
@@ -565,7 +565,7 @@
               <option value="local_kings">当地の鬼（期待勝率超過 TOP10）</option>
             </select>
           </div>
-          <div id="rank-table-wrap" class="table-wrap"></div>
+          <div id="rank-table-wrap" class="table-wrap" role="region" aria-label="ランキング" tabindex="0"></div>
         </div>
 
         <!-- 2-Column Insights -->
@@ -583,7 +583,7 @@
               <h2>展示一番時計 &amp; トップSTの威力</h2>
               <span class="section-sub">外枠ほど倍率が急拡大</span>
             </div>
-            <div id="exh-st-wrap" class="table-wrap"></div>
+            <div id="exh-st-wrap" class="table-wrap" role="region" aria-label="展示とスタートの威力" tabindex="0"></div>
           </div>
         </div>
 
@@ -593,7 +593,7 @@
               <h2 id="eval-heading">時系列で分離した予測検証</h2>
               <span class="section-sub">時間分離による厳密評価</span>
             </div>
-            <div id="eval-table-wrap" class="table-wrap"></div>
+            <div id="eval-table-wrap" class="table-wrap" role="region" aria-label="予測の検証" tabindex="0"></div>
             <div id="eval-footnote" class="info-footnote num"></div>
           </div>
 
@@ -602,24 +602,25 @@
               <h2>級別 × コース別 勝率マトリクス &amp; 3連単出目TOP8</h2>
               <span class="section-sub">公式ファン手帳・実測配当</span>
             </div>
-            <div id="grade-table-wrap" class="table-wrap"></div>
+            <div id="grade-table-wrap" class="table-wrap" role="region" aria-label="級別・コース別の勝率" tabindex="0"></div>
             <div id="top-combos-wrap" class="combo-grid num" style="margin-top:14px;"></div>
           </div>
         </div>
 
-        <section id="venue-drift-card" class="card card-pad" aria-label="開催場別ドリフト診断" hidden></section>
+        <section id="venue-drift-card" class="card card-pad" style="margin-top:20px;" aria-label="開催場別ドリフト診断" hidden></section>
         <section id="eval-history-card" class="card card-pad autoloop-card" aria-label="自動データ収集と日次精度推移" hidden></section>
       </section>
     </div>
   </main>
 
   <footer class="site-footer">
+    <a href="../jra/" class="chip-btn">競馬版（TURFRATE）を開く</a>
     <span>BOATRATE — データ出典：BOAT RACE オフィシャルウェブサイト（レーサー期別成績6期・24場公式データ）および一般財団法人日本モーターボート競走会 競走成績アーカイブをもとに独自集計・統計モデリング。</span>
     <span>※ 本サイトの数値は過去実績に基づく統計的推定であり、将来のレース結果や払戻を保証するものではありません。舟券購入は20歳以上・自己責任で。</span>
   </footer>
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261223-2"></script>
+  <script type="module" src="./app.js?v=20261224-1"></script>
 </body>
 </html>

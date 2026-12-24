@@ -9,6 +9,7 @@ on:
         default: false
         required: false
   # Event-driven startup right after JRA racecard/weight workflows complete (immune to cron drops).
+  # A start before dawn waits for the first race, because the morning starts can come hours late.
   workflow_run:
     workflows: ["JRA autonomous pipeline and Pages", "JRA race-day weights"]
     types: [completed]
@@ -35,6 +36,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
+      actions: write  # Start the weight watch before the first race.
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
@@ -83,6 +85,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
+      actions: write  # Start the weight watch before the first race.
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
@@ -124,6 +127,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:

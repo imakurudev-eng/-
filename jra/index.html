@@ -24,7 +24,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261222-1" />
+  <link rel="stylesheet" href="./style.css?v=20261224-1" />
 </head>
 <body>
   <header class="site-header">
@@ -92,7 +92,7 @@
               </div>
               <div class="ac-wrap">
                 <input id="jockey-input" type="text" class="search-input" autocomplete="off"
-                  placeholder="例: ルメール / 川田 / 武豊 / 戸崎" aria-label="騎手検索" aria-expanded="false" aria-controls="jockey-ac-list" />
+                  placeholder="例: ルメール / 川田 / 武豊 / 戸崎" aria-label="騎手検索" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="jockey-ac-list" />
                 <button id="jockey-clear" type="button" class="search-clear" aria-label="入力クリア">×</button>
                 <div id="jockey-ac-list" class="ac-list" role="listbox"></div>
               </div>
@@ -377,7 +377,7 @@
           <div class="section-heading">
             <div>
               <h2 id="race-heading">全出走馬 予測確率 &amp; 期待値（EV）テーブル</h2>
-              <span class="section-sub">※AI予測はオッズ不使用の純粋実力モデル。単勝オッズ欄（公式自動反映／手入力可）との乖離から妙味馬（EV&gt;100%）を抽出します。</span>
+              <span class="section-sub">※AI予測はオッズ不使用の純粋実力モデル。単勝オッズ欄（公式自動反映／手入力可）と比べ、EVが100%を超える馬を示します。EVは計算上の値で、回収を保証しません。</span>
             </div>
             <div class="seg-tabs" role="group" aria-label="並び替え">
               <button class="seg-btn is-active" data-rsort="prob">予測1着率順</button>
@@ -400,7 +400,7 @@
                   <button type="button" class="ev-filter-btn" data-jra-ev-filter="plus">EV≥100%</button>
                 </div>
                 <button type="button" id="jra-clear-ev-btn" class="ev-clear-btn" hidden>クリア</button>
-                <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;">
+                <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;" aria-label="1着馬で絞り込む">
                   <option value="all">全馬頭（TOP15）</option>
                 </select>
               </div>
@@ -434,14 +434,14 @@
         <div class="card card-pad">
           <div class="toolbar">
             <div class="env-controls">
-              <select id="hm-metric" class="mini-select">
+              <select id="hm-metric" class="mini-select" aria-label="表示する指標">
                 <option value="waku_w">全レース 枠番別1着率 (%)</option>
                 <option value="turf_waku_w">芝コース 枠番別1着率 (%)</option>
                 <option value="dirt_waku_w">ダート 枠番別1着率 (%)</option>
                 <option value="waku_t3">全レース 枠番別複勝率 (%)</option>
                 <option value="style">脚質別 1着シェア（逃げ〜追込）</option>
               </select>
-              <select id="hm-sort" class="mini-select">
+              <select id="hm-sort" class="mini-select" aria-label="並び順">
                 <option value="jyo_asc">場コード順（01札幌〜10小倉）</option>
                 <option value="fav_desc">本命堅い順（1人気勝率）</option>
                 <option value="manshu_desc">波乱順（万馬券率・高配当）</option>
@@ -450,7 +450,7 @@
             </div>
             <span class="section-sub">行をクリック → 勝率即時予測に反映</span>
           </div>
-          <div id="hm-table-wrap" class="table-wrap"></div>
+          <div id="hm-table-wrap" class="table-wrap" role="region" aria-label="競馬場ごとの傾向" tabindex="0"></div>
         </div>
       </section>
 
@@ -470,7 +470,7 @@
               <h2 style="margin:0;font-size:16px;font-weight:800;">JRA 騎手・種牡馬・調教師ランキング</h2>
               <div class="section-sub">騎手・種牡馬の行をクリックすると「勝率即時予測」に即セットします</div>
             </div>
-            <select id="rank-select" class="mini-select">
+            <select id="rank-select" class="mini-select" aria-label="ランキングの種類">
               <option value="jockey_wins">騎手リーディング（勝利数 TOP12）</option>
               <option value="jockey_overall">騎手 勝率TOP12（80騎乗以上）</option>
               <option value="jockey_turf">芝コース最強騎手 TOP10</option>
@@ -482,7 +482,7 @@
               <option value="trainer_overall">調教師リーディング TOP12</option>
             </select>
           </div>
-          <div id="rank-table-wrap" class="table-wrap"></div>
+          <div id="rank-table-wrap" class="table-wrap" role="region" aria-label="ランキング" tabindex="0"></div>
         </div>
 
         <!-- 2-Column Insights -->
@@ -500,7 +500,7 @@
               <h2>芝 vs ダート 枠番・脚質実測マトリクス</h2>
               <span class="section-sub">外枠ダート有利・内枠芝傾向</span>
             </div>
-            <div id="waku-surf-wrap" class="table-wrap"></div>
+            <div id="waku-surf-wrap" class="table-wrap" role="region" aria-label="芝・ダート別の枠番と脚質" tabindex="0"></div>
           </div>
         </div>
 
@@ -510,7 +510,7 @@
               <h2 id="eval-heading">ゼロリーク未来検証（オッズ不使用）</h2>
               <span class="section-sub">時間分離による厳密評価</span>
             </div>
-            <div id="eval-table-wrap" class="table-wrap"></div>
+            <div id="eval-table-wrap" class="table-wrap" role="region" aria-label="予測の検証" tabindex="0"></div>
             <div id="eval-footnote" class="info-footnote num"></div>
           </div>
 
@@ -519,7 +519,7 @@
               <h2>人気別 勝率・複勝率・単勝回収率 ＆ 枠連出目TOP8</h2>
               <span class="section-sub">JRA公式実測値</span>
             </div>
-            <div id="pop-table-wrap" class="table-wrap"></div>
+            <div id="pop-table-wrap" class="table-wrap" role="region" aria-label="人気別の成績" tabindex="0"></div>
             <div id="top-wakuren-wrap" class="combo-grid num" style="margin-top:14px;"></div>
           </div>
         </div>
@@ -531,14 +531,13 @@
   </main>
 
   <footer class="site-footer">
-    <div class="footer-inner">
-      <div><strong>TURFRATE</strong> — JRA中央競馬 ゼロリーク統計予測ラボ（JRA公式データ自動集計）</div>
-      <div>※本サイトの予測は統計的参考値であり、馬券購入の的中・利益を保証するものではありません。20歳未満の勝馬投票券購入は法律で禁止されています。</div>
-    </div>
+    <a href="../boatrace/" class="chip-btn">競艇版（BOATRATE）を開く</a>
+    <span>TURFRATE — JRA中央競馬 ゼロリーク統計予測ラボ（JRA公式データ自動集計）</span>
+    <span>※ 本サイトの予測は統計的参考値であり、馬券購入の的中・利益を保証するものではありません。20歳未満の勝馬投票券購入は法律で禁止されています。</span>
   </footer>
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261223-3"></script>
+  <script type="module" src="./app.js?v=20261224-1"></script>
 </body>
 </html>

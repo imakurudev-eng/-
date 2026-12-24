@@ -198,10 +198,15 @@ function srcPill(kind, label, title = "") {
   return `<span class="src-pill is-${kind}"${title ? ` title="${escapeHTML(title)}"` : ""}>${escapeHTML(label)}</span>`;
 }
 
+/** The official handbook pads each name to eight characters. */
+function tidyName(name) {
+  return name.split(/　{2,}/).map(part => part.replaceAll("　", "")).join(" ");
+}
+
 function unpackRacer(arr) {
   return {
     reg: arr[0],
-    name: arr[1],
+    name: tidyName(arr[1]),
     kana: arr[2],
     branch: arr[3],
     grade: arr[4],
@@ -366,7 +371,7 @@ function buildVerdict(racer, stadium, course, res) {
     else if (w >= 46) parts.push(`<strong>標準〜やや警戒が必要なイン戦</strong>です。2・3コースの攻めや展示気配を合わせて確認したい水準です。`);
     else parts.push(`<strong>波乱含みのイン戦（逃げ苦戦傾向）</strong>です。差し・捲りの頭まで視野に入ります。`);
   } else {
-    if (diff >= 6) parts.push(`<strong>${course}コース巧者として明確な上積み（全国比+${diff.toFixed(1)}pt）</strong>があります。1着頭・連対軸として妙味十分です。`);
+    if (diff >= 6) parts.push(`<strong>${course}コース巧者として明確な上積み（全国比+${diff.toFixed(1)}pt）</strong>があります。1着や連対の軸の候補になります。`);
     else if (diff >= 2) parts.push(`全国平均(${nat.toFixed(1)}%)を上回る好相性コースです。3連対率${res.top3.toFixed(1)}%で舟券の軸候補になります。`);
     else if (diff <= -3) parts.push(`${course}コースでは全国平均を下回る苦戦傾向です。展開待ちや紐評価が現実的です。`);
     else parts.push(`${course}コースの標準的な実力帯です。モーター気配や展示タイム次第で着順が動きます。`);
@@ -870,7 +875,7 @@ function renderRaceSlots() {
       <div class="race-slot-top">
         <span class="boat-pill b${frame}" aria-label="${frame}枠">${frame}</span>
         <div class="ac-wrap">
-          <input type="text" class="search-input" id="race-in-${frame}" value="${escapeHTML(racer.name)} (${racer.reg})" autocomplete="off" aria-label="${frame}枠の選手検索" />
+          <input type="text" class="search-input" id="race-in-${frame}" value="${escapeHTML(racer.name)} (${racer.reg})" autocomplete="off" aria-label="${frame}枠の選手検索" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="race-ac-${frame}" />
           <div class="ac-list" id="race-ac-${frame}" role="listbox"></div>
         </div>
       </div>
@@ -1041,7 +1046,7 @@ function renderBoatValueQuinellas(sim, auto, info) {
         ? "このレースの2連複オッズは未取得です（繰下げ後の締切約4分前に再取得します）。"
         : "このレースの2連複オッズは未取得です（以降のレースは締切約4分前に自動取得されます）。")
       : info.state === "upcoming"
-        ? "締切約4分前の公式2連複オッズ取得後、期待値（EV≥1.00）のおいしい目を自動ピックアップします。"
+        ? "締切約4分前の公式2連複オッズ取得後、期待値（EV）が1.00以上の目を自動で抽出します。"
         : info.state === "imminent"
           ? "締切4分前の公式2連複オッズを取得・反映待ちです。自動で再確認します。"
           : "このレースの締切4分前2連複オッズ記録はありません。";
@@ -1058,7 +1063,7 @@ function renderBoatValueQuinellas(sim, auto, info) {
 
   if (badgeEl) {
     badgeEl.textContent = ranked.plusCount > 0
-      ? `妙味 ${ranked.plusCount}通り`
+      ? `EV≥1.0 ${ranked.plusCount}通り`
       : "EV≥1.0なし";
   }
   if (statusEl) {
@@ -1066,16 +1071,16 @@ function renderBoatValueQuinellas(sim, auto, info) {
     if (appState.evQuinellaShowAll) {
       statusEl.textContent = `${note}全${ranked.totalWithOdds}通りをEV降順で表示中 ｜ EV≥1.00: ${ranked.plusCount} / ${ranked.totalWithOdds}通り`;
     } else if (ranked.mode === "value") {
-      statusEl.textContent = `${note}EV≥1.00のおいしい目をピックアップ（${ranked.plusCount} / ${ranked.totalWithOdds}通り）`;
+      statusEl.textContent = `${note}EV≥1.00の目を抽出（${ranked.plusCount} / ${ranked.totalWithOdds}通り）`;
     } else {
-      statusEl.textContent = `${note}EV≥1.00の妙味目はありません（上位${ranked.items.length}通りを参考表示 / 全${ranked.totalWithOdds}通り）`;
+      statusEl.textContent = `${note}EV≥1.00の目はありません（上位${ranked.items.length}通りを参考表示 / 全${ranked.totalWithOdds}通り）`;
     }
   }
   if (toggleBtn) {
     const canToggle = ranked.totalWithOdds > ranked.items.length || appState.evQuinellaShowAll;
     toggleBtn.hidden = !canToggle;
     toggleBtn.textContent = appState.evQuinellaShowAll
-      ? "おいしい目のみ"
+      ? "EV≥1.00のみ"
       : `全${ranked.totalWithOdds}通りを見る`;
   }
 
@@ -1086,9 +1091,6 @@ function renderBoatValueQuinellas(sim, auto, info) {
 
   grid.innerHTML = ranked.items.map((item, idx) => {
     const plus = item.ev >= 1.0;
-    const tastyTag = plus
-      ? `<span class="ev-tasty-pill">${item.ev >= 1.2 ? "高妙味" : "妙味"}</span>`
-      : "";
     return `
       <div class="ev-top10-item ev-quinella-item ${plus ? "is-plus" : ""}">
         <span class="ev-rank-badge">${idx + 1}</span>
@@ -1097,7 +1099,6 @@ function renderBoatValueQuinellas(sim, auto, info) {
             <span class="ev-quinella-pair" aria-label="2連複 ${item.code}">
               <span class="boat-pill b${item.a}">${item.a}</span><span class="ev-eq">=</span><span class="boat-pill b${item.b}">${item.b}</span>
             </span>
-            ${tastyTag}
             ${autoOddsPill(auto, "締切4分前公式2連複オッズ")}
           </div>
           <div class="ev-top10-meta">
@@ -2845,7 +2846,7 @@ function renderHeatmap() {
 /* ---------- View 4: Analytics, Rankings & Validation ---------- */
 function renderRankings() {
   const key = document.getElementById("rank-select").value;
-  const list = DATA.rankings[key] || [];
+  const list = (DATA.rankings[key] || []).map(x => ({ ...x, name: tidyName(x.name) }));
   let head = "", body = "";
 
   if (key === "overall" || key === "women") {
@@ -3008,15 +3009,21 @@ function renderVenueDrift() {
   const pct = value => Number.isFinite(value) ? `${fixed(100 * value, 1)}%` : "—";
   const rows = Object.entries(drift.venues).map(([jcd, v]) => {
     const name = stadiumById.get(jcd)?.name ?? jcd;
-    return `<tr><th scope="row">${escapeHTML(name)}</th><td>${v.n}</td><td>${v.n_c1}</td>
-      <td>${pct(v.c1_actual)}</td><td>${pct(v.c1_predicted)}</td><td>${fixed(v.c1_z, 2)}</td>
-      <td>${fixed(v.trifecta_ll, 3)}</td><td>${v.alert ? "ドリフト警戒" : "—"}</td></tr>`;
+    return `<tr><td><strong>${escapeHTML(name)}</strong></td><td class="r">${v.n}</td><td class="r">${v.n_c1}</td>
+      <td class="r">${pct(v.c1_actual)}</td><td class="r">${pct(v.c1_predicted)}</td><td class="r">${fixed(v.c1_z, 2)}</td>
+      <td class="r">${fixed(v.trifecta_ll, 3)}</td><td>${v.alert ? "ドリフト警戒" : "—"}</td></tr>`;
   }).join("");
-  panel.innerHTML = `<h3>開催場別ドリフト診断</h3>
-    <p>${EVAL_HISTORY?.venue_drift ? "最新の候補" : "稼働モデル"}の評価 ${escapeHTML(drift.start)}〜${escapeHTML(drift.end)}。
-      1Cは予測進入と確定進入が一致したレースで集計。</p>
-    <div class="table-scroll"><table><thead><tr><th>場</th><th>件数</th><th>1C一致</th><th>1C実測</th>
-      <th>1C予測</th><th>z値</th><th>3連単LogLoss</th><th>状態</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  panel.innerHTML = `
+    <div class="section-heading">
+      <h2>開催場別ドリフト診断</h2>
+      <span class="section-sub">${EVAL_HISTORY?.venue_drift ? "最新の候補" : "稼働モデル"}の評価 ${escapeHTML(drift.start)}〜${escapeHTML(drift.end)}。1Cは予測進入と確定進入が一致したレースで集計。</span>
+    </div>
+    <div class="table-wrap" role="region" aria-label="開催場別ドリフト診断" tabindex="0">
+      <table class="data-table">
+        <thead><tr><th>場</th><th class="r">件数</th><th class="r">1C一致</th><th class="r">1C実測</th><th class="r">1C予測</th><th class="r">z値</th><th class="r">3連単LogLoss</th><th>状態</th></tr></thead>
+        <tbody class="num">${rows}</tbody>
+      </table>
+    </div>`;
   panel.hidden = false;
 }
 
@@ -3143,7 +3150,7 @@ function renderAutoLoopDashboard() {
         <path d="${pathOf("top1")}" fill="none" stroke="var(--up)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
       </svg>
     </div>
-    <div class="table-wrap">
+    <div class="table-wrap" role="region" aria-label="日ごとの精度" tabindex="0">
       <table class="data-table">
         <thead><tr><th>日付</th><th class="r">対象R</th><th class="r">1着的中（展示/出走表）</th><th class="r">3連単TOP15</th><th class="r">1着AUC</th><th class="r">3連単LL</th></tr></thead>
         <tbody class="num">${recentRows}</tbody>

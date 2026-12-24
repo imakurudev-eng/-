@@ -16,6 +16,7 @@ from official import write_json
 CARDS = Path("jra/data/today_races.json")
 INTERVAL = 300
 LEAD = timedelta(minutes=75)
+MAX_HOURS = 5.2
 
 
 def scheduled(day, card):
@@ -223,7 +224,7 @@ def main():
         return
 
     next_card_check = 0
-    stop = time.monotonic() + 3 * 3600
+    stop = time.monotonic() + MAX_HOURS * 3600
     while time.monotonic() < stop:
         now = datetime.now(jra.JST)
         remaining = [current_start(day, card, feed) for card in cards if not card.get("result")]

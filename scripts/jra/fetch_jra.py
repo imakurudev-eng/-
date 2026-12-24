@@ -1434,19 +1434,58 @@ def card_result(sde, rparsed):
     return res_info, winner_meta
 
 
+def race_conditions(card, final, published):
+    """Weather and going to show. JRA clears both from a card once its race is over.
+
+    The result page has the official pair. Until it can be read, keep the pair already published.
+    """
+    for weather, going in ((final.get("weather"), final.get("track_cond")),
+                           (card.get("weather"), card.get("track_cond")),
+                           (published.get("wth"), published.get("cond"))):
+        if weather and going:
+            return weather, going
+    return "", card.get("track_cond") or "良"
+
+
+def fill_missing_cards(ddes, days_out, published):
+    """Add the last published card of each race that could not be read now, and count the rest by date.
+
+    Runners have no numbers until the draw, about a day ahead: on a Friday only Saturday's cards are out.
+    """
+    fresh = {r["rid"] for venues in days_out.values() for races in venues.values() for r in races}
+    kept = 0
+    waiting: dict[str, int] = defaultdict(int)
+    meetings: dict[tuple[str, str], bool] = {}
+    for dde in ddes if fresh else ():
+        rid, rdate, jyo, *_ = cname_to_race_id(dde)
+        known = rid in fresh
+        if not known and (rdate, rid) in published:
+            days_out[rdate][jyo].append(published[rdate, rid])
+            kept += 1
+            known = True
+        waiting[rdate] += not known
+        meetings[rdate, jyo] = meetings.get((rdate, jyo), True) and known
+    # A few early cards do not replace the last meetings, and mostly old cards are not an update.
+    if not any(meetings.values()) or kept > len(fresh):
+        raise RacecardsUnavailable(f"Retrieved {len(fresh)}/{len(ddes)} advertised racecards.")
+    return kept, {day: n for day, n in waiting.items() if n}
+
+
 def cmd_racecard(args):
     """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
     now_jst = datetime.now(JST)
     today_iso = now_jst.date().isoformat()
+    old = json.loads(args.output.read_bytes()) if args.output.is_file() else {}
+    published = {(day, r.get("rid")): r for day, venues in old.get("days", {}).items()
+                 for races in venues.values() for r in races}
 
     try:
         ddes = official_card_links(args)
         reused_index = False
     except RacecardsUnavailable:
-        if not args.keep_existing or _RATE_BLOCKED or not args.output.is_file():
+        if not args.keep_existing or _RATE_BLOCKED or not old:
             raise
-        cached = json.loads(args.output.read_bytes())
-        ddes = same_day_links(cached, today_iso)
+        ddes = same_day_links(old, today_iso)
         if not ddes:
             raise
         reused_index = True
@@ -1474,6 +1513,8 @@ def cmd_racecard(args):
         except Exception as exc:
             print(f"Note: walk-forward snapshot skipped ({exc})", flush=True)
 
+    unnumbered: set[str] = set()
+
     def _fetch_one(dde: str):
         p = cname_to_race_id(dde)
         if not p:
@@ -1486,11 +1527,14 @@ def cmd_racecard(args):
         body_sha = getattr(_TLS, "denma_body_sha", None)
         dparsed = parse_jra_denma(dde, dhtml)
         if not dparsed:
+            if (p[1], rid) not in published:
+                unnumbered.add(dde)
             return None
         hdr, ents, peds = dparsed
         hdr["body_sha"] = body_sha
         res_info = None
         winner_meta = None
+        final = {}
         sde = sde_by_rid.get(rid)
         if sde:
             rhtml = jra_request("/JRADB/accessS.html", sde, pause=args.pause)
@@ -1498,6 +1542,7 @@ def cmd_racecard(args):
                 rparsed = parse_jra_result(sde, rhtml)
                 if rparsed:
                     res_info, winner_meta = card_result(sde, rparsed)
+                    final = rparsed[0]
         # Sync live weather / track condition from official accessJ baba_info for today's unfinished races
         if not res_info and hdr["race_date"] == today_iso:
             b = baba_info.get(hdr["jyo"])
@@ -1507,7 +1552,7 @@ def cmd_racecard(args):
                 live_cond = b.get("ba_d") if hdr["surface"] == "ダート" else b.get("ba_s")
                 if live_cond in ("良", "稍重", "重", "不良"):
                     hdr["track_cond"] = live_cond
-        return hdr, ents, peds, res_info, winner_meta, fetched_at
+        return hdr, ents, peds, res_info, winner_meta, fetched_at, final
 
     days_out: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
     winner_meta_by_rid: dict[str, dict] = {}
@@ -1516,7 +1561,8 @@ def cmd_racecard(args):
 
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         results = list(ex.map(_fetch_one, ddes))
-        missing = [i for i, res in enumerate(results) if res is None]
+        # A page that was served without numbered runners is waiting for the draw. Later runs read it again.
+        missing = [i for i, res in enumerate(results) if res is None and ddes[i] not in unnumbered]
         # One unavailable page used to hold back every meeting until the next full run.
         if 0 < len(missing) < len(ddes) and not _RATE_BLOCKED:
             print(f"Retrying {len(missing)} missing official racecards.", flush=True)
@@ -1527,10 +1573,18 @@ def cmd_racecard(args):
         for res in results:
             if res is None:
                 continue
-            hdr, ents, peds, res_info, winner_meta, fetched_at = res
+            hdr, ents, peds, res_info, winner_meta, fetched_at, final = res
             all_peds.extend(peds)
             rdate = hdr["race_date"]
             jyo = hdr["jyo"]
+            start = _jst_deadline_utc(rdate, hdr["start_time"])
+            started = bool(start and fetched_at >= start)
+            before = published.get((rdate, hdr["race_id"]), {}) if started else {}
+            weather, going = race_conditions(hdr, final, before)
+            # The career records go with them, and the features of a horse new to JRA start from its record.
+            careers = {h["hid"]: h.get("car") for h in before.get("horses", []) if h.get("hid")}
+            for e in ents:
+                e["career"] = e["career"] or careers.get(e["horse_id"]) or ""
             if winner_meta:
                 winner_meta_by_rid[hdr["race_id"]] = winner_meta
             horses_out = []
@@ -1593,8 +1647,8 @@ def cmd_racecard(args):
                 "surf": hdr["surface"],
                 "dir": hdr["direction"],
                 "dist": hdr["distance"],
-                "wth": hdr["weather"],
-                "cond": hdr["track_cond"] or "良",
+                "wth": weather,
+                "cond": going,
                 "age": hdr["age_cond"],
                 "wtc": hdr["weight_cond"],
                 "prize": hdr["prize1"],
@@ -1611,6 +1665,10 @@ def cmd_racecard(args):
                 race_obj["result"] = res_info
             days_out[rdate][jyo].append(race_obj)
 
+            # A card read after the start is not a pre-race observation. Keeping one per visit also made the
+            # nightly refit see new inputs until the next cards came out.
+            if started:
+                continue
             snap_payload = {
                 "scheduled": hdr["start_time"],
                 "body_sha256": hdr["body_sha"],
@@ -1654,15 +1712,22 @@ def cmd_racecard(args):
                     all_peds,
                 )
         added_snaps = record_snapshots(con, snap_rows)
+        parsed = sum(res is not None for res in results)
         cards = [row for row in snap_rows if row[0] == "jra_denma"]
         pre_snaps = sum(bool(row[5] and row[4] < row[5]) for row in cards)
         complete = sum(bool(row[5] and row[4] < row[5] and all(
             isinstance(e[11], int) and 340 <= e[11] <= 640 for e in row[-1]["entries"]
         )) for row in cards)
         job_summary("JRA racecard snapshots",
-                    f"requested={len(ddes)}, parsed={len(cards)}, before known deadline={pre_snaps}, "
+                    f"requested={len(ddes)}, parsed={parsed}, before the start={len(cards)}, "
+                    f"before known deadline={pre_snaps}, "
                     f"complete weights before deadline={complete}, new observations={added_snaps}")
         con.close()
+
+    kept, waiting = fill_missing_cards(ddes, days_out, published)
+    if kept or waiting:
+        job_summary("JRA racecards published in part", f"{len(ddes)} advertised, {kept} kept from the previous "
+                    f"publication, {sum(waiting.values())} still to come. Later runs will add them.")
 
     # Sort races by rno and attach strictly CAUSAL same-day earlier-race track bias per (date, jyo, surf)!
     for rdate in days_out:
@@ -1693,26 +1758,20 @@ def cmd_racecard(args):
                     elif wm["is_front"] is False:
                         st[4] += 1
 
-    sorted_dates = sorted(days_out.keys())
     total_r = sum(len(rs) for venues in days_out.values() for rs in venues.values())
-    if total_r != len(ddes):
-        raise RacecardsUnavailable(f"Retrieved {total_r}/{len(ddes)} advertised racecards.")
-    if args.output.is_file():
-        old = json.loads(args.output.read_text(encoding="utf-8"))
-        if reused_index:
-            for other, venues in old["days"].items():
-                if other != today_iso:
-                    days_out[other] = venues
-            sorted_dates = sorted(days_out)
-        previous = {r["rid"]: r.get("result") for venues in old.get("days", {}).values()
-                    for races in venues.values() for r in races}
-        for venues in days_out.values():
-            for races in venues.values():
-                for race in races:
-                    before = previous.get(race["rid"])
-                    after = keep_verified_payouts(race.get("result"), before)
-                    if after is not None:
-                        race["result"] = after
+    if reused_index:
+        for other, venues in old["days"].items():
+            if other != today_iso:
+                days_out[other] = venues
+        waiting.update({day: n for day, n in old.get("waiting", {}).items() if day != today_iso})
+    sorted_dates = sorted(days_out)
+    previous = {rid: r.get("result") for (_, rid), r in published.items()}
+    for venues in days_out.values():
+        for races in venues.values():
+            for race in races:
+                after = keep_verified_payouts(race.get("result"), previous.get(race["rid"]))
+                if after is not None:
+                    race["result"] = after
 
     results = [r["result"] for v in days_out.values() for rs in v.values() for r in rs if r.get("result")]
     missing = sum(not r["payouts"].get("3連単") for r in results)
@@ -1730,6 +1789,8 @@ def cmd_racecard(args):
         "baba": baba_info,
         "days": {d: dict(sorted(days_out[d].items())) for d in sorted_dates},
     }
+    if waiting:
+        payload["waiting"] = dict(sorted(waiting.items()))
     if reused_index:
         payload["index_source"] = "cached_links"
     write_json(args.output, payload)

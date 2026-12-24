@@ -431,6 +431,78 @@ class JraLiveOddsTests(unittest.TestCase):
         self.assertIn(feed["races"][rid]["lead_sec"], range(240, 271))
         self.assertNotIn("shifted_deadlines", feed)
 
+    def test_a_start_before_dawn_keeps_the_first_races(self):
+        """The morning starts can come hours late. An earlier one waits, without a request to JRA."""
+        day = "2026-12-20"
+        races = [make_card(day=day, rno=1, start_time="09:40"), make_card(day=day, rno=12, start_time="16:25")]
+
+        def start(at, drawn="00:00"):
+            now = datetime.fromisoformat(f"{day}T{at}:00+09:00")
+            events = []
+
+            def log(name):
+                events.append(f"{now:%H:%M} {name}")
+
+            def sleep(seconds):
+                nonlocal now
+                now += timedelta(seconds=seconds)
+
+            def capture(day, cards, cnames, feed, details, **_):
+                for card in cards:
+                    deadline = lo.deadline_dt(day, card["deadline"])
+                    if lo.due_for_capture(deadline, now, feed["races"].get(card["rid"]), card["deadline"]):
+                        lead = (deadline - now).total_seconds()
+                        feed["races"][card["rid"]] = {"deadline": card["deadline"], "lead_sec": lead}
+                        log(f"{card['number']}R")
+                return []
+
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(lo, "datetime", wraps=datetime) as clock, \
+                    patch.object(lo.time, "sleep", side_effect=sleep), \
+                    patch.object(lo.time, "monotonic", side_effect=lambda: now.timestamp()), \
+                    patch.object(lo, "load_program", return_value={}), \
+                    patch.object(lo, "build_race_cards", side_effect=lambda *_: [
+                        dict(r) for r in (races if f"{now:%H:%M}" >= drawn else races[1:])]), \
+                    patch.object(lo, "discover_odds3t_cnames", side_effect=lambda *_: log("links") or {}), \
+                    patch.object(lo.subprocess, "run", side_effect=lambda cmd, **_: log(cmd[3])), \
+                    patch.object(lo, "capture_due_races", side_effect=capture), \
+                    patch.object(lo, "write_github_output", side_effect=lambda _, value: log(f"finished={value}")), \
+                    patch.object(sys, "argv", ["live_odds.py", "--publish", tmp]), \
+                    patch("builtins.print"):
+                clock.now.side_effect = lambda _tz=None: now
+                lo.main()
+            return events
+
+        # Three windows cannot reach the last race from here. A later start takes the day.
+        self.assertEqual(start("00:31"), ["00:31 finished=true"])
+        self.assertEqual(start("02:24"), ["07:36 finished=false"])
+        self.assertEqual(start("07:36"), ["08:25 jra-weights.yml", "08:25 links", "09:35 1R", "12:48 finished=false"])
+        self.assertEqual(start("12:48"), ["15:10 jra-weights.yml", "15:10 links", "16:20 12R", "16:20 finished=true"])
+        # A late start loses no time.
+        self.assertEqual(start("09:34"), ["09:34 links", "09:35 1R", "14:46 finished=false"])
+        # Only the main race was published at first. The cards added during the wait are watched too.
+        self.assertEqual(start("05:10", drawn="05:17"),
+                         ["08:25 jra-weights.yml", "08:25 links", "09:35 1R", "10:22 finished=false"])
+
+    def test_a_waiting_watch_reads_the_racecards_on_main(self):
+        day = "2026-12-20"
+        old, new = ({"days": {day: {"06": [{"rid": rid}]}}} for rid in ("old", "new"))
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(lo.subprocess, "check_output", return_value=json.dumps(new)) as request:
+            path = Path(tmp, "today_races.json")
+            path.write_text(json.dumps(old))
+            self.assertEqual(lo.load_program(day, path), old)
+            request.assert_not_called()
+            self.assertEqual(lo.load_program(day, path, latest=True), new)
+            request.side_effect = subprocess.TimeoutExpired("gh", 15)
+            self.assertEqual(lo.load_program(day, path, latest=True), old)
+
+    def test_the_weight_watch_does_not_stop_the_odds(self):
+        for error in (FileNotFoundError(), subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 20)):
+            with patch.object(lo.subprocess, "run", side_effect=error), patch("builtins.print") as log:
+                lo.start_weight_watch()
+            self.assertIn("::warning::", log.call_args.args[0])
+
     def test_36_full_gate_18h_races_stay_far_below_500kib_gzip_and_prune_stale(self):
         rng = random.Random(20261220)
         day = "2026-12-20"

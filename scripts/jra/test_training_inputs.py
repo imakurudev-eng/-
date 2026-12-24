@@ -10,14 +10,14 @@ class TrainingInputsTest(unittest.TestCase):
         self.addCleanup(db.close)
         db.executescript("""
             CREATE TABLE races (race_id, race_date);
-            CREATE TABLE entries (race_id, umaban, finish);
+            CREATE TABLE entries (race_id, umaban, finish, horse_id);
             CREATE TABLE horses (horse_id, sire_name, damsire_name);
             CREATE TABLE trainers (trainer_id, stable);
             CREATE TABLE pre_race_snapshot_observations
                (source, race_date, venue, rno, payload_sha, fetched_at, deadline_at);
             CREATE TABLE pre_race_snapshots (source, race_date, venue, rno, payload_sha);
             INSERT INTO races VALUES ('1','2026-12-19');
-            INSERT INTO entries VALUES ('1',1,3);
+            INSERT INTO entries VALUES ('1',1,3,'1');
             INSERT INTO horses VALUES ('1','a','b');
             INSERT INTO trainers VALUES ('1','栗東');
         """)
@@ -33,6 +33,8 @@ class TrainingInputsTest(unittest.TestCase):
             after = history_digest(db)
             self.assertNotEqual(before, after)
             before = after
+        db.execute("INSERT INTO horses VALUES ('2','a','b')")
+        self.assertEqual(before, history_digest(db), "a horse of a future card is not a training input")
         for day in ("2026-12-20", "2026-12-18"):
             db.execute(
                 "INSERT INTO pre_race_snapshots VALUES ('jra_denma',?,'01',1,'hash')",

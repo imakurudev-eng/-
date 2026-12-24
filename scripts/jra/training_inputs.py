@@ -16,7 +16,9 @@ def history_digest(db):
     queries = [
         "SELECT * FROM races ORDER BY race_id",
         "SELECT * FROM entries ORDER BY race_id, umaban",
-        "SELECT horse_id, sire_name, damsire_name FROM horses ORDER BY horse_id",
+        # Future cards add horses too. They count once a race of theirs is in the history.
+        "SELECT horse_id, sire_name, damsire_name FROM horses "
+        "WHERE horse_id IN (SELECT horse_id FROM entries) ORDER BY horse_id",
         "SELECT trainer_id, stable FROM trainers ORDER BY trainer_id",
     ]
     # Include historical observations used by promotion. Future cards, weight

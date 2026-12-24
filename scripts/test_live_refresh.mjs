@@ -53,7 +53,10 @@ test("do not apply the previous result or preview to changed entrants", () => {
   const running = day({ ...race, result: null });
   const missing = day({ ...race, result: null, preview: null }, 200);
   assert.equal(first(reconcileDay(running, missing)).preview.exhCount, 6);
-  assert.match(liveStatus(running, first(running), stamp + 25*60000), /更新待ち/);
+  // A fixed time of the day. From 23:35 JST the later check would fall on the next day.
+  const noon = Date.parse(date + "T12:00:00+09:00");
+  const late = { ...running, published: new Date(noon).toISOString() };
+  assert.match(liveStatus(late, first(late), noon + 25*60000), /更新待ち/);
 });
 
 const card = { rid: "202609050607", rno: 7, horses: [1,2,3,4,5].map(u => ({ u, hid: "h"+u })) };

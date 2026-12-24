@@ -1,5 +1,6 @@
 import json
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -8,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import fetch_kibetsu
 import fetch_results_and_programs as boat
+import fetch_stadiums
 import official
 import today_card
 from jra import fetch_jra as jra
@@ -82,6 +85,7 @@ class TodayCardTests(unittest.TestCase):
         (self.clone / ".work").mkdir()
         self.enterContext(patch.object(today_card, "ROOT", self.clone))
         self.pauses = self.enterContext(patch.object(today_card.time, "sleep"))
+        self.report = self.enterContext(patch.object(today_card, "print", create=True))
 
     def configure(self, where):
         self.git(where, "config", "user.name", "t")
@@ -108,6 +112,7 @@ class TodayCardTests(unittest.TestCase):
         self.assertFalse(today_card.publish(self.DAY))
         self.assertEqual(self.git(self.origin, "rev-parse", "main"), before)
         self.assertEqual((self.clone / ".work/calls").read_text(), "4")
+        self.assertIn("::warning::", self.report.call_args.args[0])
 
     def test_program_published_meanwhile_is_left_alone(self):
         other = self.clone.with_name("other")
@@ -154,6 +159,84 @@ class BoatArchiveTests(unittest.TestCase):
             self.assertEqual(boat.ingest(db, [("K", day)], defer_unavailable=True), {("K", str(day)): True})
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ingested").fetchone()[0], 1)
         self.assertIn("HTTP 403", report.call_args_list[0].args[0])
+
+
+class RacerPeriodTests(unittest.TestCase):
+    """Grades and averages change on January 1 and July 1."""
+
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute(fetch_kibetsu.SCHEMA)
+        self.report = self.enterContext(patch.object(fetch_kibetsu, "print", create=True))
+
+    def periods(self):
+        return [p for (p,) in self.db.execute("SELECT DISTINCT period FROM fan ORDER BY period")]
+
+    def update(self, day, load):
+        with patch.object(fetch_kibetsu, "load", side_effect=load) as request:
+            fetch_kibetsu.update(self.db, date.fromisoformat(day))
+        return [call.args[0] for call in request.call_args_list]
+
+    def store(self, *periods):
+        self.db.executemany("INSERT INTO fan VALUES (?,1,'[]')", [(p,) for p in periods])
+
+    def test_the_new_period_is_ready_for_the_first_card_of_the_year(self):
+        self.update("2026-12-30", lambda period: (period, [[1]]))
+        self.assertEqual(self.periods()[-1], "2604")
+        self.assertEqual(self.update("2026-12-31", lambda period: (period, [[1]])), ["2610"])
+        self.assertEqual(self.periods()[-1], "2610")
+        self.assertEqual(self.update("2027-01-01", lambda period: (period, [[1]])), [])
+
+    def test_a_missing_or_changed_file_keeps_the_previous_period(self):
+        self.update("2026-12-30", lambda period: (period, [[1]]))
+        for error in (ValueError("HTTP 404"), official.SourceUnavailable("HTTP 503"),
+                      subprocess.CalledProcessError(1, "lha")):
+            with self.subTest(error=error):
+                self.assertEqual(self.update("2027-01-01", error), ["2610"])
+                self.assertEqual(self.periods()[-1], "2604")
+                self.assertIn("::warning::fan2610", self.report.call_args.args[0])
+
+    def test_an_older_gap_is_still_an_error(self):
+        self.store("2510", "2604")
+        with self.assertRaises(ValueError):
+            self.update("2026-12-24", ValueError("HTTP 404"))
+
+
+class VenueTableTests(unittest.TestCase):
+    def test_an_unreadable_venue_keeps_its_table_and_is_tried_again_the_next_day(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT)")
+        report = self.enterContext(patch.object(fetch_stadiums, "print", create=True))
+
+        def tables(version, closed=()):
+            def load(jcd):
+                if jcd in closed:
+                    raise ValueError("could not convert string to float: '-'")
+                return jcd, version
+            return patch.object(fetch_stadiums, "load", side_effect=load)
+
+        def stored():
+            return dict(db.execute("SELECT jcd, payload FROM stadium")), \
+                db.execute("SELECT value FROM state WHERE key='stadiums_as_of'").fetchone()
+
+        with tables(1, closed={"04"}), self.assertRaises(ValueError):
+            fetch_stadiums.update(db, date(2027, 2, 1))
+        with tables(1):
+            fetch_stadiums.update(db, date(2027, 2, 1))
+        with tables(2) as request:
+            fetch_stadiums.update(db, date(2027, 2, 7))
+        request.assert_not_called()
+        with tables(2, closed={"04"}):
+            fetch_stadiums.update(db, date(2027, 2, 8))
+        payloads, as_of = stored()
+        self.assertEqual((payloads.pop("04"), set(payloads.values()), as_of), ("1", {"2"}, ("2027-02-01",)))
+        self.assertIn("jcd=04", report.call_args.args[0])
+        with tables(3):
+            fetch_stadiums.update(db, date(2027, 2, 9))
+        payloads, as_of = stored()
+        self.assertEqual((set(payloads.values()), as_of), ({"3"}, ("2027-02-09",)))
 
 
 class JraRacecardTests(unittest.TestCase):

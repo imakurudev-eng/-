@@ -5,7 +5,9 @@ from datetime import date
 from html.parser import HTMLParser
 
 from fetch_results_and_programs import connect
-from official import BOAT, download, parallel, today
+from official import BOAT, SourceUnavailable, download, parallel, today
+
+VENUES = [f"{i:02}" for i in range(1, 25)]
 
 
 class Tables(HTMLParser):
@@ -65,11 +67,23 @@ def update(db, day):
     cached = db.execute("SELECT value FROM state WHERE key='stadiums_as_of'").fetchone()
     if cached and (day - date.fromisoformat(cached[0])).days < 7:
         return
-    tables = list(parallel(load, [f"{i:02}" for i in range(1, 25)]))
+    stored = {jcd for (jcd,) in db.execute("SELECT jcd FROM stadium")}
+
+    def attempt(jcd):
+        try:
+            return load(jcd)
+        except (SourceUnavailable, ValueError) as exc:
+            # One unreadable page (a long closure, for example) must not stop results and predictions.
+            if jcd not in stored:
+                raise
+            print(f"::warning::Course tables for jcd={jcd} keep their previous values: {exc}", flush=True)
+
+    tables = list(filter(None, parallel(attempt, VENUES)))
     with db:
         db.executemany("INSERT OR REPLACE INTO stadium VALUES (?,?)",
                        [(jcd, json.dumps(table, separators=(",", ":"))) for jcd, table in tables])
-        db.execute("INSERT OR REPLACE INTO state VALUES ('stadiums_as_of',?)", (day.isoformat(),))
+        if len(tables) == len(VENUES):  # Otherwise the next evening tries again.
+            db.execute("INSERT OR REPLACE INTO state VALUES ('stadiums_as_of',?)", (day.isoformat(),))
 
 
 if __name__ == "__main__":

@@ -38,6 +38,9 @@ REQUEST_PAUSE_SEC = 1.0
 RETRY_COOLDOWN_SEC = 30
 MAX_FAILED_ATTEMPTS = 3
 DEFAULT_MAX_HOURS = 5.2
+WINDOWS = 3             # The workflow runs up to three watch windows, one after the other.
+PREPARE_SEC = 70 * 60   # Look up the odds pages and start the weight watch this long before the first capture.
+RELOAD_SEC = 30 * 60    # While waiting for the first race, read the published racecards again this often.
 MAX_SLEEP_SEC = 60
 MAX_GZIP_BYTES = 500 * 1024
 
@@ -418,9 +421,10 @@ def sync_shifted_deadlines(day: str, cards: list[dict], feed: dict) -> None:
         card["deadline"] = deadline
 
 
-def load_program(day: str, path: Path = CARDS) -> dict | None:
+def load_program(day: str, path: Path = CARDS, *, latest: bool = False) -> dict | None:
+    """Read the racecards of this checkout. The `latest` ones, or a day it does not have, come from main."""
     local = json.loads(path.read_bytes()) if path.is_file() else None
-    if local and (local.get("days") or {}).get(day):
+    if not latest and local and (local.get("days") or {}).get(day):
         return local
     try:
         raw = subprocess.check_output(
@@ -801,6 +805,15 @@ def smoke_check_race(day: str, card: dict, *, requester=None) -> dict:
     return parsed
 
 
+def start_weight_watch() -> None:
+    """Start the weight collector too. Its own schedule can come hours late, and a second start only queues."""
+    try:
+        subprocess.run(["gh", "workflow", "run", "jra-weights.yml", "--ref", "main", "-f", "watch=true"],
+                       check=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"::warning::Could not start the JRA weight watch ({exc}).", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--publish", type=Path, required=True, help="Dedicated jra-odds branch checkout")
@@ -843,15 +856,32 @@ def main():
         return
     sync_shifted_deadlines(day, cards, feed)
 
-    if not args.once and now_start.hour < 6:
-        print(f"Before 06:00 JST on {day}; deferring continuous watch to morning window.", flush=True)
-        write_github_output("finished", "true")
-        return
-
-    if not args.once and next_wait_seconds(day, cards, feed, now_start) is None:
-        print(f"All JRA races for {day} already finished or captured ({len(feed['races'])}R).", flush=True)
-        write_github_output("finished", "true")
-        return
+    stop = time.monotonic() + args.max_hours * 3600
+    if not args.once:
+        wait = next_wait_seconds(day, cards, feed, now_start)
+        if wait is None:
+            print(f"All JRA races for {day} already finished or captured ({len(feed['races'])}R).", flush=True)
+            write_github_output("finished", "true")
+            return
+        last = max(deadline_dt(day, c["deadline"]) for c in cards)
+        if now_start + timedelta(hours=WINDOWS * args.max_hours) < last:
+            print(f"Too early to reach the last deadline at {last:%H:%M}; a later start will watch {day}.", flush=True)
+            write_github_output("finished", "true")
+            return
+        # The morning starts can come after the first races, so a start before dawn waits for them.
+        early = wait - PREPARE_SEC
+        if early > 0:
+            print(f"Waiting {early / 60:.0f} minutes for the first race of {day}.", flush=True)
+            while early > 0:
+                time.sleep(min(early, RELOAD_SEC, max(0, stop - time.monotonic())))
+                if time.monotonic() >= stop:
+                    write_github_output("finished", "false")
+                    return
+                # A day can be published in part, and the cards added meanwhile can have earlier races.
+                cards = build_race_cards(load_program(day, latest=True), day)
+                sync_shifted_deadlines(day, cards, feed)
+                early = (next_wait_seconds(day, cards, feed, datetime.now(jra.JST)) or 0) - PREPARE_SEC
+            start_weight_watch()
 
     cnames = discover_odds3t_cnames(day, cards)
     print(f"Discovered {len(cnames)}/{len(cards)} JRA 3連単 odds links for {day}.", flush=True)
@@ -878,7 +908,6 @@ def main():
 
     failures: dict[str, tuple[int, datetime]] = {}
     pending_push = False
-    stop = time.monotonic() + args.max_hours * 3600
     while time.monotonic() < stop:
         details = {}
         shifts = dict(feed.get("shifted_deadlines") or {})

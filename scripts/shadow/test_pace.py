@@ -5,6 +5,7 @@ import re
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -30,7 +31,8 @@ def follow(start, card_day=None, config=CONFIG):
 
     while True:
         before = len(sent["race-shadow-pacer.yml"])
-        pace(lambda: clock[0].astimezone(UTC), sleep, send, lambda: card_day(clock[0], sent), config)
+        with redirect_stdout(io.StringIO()):  # Its warnings would be shown as real ones on the run.
+            pace(lambda: clock[0].astimezone(UTC), sleep, send, lambda: card_day(clock[0], sent), config)
         if len(sent["race-shadow-pacer.yml"]) == before:
             return sent, clock[0]
 

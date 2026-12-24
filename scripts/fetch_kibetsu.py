@@ -1,10 +1,11 @@
 """Decode the official fan-book format using byte offsets, before CP932 decoding."""
 import argparse
 import json
-from datetime import date
+import subprocess
+from datetime import date, timedelta
 
 from fetch_results_and_programs import connect
-from official import BOAT, download, parallel, today, unpack
+from official import BOAT, SourceUnavailable, download, parallel, today, unpack
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS fan (
   period TEXT, reg INTEGER, payload TEXT, PRIMARY KEY(period,reg)
@@ -49,11 +50,22 @@ def load(period):
 
 
 def update(db, day):
+    """Store every period in effect by tomorrow, because the evening run prepares tomorrow's card."""
     db.execute(SCHEMA)
     periods = [f"{y % 100:02}{month:02}" for y in range(day.year - 5, day.year + 1) for month in (4, 10)
-               if date(y + (month == 10), 1 if month == 10 else 7, 1) <= day]
+               if date(y + (month == 10), 1 if month == 10 else 7, 1) <= day + timedelta(days=1)]
     available = set(p for (p,) in db.execute("SELECT DISTINCT period FROM fan"))
-    for period, rows in parallel(load, [p for p in periods if p not in available]):
+
+    def attempt(period):
+        try:
+            return load(period)
+        except (SourceUnavailable, ValueError, subprocess.CalledProcessError) as exc:
+            # A late or changed file for the newest period must not stop results and predictions.
+            if period != periods[-1] or periods[-2] not in available:
+                raise
+            print(f"::warning::fan{period} is not usable, so fan{periods[-2]} stays in use: {exc}", flush=True)
+
+    for period, rows in filter(None, parallel(attempt, [p for p in periods if p not in available])):
         with db:
             db.executemany("INSERT INTO fan VALUES (?,?,?)",
                            ((period, row[0], json.dumps(row, ensure_ascii=False, separators=(",", ":"))) for row in rows))

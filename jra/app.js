@@ -330,25 +330,37 @@ function renderSinglePrediction() {
   // Diverging Factor Breakdown
   const maxAbs = Math.max(0.25, ...pred.factors.map(f => Math.abs(f.val)));
   document.getElementById("factor-list").innerHTML = pred.factors.map(f => {
-    const pctW = Math.min(50, (Math.abs(f.val) / maxAbs) * 48);
+    const width = Math.min(48, (Math.abs(f.val) / maxAbs) * 48);
     const pos = f.val >= 0;
-    const styleBar = pos
-      ? `left:50%;width:${pctW.toFixed(1)}%;background:var(--up);`
-      : `left:${(50 - pctW).toFixed(1)}%;width:${pctW.toFixed(1)}%;background:var(--down);`;
+    const flat = Math.abs(f.val) < 0.0005;
     return `
       <div class="factor-row">
         <span class="factor-name">${esc(f.label)}</span>
-        <div class="factor-track">
-          <div class="factor-mid"></div>
-          <div class="factor-bar" style="${styleBar}"></div>
+        <div class="div-bar-track">
+          <span class="div-bar-axis"></span>
+          ${flat ? "" : `<span class="div-bar-fill ${pos ? "is-pos" : "is-neg"}" style="left:${(pos ? 50 : 50 - width).toFixed(1)}%;width:${width.toFixed(1)}%"></span>`}
         </div>
-        <span class="factor-val num ${pos ? "is-up" : "is-down"}">${pos ? "+" : ""}${f.val.toFixed(3)}</span>
+        <span class="factor-val num ${flat ? "is-flat" : pos ? "is-up" : "is-down"}">${flat ? "0.000" : (pos ? "+" : "") + f.val.toFixed(3)}</span>
       </div>`;
   }).join("");
 
   renderJockeyDetailCard(j);
   renderCourseDetailCard(c);
   syncUrl();
+}
+
+function rateRowHtml({ label = "", pill = "", win, sub, bar, selected = false }) {
+  return `
+    <div class="c-row ${pill ? "" : "is-text"} ${selected ? "is-selected" : ""}">
+      ${pill}
+      <div>
+        <div class="c-row-top num">
+          <span>${label ? esc(label) + " " : ""}<strong>${win}</strong></span>
+          <span class="c-row-sub">${sub}</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fg" style="width:${Math.min(100, bar).toFixed(1)}%"></div></div>
+      </div>
+    </div>`;
 }
 
 function renderJockeyDetailCard(j) {
@@ -359,32 +371,27 @@ function renderJockeyDetailCard(j) {
   const el = document.getElementById("jockey-detail-list");
   if (appState.jockeyTab === "surf") {
     const rows = [
-      { lbl: "芝レース", wp: j.tw, t3: j.tt3, n: j.tn, cls: "surf-turf" },
-      { lbl: "ダート", wp: j.dw, t3: j.dt3, n: j.dn, cls: "surf-dirt" },
+      { lbl: "芝レース", wp: j.tw, t3: j.tt3, n: j.tn },
+      { lbl: "ダート", wp: j.dw, t3: j.dt3, n: j.dn },
       { lbl: "短距離 〜1400m", wp: j.dist_w[0], t3: j.dist_t3[0], n: null },
       { lbl: "マイル 〜1800m", wp: j.dist_w[1], t3: j.dist_t3[1], n: null },
       { lbl: "中距離 〜2200m", wp: j.dist_w[2], t3: j.dist_t3[2], n: null },
       { lbl: "長距離 2300m〜", wp: j.dist_w[3], t3: j.dist_t3[3], n: null },
     ];
-    el.innerHTML = rows.map(r => `
-      <div class="c-row">
-        <span class="c-row-label">${esc(r.lbl)}</span>
-        <div class="c-bar-wrap"><div class="c-bar-fill" style="width:${Math.min(100, r.wp * 3.5).toFixed(1)}%;"></div></div>
-        <span class="c-row-val num"><strong>${r.wp.toFixed(1)}%</strong> <span class="c-row-sub">複${r.t3.toFixed(0)}%${r.n != null ? ` (${r.n}回)` : ""}</span></span>
-      </div>`).join("");
+    el.innerHTML = rows.map(r => rateRowHtml({
+      label: r.lbl, win: `${r.wp.toFixed(1)}%`, bar: r.wp * 3.5,
+      sub: `複勝率 ${r.t3.toFixed(0)}%${r.n != null ? ` ・ ${r.n}回` : ""}`,
+    })).join("");
   } else {
     el.innerHTML = Object.entries(JYO_NAMES).map(([jyo, name]) => {
       const st = j.jyo?.[jyo];
       const wp = st ? st[0] : 0;
       const t3 = st ? st[1] : 0;
       const n = st ? st[2] : 0;
-      const isCur = jyo === appState.jyo;
-      return `
-        <div class="c-row ${isCur ? "is-highlight" : ""}">
-          <span class="c-row-label">${esc(name)}</span>
-          <div class="c-bar-wrap"><div class="c-bar-fill" style="width:${Math.min(100, wp * 3.5).toFixed(1)}%;"></div></div>
-          <span class="c-row-val num"><strong>${n ? wp.toFixed(1) + "%" : "—"}</strong> <span class="c-row-sub">${n ? `複${t3.toFixed(0)}% (${n})` : "騎乗少"}</span></span>
-        </div>`;
+      return rateRowHtml({
+        label: name, win: n ? wp.toFixed(1) + "%" : "—", bar: wp * 3.5, selected: jyo === appState.jyo,
+        sub: n ? `複勝率 ${t3.toFixed(0)}% ・ ${n}回` : "騎乗少",
+      });
     }).join("");
   }
   document.getElementById("jockey-extra-info").textContent =
@@ -399,19 +406,16 @@ function renderCourseDetailCard(c) {
   const wRates = appState.surface === "ダート" ? c.dirt_waku_w : c.turf_waku_w;
   document.getElementById("course-waku-list").innerHTML = wRates.map((wp, idx) => {
     const w = idx + 1;
-    const t3 = c.waku_t3[idx];
-    return `
-      <div class="c-row ${w === appState.waku ? "is-highlight" : ""}">
-        <span class="waku-pill w${w}">${w}枠</span>
-        <div class="c-bar-wrap"><div class="c-bar-fill" style="width:${Math.min(100, wp * 6.5).toFixed(1)}%;"></div></div>
-        <span class="c-row-val num"><strong>${wp.toFixed(1)}%</strong> <span class="c-row-sub">複${t3.toFixed(1)}%</span></span>
-      </div>`;
+    return rateRowHtml({
+      pill: `<span class="waku-pill w${w}" aria-label="${w}枠">${w}</span>`, win: `${wp.toFixed(1)}%`,
+      sub: `複勝率 ${c.waku_t3[idx].toFixed(1)}%`, bar: wp * 6.5, selected: w === appState.waku,
+    });
   }).join("");
 
   document.getElementById("course-style-grid").innerHTML = STYLE_NAMES.map((st, i) => `
-    <div class="season-box">
-      <div class="season-lbl">${st}勝率比</div>
-      <div class="season-val">${c.style_share[i].toFixed(1)}%</div>
+    <div class="season-cell">
+      <div class="season-cell-label">${st}勝率比</div>
+      <div class="season-cell-val">${c.style_share[i].toFixed(1)}%</div>
     </div>`).join("");
 
   document.getElementById("course-extra-info").textContent =
@@ -463,14 +467,20 @@ function initTodayRaceSelector() {
     return;
   }
 
-  dateSel.innerHTML = TODAY.dates.slice().reverse().map(d => {
-    const cnt = Object.values(TODAY.days[d] || {}).reduce((s, arr) => s + arr.length, 0);
-    return `<option value="${esc(d)}">${esc(d)}（${cnt}R）</option>`;
-  }).join("");
+  dateSel.innerHTML = dateOptionsHtml();
   appState.raceDate = TODAY.dates.includes(jstDate()) ? jstDate() : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
   dateSel.value = appState.raceDate;
 
   populateTodayVenues(true);
+}
+
+/** "1/36R" for a day whose other post positions are not drawn yet. */
+function dateOptionsHtml() {
+  return TODAY.dates.slice().reverse().map(d => {
+    const count = Object.values(TODAY.days[d] || {}).reduce((sum, races) => sum + races.length, 0);
+    const waiting = TODAY.waiting?.[d];
+    return `<option value="${esc(d)}">${esc(d)}（${count}${waiting ? "/" + (count + waiting) : ""}R）</option>`;
+  }).join("");
 }
 
 function populateTodayVenues(autoSelect) {
@@ -961,6 +971,7 @@ function showRaceTimes(ar) {
       Date.now() - Date.parse(TODAY?.updated_at?.replace(" JST", "+09:00").replace(" ", "T")) >= 90 * 60000) {
     info.push("出馬表の更新待ち・馬体重は別配信");
   }
+  if (TODAY?.waiting?.[date]) info.push("この日の残り" + TODAY.waiting[date] + "Rは枠順の確定後に追加");
   if (TODAY?.index_source === "cached_links") info.push("登録済みの公式リンクから再取得");
   if (Date.now() >= raceStart(date, race)) {
     if (race.result) info.push("結果確定 " + jstClock(Date.parse(race.resultAt || race.fetched_at)) + " 取得");
@@ -1066,6 +1077,15 @@ async function checkWeights(force = false) {
     checkingWeights = false;
     showWeightStatus();
   }
+}
+
+/** JRA announces the weather and the going together, the evening before. Without them the going is only assumed. */
+function goingHtml({ race, date, isPreset }) {
+  const going = esc(appState.simCond || "良");
+  const weather = race.wth ? " / " + esc(race.wth) : "";
+  if (appState.manualCond) return `馬場：${going}${weather} ${srcPill("manual", "手", "手入力の馬場状態")}`;
+  if (weather || isPreset) return `馬場：${going}${weather} ${srcPill("official", "公式", "JRA公式馬場状態")}`;
+  return `馬場：${raceStart(date, race) > Date.now() ? "発表前" : "未取得"}（${going}で計算）`;
 }
 
 function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverrides = false } = {}) {
@@ -1177,7 +1197,7 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
     </div>
     <div class="race-summary-meta num">
       <span class="surf-pill ${surfCls}">${esc(race.surf)}${race.dir ? "・" + esc(race.dir) : ""} ${race.dist}m</span>
-      <span class="badge-soft" id="jra-cond-summary">馬場：${esc(appState.simCond || "良")}${race.wth ? " / " + esc(race.wth) : ""} ${appState.manualCond ? srcPill("manual", "手", "手入力の馬場状態") : srcPill("official", "公式", "JRA公式馬場状態")}</span>
+      <span class="badge-soft" id="jra-cond-summary">${goingHtml(appState.activeRace)}</span>
       <span class="badge-soft">${race.horses.length}頭立て${race.time ? " · " + esc(race.time) + "発走" : ""}</span>
       ${race.prize ? `<span class="badge-soft">1着賞金 ${race.prize.toLocaleString()}万円</span>` : ""}
       ${race.wtc && /ハンデ/.test(race.wtc) ? `<span class="badge-soft baba-chip-hard">ハンデ戦</span>` : ""}
@@ -1550,9 +1570,7 @@ function renderRaceSimulation() {
 
   const pred = predictRace(MODEL, raceCtx, entries, snaps, true);
   const condSum = document.getElementById("jra-cond-summary");
-  if (condSum) {
-    condSum.innerHTML = `馬場：${esc(appState.simCond || "良")}${race.wth ? " / " + esc(race.wth) : ""} ${appState.manualCond ? srcPill("manual", "手", "手入力の馬場状態") : srcPill("official", "公式", "JRA公式馬場状態")}`;
-  }
+  if (condSum) condSum.innerHTML = goingHtml(appState.activeRace);
   const hwCount = pred.hwCount ?? 0;
   const hwTotal = pred.hwTotal ?? race.horses.length;
   updateJraModeBadge(pred, hwCount, hwTotal);
@@ -1671,7 +1689,7 @@ function renderRaceTactics(race, jyo, rows, pred, biases, isPreset) {
     alerts.push(`<span class="alert-pill is-danger">道悪（${esc(appState.simCond)}）：血統・パワー適性重視</span>`);
   }
   if (valuePicks.length) {
-    alerts.push(`<span class="alert-pill is-up">妙味EV馬：${valuePicks.map(v => `${v.h.u}番(EV${v.ev.toFixed(0)}%)`).join("・")}</span>`);
+    alerts.push(`<span class="alert-pill is-up">EV100%超：${valuePicks.map(v => `${v.h.u}番(EV${v.ev.toFixed(0)}%)`).join("・")}</span>`);
   }
 
   // Same-day causal track bias text (earlier finished races on same date, venue, surface)
@@ -2324,7 +2342,7 @@ function renderAutoLoopDashboard() {
         <path d="${pathOf("top1")}" fill="none" stroke="var(--up)" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round" />
       </svg>
     </div>
-    <div class="table-wrap">
+    <div class="table-wrap" role="region" aria-label="開催日ごとの精度" tabindex="0">
       <table class="data-table">
         <thead><tr><th>開催日</th><th class="r">対象R</th><th class="r">本命1着（直前/出走表）</th><th class="r">上位3頭内1着</th><th class="r">1着AUC</th><th class="r">3連単LL</th></tr></thead>
         <tbody class="num">${recentRows}</tbody>
@@ -2357,8 +2375,8 @@ function attachJockeyAutocomplete() {
     }
     listEl.innerHTML = hits.map(h => `
       <div class="ac-item" role="option" data-ac-jid="${esc(h.id)}">
-        <span class="ac-main"><strong>${esc(h.name)}</strong></span>
-        <span class="ac-meta num">${h.w}勝 · 勝率${h.wp.toFixed(1)}% · 複勝${h.t3p.toFixed(0)}%</span>
+        <span class="ac-item-main ac-item-name">${esc(h.name)}</span>
+        <span class="ac-item-meta num">${h.w}勝 · 勝率${h.wp.toFixed(1)}% · 複勝${h.t3p.toFixed(0)}%</span>
       </div>`).join("");
     listEl.classList.add("is-open");
     inp.setAttribute("aria-expanded", "true");
@@ -2630,10 +2648,7 @@ async function refreshAllData() {
       initTodayRaceSelector();
     } else if (TODAY?.dates?.length) {
       const dateSel = document.getElementById("today-date");
-      dateSel.innerHTML = TODAY.dates.slice().reverse().map(d => {
-        const cnt = Object.values(TODAY.days[d] || {}).reduce((s, arr) => s + arr.length, 0);
-        return `<option value="${esc(d)}">${esc(d)}（${cnt}R）</option>`;
-      }).join("");
+      dateSel.innerHTML = dateOptionsHtml();
       appState.raceDate = (prevDate && TODAY.dates.includes(prevDate))
         ? prevDate
         : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
