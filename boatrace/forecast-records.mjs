@@ -77,6 +77,18 @@ export function filterDays(allDays, period, now = Date.now()) {
   return allDays.filter(d => d.day >= start && d.day <= end).sort((a, b) => b.day.localeCompare(a.day));
 }
 
+const merge = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map(key =>
+  [key, typeof (a[key] ?? b[key]) === "object" ? merge(a[key] ?? {}, b[key] ?? {}) : (a[key] ?? 0) + (b[key] ?? 0)]));
+
+/**
+ * One row per day. The ledger files a JRA record under "reference" when the racecard printed no closing time,
+ * which is always. Records end 15 minutes before the start and JRA stops sales 1-2 minutes before it, so both count.
+ */
+export function dayTotal(day) {
+  const rows = [day.official, day.reference].filter(row => row?.recorded);
+  return rows.length > 1 ? merge(...rows) : rows[0] ?? day.official;
+}
+
 export function aggregate(rows) {
   const totals = { recorded: 0, graded: 0, win: 0, top15: 0, stake: 0, confirmed_return: 0,
     pending: 0, missing_pay: 0, field_changed: 0, special_result: 0, pre: 0, live: 0 };
@@ -97,14 +109,14 @@ export function aggregate(rows) {
 }
 
 export function coverage(selected) {
-  const counts = { target: 0, official: 0, reference: 0, unavailable: 0, reasons: {} };
+  const counts = { target: 0, recorded: 0, unavailable: 0, reasons: {} };
   for (const day of selected) {
     // A late launch after the final race never had a chance to record that card.
+    const { recorded } = dayTotal(day);
     counts.target += day.target - (day.reasons?.before_launch || 0);
-    counts.official += day.official.recorded;
-    counts.reference += day.reference?.recorded ?? 0;
+    counts.recorded += recorded;
     counts.unavailable += day.weight_feed_unavailable ?? 0;
-    let missing = day.target - day.official.recorded - (day.reference?.recorded ?? 0);
+    let missing = day.target - recorded;
     for (const [key, n] of Object.entries(day.reasons ?? {})) {
       if (key !== "before_launch") counts.reasons[key] = (counts.reasons[key] || 0) + n;
       missing -= n;
@@ -114,12 +126,12 @@ export function coverage(selected) {
   return counts;
 }
 
-export function settledAggregate(selected, group) {
+export function settledAggregate(selected) {
   const settledDays = selected.filter(d => {
-    const r = d?.[group];
-    return r && r.graded > 0 && (r.pending ?? 0) === 0 && (r.missing_pay ?? 0) === 0;
+    const r = dayTotal(d);
+    return r.graded > 0 && (r.pending ?? 0) === 0 && (r.missing_pay ?? 0) === 0;
   });
-  const totals = aggregate(settledDays.map(d => d[group]));
+  const totals = aggregate(settledDays.map(dayTotal));
   return {
     ...totals,
     days: settledDays.length,
@@ -129,27 +141,16 @@ export function settledAggregate(selected, group) {
 }
 
 export function coverageHeadline(overall, isJra = false) {
-  if (isJra) {
-    const base = "公式締切確認済み " + overall.official + " / " + count(overall.target)
-      + (overall.target ? "（" + rate(overall.official, overall.target) + "）" : "");
-    return overall.reference ? base + " ／ 参考 " + count(overall.reference) : base;
-  }
-  const recorded = overall.official + overall.reference;
-  return "全記録 " + recorded + " / " + count(overall.target)
-    + (overall.target ? "（" + rate(recorded, overall.target) + "）" : "");
+  return (isJra ? "締切前の記録 " : "全記録 ") + overall.recorded + " / " + count(overall.target)
+    + (overall.target ? "（" + rate(overall.recorded, overall.target) + "）" : "");
 }
 
-function renderCoverage(selected, group, totals) {
+function renderCoverage(selected, totals) {
   const overall = coverage(selected);
-  const recorded = overall.official + overall.reference;
-  const missing = overall.target - recorded;
+  const missing = overall.target - overall.recorded;
   byId("coverage").textContent = coverageHeadline(overall, jra);
   const counts = byId("counts");
   counts.replaceChildren();
-  if (jra) {
-    valueRow(counts, "正式成績（公式締切確認済み）", count(overall.official), group === "official" ? "chosen" : "");
-    valueRow(counts, "参考記録（公式締切未確認）", count(overall.reference), group === "reference" ? "chosen" : "");
-  }
   valueRow(counts, "未記録", count(missing));
   const notes = byId("reasons");
   notes.replaceChildren();
@@ -160,32 +161,17 @@ function renderCoverage(selected, group, totals) {
   const before = selected.reduce((n, d) => n + (d.reasons?.before_launch || 0), 0);
   if (before) add(notes, "p", "記録開始前の " + count(before) + " は記録率の対象外です。");
   if (overall.unavailable) add(notes, "p", "記録済みのうち体重配信の取得失敗　" + count(overall.unavailable));
-  if (jra && !totals.recorded && recorded) {
-    const other = group === "official" ? "参考記録（公式締切未確認）" : "正式成績（公式締切確認済み）";
-    add(notes, "p", group === "official"
-      ? "この期間は公式発売締切を確認できた正式成績の記録がありません（締切未確認の参考記録とは分離しています）。"
-      : "この区分の記録はありません。");
-    const switchMode = add(notes, "button", other + "を表示", "chip-btn");
-    switchMode.type = "button";
-    switchMode.onclick = () => {
-      byId("mode").value = group === "official" ? "reference" : "official";
-      byId("mode").focus({ preventScroll: true });
-      renderPeriod();
-    };
-  } else if (totals.recorded) {
+  if (totals.recorded) {
     const labels = [["pending", "結果待ち"], ["missing_pay", "払戻未確認"],
       ["field_changed", "出走・発走変更"], ["special_result", "同着・返還等"]];
     const status = ["照合完了 " + count(totals.graded)];
     for (const [key, label] of labels) if (totals[key]) status.push(label + " " + count(totals[key]));
-    add(notes, "p", (jra ? (group === "reference" ? "参考区分　" : "正式区分　") : "") + status.join(" ／ "));
+    add(notes, "p", status.join(" ／ "));
     if (totals.field_changed + totals.special_result) add(notes, "p", "出走・発走変更と同着・返還等は的中率と収支の対象外です。");
   }
 }
 
-function renderAccuracy(total, group) {
-  const isRef = jra && group === "reference";
-  const heading = document.getElementById("accuracy-heading");
-  if (heading) heading.textContent = isRef ? "参考的中率（公式締切未確認）" : "的中率";
+function renderAccuracy(total) {
   const pendingNote = total.pending > 0 && total.graded > 0 ? "（結果待ち " + count(total.pending) + " 除く）" : "";
   byId("sample").textContent = total.scoredDays + "開催日・照合済み " + count(total.graded) + pendingNote;
   const rates = byId("rates");
@@ -213,10 +199,7 @@ function renderAccuracy(total, group) {
   add(panel, "p", "実測 − 予測　" + (diff > 0 ? "+" : "") + diff.toFixed(2) + "ポイント");
 }
 
-function renderMoney(total, settled, group) {
-  const isRef = jra && group === "reference";
-  const heading = document.getElementById("money-heading");
-  if (heading) heading.textContent = isRef ? "3連単の参考収支（公式締切未確認）" : "3連単の仮想収支";
+function renderMoney(total, settled) {
   const panel = byId("returns");
   panel.replaceChildren();
   const pending = total.pending > 0 || total.missing_pay > 0;
@@ -268,31 +251,21 @@ function renderModes(rows, totals) {
 
 function renderPeriod() {
   const selected = filterDays(days, byId("period").value);
-  const group = byId("mode").value;
-  const rows = selected.map(d => d[group]).filter(Boolean);
+  const rows = selected.map(dayTotal);
   const totals = aggregate(rows);
-  const settled = settledAggregate(selected, group);
+  const settled = settledAggregate(selected);
   byId("basis").textContent = jra
-    ? "発走予定15分前までに保存した標準予想を、公式発売締切の確認済み（正式成績）と未確認（参考記録）に分離して集計します。"
+    ? "発走予定15分前までに保存した標準予想を集計します。JRAの発売締切は発走予定の1〜2分前なので、どれも締切前の記録です。"
     : "締切予定10分前までに保存した、枠なり・展示なしの出走表予想を集計します。";
   const first = selected.length > 1 ? selected.at(-1).day + " 〜 " : "";
   byId("status").textContent = selected.length
     ? first + selected[0].day + "　" + selected.length + "開催日（日本時間）"
     : "この期間は記録の集計待ちです。";
   byId("metrics").hidden = !selected.length;
-  renderCoverage(selected, group, totals);
-  const refBanner = byId("reference-banner");
-  if (refBanner) {
-    const showRef = jra && group === "reference";
-    refBanner.hidden = !showRef;
-    if (showRef) {
-      refBanner.textContent =
-        "参考記録を表示中（公式発売締切未確認）：発走予定15分前までの事前保存は確認していますが、JRA公式発売締切時刻との照合が未確認のため正式成績とは明確に分離しています。";
-    }
-  }
+  renderCoverage(selected, totals);
   byId("score").hidden = !totals.recorded;
-  renderAccuracy(totals, group);
-  renderMoney(totals, settled, group);
+  renderAccuracy(totals);
+  renderMoney(totals, settled);
   renderModes(rows, totals);
   const daySelect = byId("day");
   const oldDay = daySelect.value;
@@ -318,7 +291,8 @@ function renderTickets(details, row) {
   if (!jra && f.missing_history?.length) {
     add(info, "p", f.missing_history.join("・") + "号艇は選手履歴なし。標準値で補っています。");
   }
-  add(info, "p", "記録 " + jst(row.proof_time) + " ／ 記録期限 " + jst(f.cutoff) + "（日本時間）");
+  add(info, "p", "記録 " + jst(row.proof_time) + " ／ 記録期限 " + jst(f.cutoff)
+    + (jra ? " ／ 発走予定 " + jst(f.start) : "") + "（日本時間）");
   add(info, "p", "単勝1位 " + f.top1[0] + (jra ? "番" : "号艇") + "（" + rate(f.top1[1], 1) + "） ／ TOP15合計 " + rate(f.mass, 1));
   if (r.actual) add(info, "p", "確定組番 " + r.actual + " ／ 公式3連単払戻 " + (r.official_pay == null ? "未確認" : yen(r.official_pay)));
   const tickets = add(info, "ol", "", "tickets");
@@ -374,7 +348,7 @@ async function renderDay() {
     detailCache.delete(day);
     detailCache.set(day, results);
     if (detailCache.size > DETAIL_DAYS) detailCache.delete(detailCache.keys().next().value);
-    const all = results.races.filter(row => row.group === byId("mode").value);
+    const all = results.races;
     const filter = byId("venue");
     const previous = filter.value;
     const codes = [...new Set([...all.map(r => r.forecast.venue), ...(results.missing || []).map(r => r.venue)])].sort();
@@ -384,7 +358,7 @@ async function renderDay() {
     const rows = all.filter(row => (!filter.value || row.forecast.venue === filter.value) &&
       (!state || row.result.status === state));
     rows.sort((a,b) => Number(a.forecast.venue) - Number(b.forecast.venue) || a.forecast.number - b.forecast.number);
-    status.textContent = rows.length ? count(rows.length) + "を記録" : "この区分の予想記録はありません。";
+    status.textContent = rows.length ? count(rows.length) + "を記録" : "この条件の予想記録はありません。";
     if (results.latest_observation) status.textContent += "　最終観測 " + jst(results.latest_observation) + " JST";
     for (const row of rows) renderRace(out, row);
     const missing = (results.missing || []).filter(row => (!state || state === "unrecorded") &&
@@ -414,7 +388,7 @@ async function load() {
     byId("updated").textContent = (timestamp ? updated + jst(timestamp) + " JST" : "")
       + (snapshot ? "" : "　最新版の確認待ち");
     renderPeriod();
-    byId("period").disabled = byId("mode").disabled = false;
+    byId("period").disabled = false;
   } catch {
     byId("status").textContent = "実績データを取得できませんでした。";
     byId("metrics").hidden = true;
@@ -436,14 +410,13 @@ if (typeof document !== "undefined") {
     byId("back").textContent = "競馬予想に戻る";
   }
   byId(jra ? "jra" : "boat").setAttribute("aria-current", "page");
-  byId("mode-label").hidden = !jra;
   try {
     const theme = localStorage.getItem(jra ? "turfrate_theme" : "boatrate_theme");
     document.documentElement.dataset.theme = theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   } catch {
     // Theme persistence may be disabled by the browser.
   }
-  byId("period").onchange = byId("mode").onchange = renderPeriod;
+  byId("period").onchange = renderPeriod;
   byId("day").onchange = renderDay;
   byId("retry").onclick = load;
   byId("day-retry").onclick = () => { detailCache.delete(byId("day").value); renderDay(); };

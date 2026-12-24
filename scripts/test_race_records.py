@@ -1,12 +1,14 @@
-from datetime import date
+from datetime import date, timedelta
 from http.client import IncompleteRead
+from itertools import permutations
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from race_records import boat_outcomes, grade, has_unsettled, number_one, public_bytes, qualifies, settle, tally
+from race_records import (boat_outcomes, grade, has_unsettled, instant, make_forecast, number_one, public_bytes,
+                          qualifies, settle, tally)
 
 
 class ForecastRecordsTest(unittest.TestCase):
@@ -34,6 +36,22 @@ class ForecastRecordsTest(unittest.TestCase):
         self.assertTrue(qualifies(meta, forecast, "2026-12-20T05:44:30Z"))
         self.assertFalse(qualifies(meta, forecast, "2026-12-20T05:45:01Z"))
         self.assertFalse(qualifies(meta, forecast, None))
+
+    def test_jra_records_end_before_the_close_of_sales(self):
+        """The page counts every JRA record, because sales stop 2 minutes before the start at the earliest."""
+        ids = [[1, "a"], [2, "b"], [3, "c"], [4, "d"], [5, "e"]]
+        top = [["-".join(map(str, t)), .01] for t in list(permutations(range(1, 6), 3))[:15]]
+        data = {"time": "15:40", "stamp": "2026-12-27T00:00:00Z", "mode": "pre", "weights": 0, "win": [.2] * 5,
+                "top": top, "weight_source": "card", "feed_unavailable": False}
+
+        def record(clock):
+            at = f"2026-12-27T{clock}+09:00"
+            with patch("race_records.iso_now", return_value=at):
+                return make_forecast("2026-12-27", "06", 11, ids, "202606050811", data, [], at, False)
+
+        forecast = record("15:25:00")
+        self.assertEqual(instant(forecast["start"]) - instant(forecast["cutoff"]), timedelta(minutes=15))
+        self.assertIsNone(record("15:25:01"))
 
     def test_returns_and_missing_are_distinct(self):
         hit = grade(self.forecast, self.outcome)

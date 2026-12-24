@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aggregate, coverage, coverageHeadline, filterDays, settledAggregate } from "../boatrace/forecast-records.mjs";
+import { aggregate, coverage, coverageHeadline, dayTotal, filterDays, settledAggregate } from "../boatrace/forecast-records.mjs";
 
 test("a new JST day shifts the inclusive seven-day window without including future days", () => {
   const days = ["13", "14", "19", "20", "21"].map(day => ({ day: "2026-12-" + day }));
@@ -11,7 +11,7 @@ test("a new JST day shifts the inclusive seven-day window without including futu
   assert.deepEqual(select(at, "all"), ["20", "19", "14", "13"]);
 });
 
-test("reference forecasts count toward coverage and missing reasons use the true remainder", () => {
+test("both ledger groups count toward coverage and missing reasons use the true remainder", () => {
   const result = coverage([
     { target: 35, official: { recorded: 0 }, reference: { recorded: 35 } },
     { target: 4, official: { recorded: 1 }, reference: { recorded: 1 },
@@ -19,8 +19,19 @@ test("reference forecasts count toward coverage and missing reasons use the true
     { target: 3, official: { recorded: 2 } },
     { target: 35, official: { recorded: 0 }, reasons: { before_launch: 35 } },
   ]);
-  assert.deepEqual(result, { target: 42, official: 3, reference: 36, unavailable: 1,
+  assert.deepEqual(result, { target: 42, recorded: 39, unavailable: 1,
     reasons: { late: 1, proof_missing: 1, unknown: 1 } });
+});
+
+test("a day is one row, whichever ledger group holds its records", () => {
+  const none = { recorded: 0, graded: 0, modes: { pre: { recorded: 0 }, live: { recorded: 0 } } };
+  const some = { recorded: 3, graded: 2, predicted_mass: 0.5, modes: { pre: { recorded: 1 }, live: { recorded: 2 } } };
+  assert.equal(dayTotal({ official: some, reference: none }), some);  // BOAT
+  assert.equal(dayTotal({ official: none, reference: some }), some);  // JRA
+  assert.equal(dayTotal({ official: none, reference: none }), none);
+  const both = dayTotal({ official: some, reference: some });
+  assert.deepEqual(both, { recorded: 6, graded: 4, predicted_mass: 1, modes: { pre: { recorded: 2 }, live: { recorded: 4 } } });
+  assert.equal(aggregate([both]).scoredDays, 1);
 });
 
 test("compare TOP15 rates for the same graded races and count older results only in overall rates", () => {
@@ -44,21 +55,22 @@ test("settledAggregate exposes confirmed past-day ROI even while today has pendi
     { day: "2026-12-20", official: { recorded: 156, graded: 152, win: 80, top15: 100, stake: 228000, confirmed_return: 191560, pending: 0, missing_pay: 0 } },
     { day: "2026-12-19", official: { recorded: 20, graded: 19, stake: 28500, confirmed_return: 20000, pending: 0, missing_pay: 1 } },
   ];
-  const settled = settledAggregate(selected, "official");
+  const settled = settledAggregate(selected);
   assert.equal(settled.days, 1);
   assert.equal(settled.from, "2026-12-20");
   assert.equal(settled.to, "2026-12-20");
   assert.equal(settled.graded, 152);
   assert.equal(settled.stake, 228000);
   assert.equal(settled.confirmed_return, 191560);
+  const jra = settledAggregate([{ day: "2026-12-20", official: { recorded: 0, graded: 0 },
+    reference: { recorded: 35, graded: 31, stake: 46500, confirmed_return: 34360, pending: 0, missing_pay: 0 } }]);
+  assert.deepEqual([jra.days, jra.graded, jra.confirmed_return], [1, 31, 34360]);
 });
 
-test("JRA coverage headline separates official deadline-confirmed records from reference records", () => {
-  const jraOnlyRef = coverageHeadline({ target: 35, official: 0, reference: 35 }, true);
-  assert.match(jraOnlyRef, /公式締切確認済み 0 \/ 35R（0\.00%）/);
-  assert.match(jraOnlyRef, /参考 35R/);
-  const boat = coverageHeadline({ target: 156, official: 156, reference: 0 }, false);
-  assert.equal(boat, "全記録 156 / 156R（100.00%）");
+test("every JRA record counts as made before the close of sales", () => {
+  const day = { target: 35, official: { recorded: 0 }, reference: { recorded: 35 } };
+  assert.equal(coverageHeadline(coverage([day]), true), "締切前の記録 35 / 35R（100.00%）");
+  assert.equal(coverageHeadline({ target: 156, recorded: 156 }), "全記録 156 / 156R（100.00%）");
 });
 
 test("resolve an immutable publication and tolerate blocked or invalid revision responses", async () => {

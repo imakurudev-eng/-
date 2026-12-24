@@ -66,8 +66,6 @@ def records(page, cdp, url, args, app):
     page.route("https://raw.githubusercontent.com/**", archive)
     page.goto(url + "forecast-records.html?app=" + app)
     page.select_option("#records-period", "all")
-    if app == "jra":
-        page.select_option("#records-mode", "reference")
     page.select_option("#records-day", args.day)
     page.wait_for_selector("details.race")
     stats = {"loaded": measure(cdp)}
