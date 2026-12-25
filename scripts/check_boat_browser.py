@@ -228,7 +228,7 @@ with sync_playwright() as pw:
                 "lead_sec": 235,
                 "scratched": [],
                 "trifecta": [round(12.0 + i * 2.5, 1) for i in range(120)],
-                "quinella": [round(4.5 + i * 3.0, 1) for i in range(15)],
+                "quinella": [round(3.2 + i * 2.0, 1) for i in range(15)],
             }
         },
     }
@@ -255,6 +255,23 @@ with sync_playwright() as pw:
     if p_cmp.locator("#ev-quinella-toggle-btn").is_visible():
         p_cmp.locator("#ev-quinella-toggle-btn").click()
         assert p_cmp.locator("#ev-quinella-grid .ev-quinella-item").count() == 15
+    # The odds cover both pools: every view shows the same EV, from the corrected chance and the expected payout.
+    p_cmp.locator("#all-tickets-btn").click()
+    views = p_cmp.evaluate(r"""() => {
+        const ev = text => text.match(/EV ([0-9.]+)/)[1];
+        const cell = code => document.querySelector(`#race-trifecta-grid [data-ev-key="${code}"]`).closest("label").querySelector("output").textContent;
+        const text = selector => document.querySelector(selector).textContent;
+        return {
+            top: [...document.querySelectorAll("#ev-top10-grid .ev-top10-item")].map(n => [n.textContent, cell(n.querySelector(".ev-top10-code").textContent)])
+                .map(([item, ticket]) => [ev(item) === ev(ticket), /補正確率.*確定見込/s.test(item), ticket]),
+            pairs: [...document.querySelectorAll("#ev-quinella-grid .ev-quinella-item")].every(n => n.textContent.includes("確定見込")),
+            plus: [document.querySelectorAll("#race-trifecta-grid .has-value").length,
+                Number(text('[data-ev-filter="plus"]').match(/\((\d+)\)/)?.[1] ?? 0), Number(text("#ev-top10-status").match(/EV≥1.00: (\d+)/)[1])],
+        };
+    }""")
+    assert all(same and labelled and re.fullmatch(r"EV [0-9.]+（補正[0-9.]+%×[0-9.]+倍）", ticket) for same, labelled, ticket in views["top"]), views
+    assert views["pairs"] and len(set(views["plus"])) == 1, views
+    p_cmp.locator("#all-tickets-btn").click()
     cmp_width = p_cmp.evaluate("document.documentElement.scrollWidth")
     assert cmp_width <= args.width, f"EV Top 10 / Quinella caused overflow: {cmp_width} > {args.width}"
     cmp_bytes = owned_gzip_bytes(cmp_requests)

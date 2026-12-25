@@ -11,6 +11,7 @@ import {
   oddsScheduleInfo,
   rankTopEvTrifectas,
   rankValueQuinellas,
+  trifectaReturns,
 } from "../boatrace/live-odds.mjs";
 
 test("TRIFECTA_CODES contains all 120 unique canonical permutations", () => {
@@ -106,6 +107,56 @@ test("rankTopEvTrifectas orders by EV descending, limits to 10, respects manual 
   for (let i = 1; i < ranked.items.length; i++) {
     assert.ok(ranked.items[i - 1].ev >= ranked.items[i].ev);
   }
+});
+
+test("the odds of the whole pool correct the chance of a ticket and the payout behind its EV", () => {
+  // The market ranks the tickets in the opposite order of the forecast.
+  const total = 120 * 121 / 2;
+  const trifecta = TRIFECTA_CODES.map((code, i) => [code, (120 - i) / total, Number(code[0])]);
+  const autoOdds = new Map(TRIFECTA_CODES.map((code, i) => [code, Math.floor(7.5 * total / (i + 1)) / 10]));
+  const returns = trifectaReturns(trifecta, { autoOdds });
+  const sums = rows => [...rows.values()].reduce(([p, share], r) => [p + r.prob, share + 0.75 / r.payout], [0, 0]);
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-12, `${a} ${b}`);
+  assert.equal(returns.size, 120);
+  sums(returns).forEach(sum => near(sum, 1));
+  const [first, last] = [returns.get("1-2-3"), returns.get("6-5-4")];
+  const ratio = (a, b) => 120 ** a * (last.odds / first.odds) ** b;
+  near(first.prob / last.prob / ratio(0.61, 0.53), 1);
+  near(last.payout / first.payout / ratio(0.25, 0.79), 1);
+  assert.ok(first.prob < trifecta[0][1] && first.payout < first.odds && first.ev < trifecta[0][1] * first.odds);
+  assert.ok(last.prob > trifecta[119][1] && last.payout > last.odds);
+
+  const top = rankTopEvTrifectas(trifecta, { autoOdds }).items;
+  assert.ok(top.every((x, i) => x.ev === x.prob * x.payout && x.ev >= (top[i + 1]?.ev ?? 0)));
+  assert.ok(top.every(x => TRIFECTA_CODES[x.probRank - 1] === x.code), "the rank is that of the forecast");
+
+  // Typed odds are taken as the payout, and leave the other tickets as they are.
+  const typed = trifectaReturns(trifecta, { autoOdds, manualOdds: new Map([["1-2-3", 30]]) });
+  assert.deepEqual(typed.get("1-2-3"), { ...first, odds: 30, payout: 30, ev: first.prob * 30, source: "manual" });
+  assert.deepEqual(typed.get("1-2-4"), returns.get("1-2-4"));
+
+  // A boat scratched after the odds were taken: the rest shares the pool.
+  const isRefundCode = code => code.includes("6");
+  const [left, share] = sums(trifectaReturns(trifecta, { autoOdds, isRefundCode }));
+  near(left, trifecta.reduce((sum, [code, p]) => sum + (isRefundCode(code) ? 0 : p), 0));
+  near(share, 1);
+
+  // Without a part of the odds the forecast stands alone, as before.
+  const part = new Map([...autoOdds].slice(0, 80));
+  assert.deepEqual(trifectaReturns(trifecta, { autoOdds: part }).get("1-2-3"),
+    { prob: trifecta[0][1], odds: first.odds, payout: first.odds, ev: trifecta[0][1] * first.odds, source: "auto", adjusted: false });
+
+  // 2連複 keeps the chance of the forecast and corrects the payout alone.
+  const probs = aggregateQuinellaProbs(trifecta);
+  const autoQuinella = new Map(probs.map(({ code }, i) => [code, Math.floor(7.5 * 120 / (i + 1)) / 10]));
+  const pairs = rankValueQuinellas(trifecta, { autoQuinella, showAll: true }).items;
+  near(pairs.reduce((sum, x) => sum + 0.75 / x.payout, 0), 1);
+  for (const x of pairs) {
+    assert.equal(x.prob, probs.find(row => row.code === x.code).prob);
+    assert.equal(x.ev, x.prob * x.payout);
+  }
+  const [a, b] = [pairs.find(x => x.probRank === 1), pairs.find(x => x.probRank === 15)];
+  near(b.payout / a.payout / ((a.prob / b.prob) ** 0.54 * (b.odds / a.odds) ** 0.42), 1);
 });
 
 test("aggregateQuinellaProbs preserves exact sum=1.0 and rankValueQuinellas picks tasty EV>=1.0 pairs", () => {
