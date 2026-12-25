@@ -44,6 +44,31 @@
 
 ## 作業履歴（新しい順）
 
+### 2026-12-25 13:50 JST | Claude Code | 「Score the morning board with the Open API race card」と「Base the EV on the expected payout」（ベース `aa93781`）
+- **担当範囲**: 競艇の予想の精度を上げる方法の調査と検証、効果を確かめられたものの取り入れ（利用者の指示。`main` への公開まで依頼あり）。
+- **主な変更ファイル**:
+  - 朝の一覧: `scripts/shadow/export_board.py`、`scripts/fetch_enrichment.py`、`boatrace/program-board.mjs`（`?v=20261225-2`）、`docs/race-records.md`
+  - 期待値: `boatrace/live-odds.mjs`（`?v=20261225-1`）、`boatrace/app.js`（`?v=20261225-3`）、`scripts/fit_boat_odds_ev.py`（新規）、`docs/boat-odds-ev.md`（新規）
+  - 両方: `boatrace/index.html`。試験は `scripts/shadow/test_board.py`、`scripts/test_boat_live_odds.mjs`、`scripts/check_boat_browser.py`
+- **変更内容（朝の一覧）**: 朝の一覧と、予想実績に記録する標準予想に、公開API（Boatrace Open API）の出走表の項目（F/L・平均ST・3連対率・年齢・体重・レース格）を使う。モデルは学習のときからこの項目を持っていたが、一覧では空のまま計算していた。モデルの係数と推論コードは変えていない。値は `today_races.json` の各レースの6番目の要素に入れる。公開APIに値がないレースと、公開APIが使えないときは、今までどおり公式Bだけで作る
+- **変更内容（期待値）**: 3連単と2連複のEVを「的中確率 × 確定見込」に変えた。3連単の確率にはオッズの情報を混ぜ、締切までに倍率が動く分も見込む（[計算と検証](boat-odds-ev.md)）。1着率・TOP15・買い目の確率・予想実績は、AIの確率のまま
+- **検証結果（精度）**:
+  - 朝の一覧: 11/07〜12/19 の6,256Rで、3連単LogLossが −0.0080（開催日単位の95%区間 −0.0110〜−0.0052）、TOP15が 63.67% → 64.08%。12/22〜25 の534Rを本番と同じ手順で作り直すと、LogLossが −0.0174（−0.0321〜−0.0090）、TOP15が 68.35% → 69.85%
+  - 期待値: 12/22〜25 の509Rで、3連単のEV上位10点は、以前の表示1.47に対して回収率74%。今の計算では表示0.89に対して82%
+- **見送った候補**（カッコ内は3連単LogLossの差。小さいほどよい）:
+  - モーターと選手の最近の成績（−0.004〜−0.007）は v7 に入っているので、v7 の前向き検証に任せる
+  - 同じ日の前走（−0.0011）、残差GBDTを大きくする（−0.0004〜−0.0017、モデルの配信サイズは76KB → 198KB）は、効果が小さい
+  - オリジナル展示（一周・まわり足・直線）は1,057Rで −0.0042（95%区間 −0.0136〜+0.0058）。データが増えたら見直す
+  - 会場ごとのイン傾向、直近を重くする学習、3着までの順序で学習する方法は、改善が見られないか、期間によって変わった
+- **検証結果（試験）**:
+  - Node 56件、Python 68・61・46件、v6・v7 の実データ一致、`check_boat_browser.py` 390 / 320px、`check_refresh_browser.py`、`check_mobile_memory.py`、`check_web_size.py` 合格
+  - 新しい形の一覧データ（180Rすべてに値が付いたもの）を入れた写しでも、同じ試験が合格。予想実績の記録は180 / 180R、v7 とシャドウ検証の入力、オッズ収集の対象は変わらない
+  - 買い目欄だけ以前の計算に戻した画面を、`check_boat_browser.py` に足した確認が見つける
+- **次担当への引き継ぎ・注意点**:
+  - 夜の処理のログに「N cards with Open API details」と出る。値の付かないレースがあると警告も出る
+  - 「過去の的中率」の表（`boatrace/index.html`）は、今のモデルの出走表モードで11/07〜12/19を作り直した。モデルを入れ替えたら、この表とEVの係数を決め直す
+  - 期待値だけを元に戻すときは、コミット「Base the EV on the expected payout」を `git revert` する。`app.js` の版番号は公開していない `20261225-2` になるので、古いキャッシュは使われない。朝の一覧の変更は別のコミットなので残る
+
 ### 2026-12-25 11:10 JST | Claude Code | 直前のコミット（統合）と本コミット（一覧）（ベース `7089e2e`）
 - **担当範囲**: 待つだけのジョブ2つ（競艇のオッズ収集と、v7 の時計役）の統合（利用者の指示）。確認の途中で見つけた、競艇の一覧が昼前まで1日古い成績のままになる不具合の修正。
 - **主な変更ファイル**: `.github/workflows/boat-odds.yml`、`.github/workflows/race-shadow-pacer.yml`（削除）、`scripts/shadow/pace.py`、`scripts/today_card.py`、`docs/boatrate-phases.md`。試験は `scripts/shadow/test_pace.py`、`scripts/test_update_availability.py`
