@@ -29,25 +29,23 @@ def publish(day):
     run("git", "fetch", "origin", "main")
     run("git", "merge", "--ff-only", "FETCH_HEAD")
     state = action(ROOT / "boatrace/data", day)
-    if state != "program":
+    if state == "program":
+        for attempt in range(4):
+            if attempt:
+                time.sleep(120)
+            status = run(sys.executable, "scripts/fetch_results_and_programs.py", "morning",
+                         "--output", "boatrace/data/today_races.json", check=False)
+            if status != PENDING:
+                break
+        if status:
+            print(f"::warning::{day}: official program not published by the evening run (exit {status})")
+            return False
+    elif state != "board":  # "board": the program came out before this run's results, so score it again.
         print(f"{day}: nothing to publish ({state})")
         return False
-    for attempt in range(4):
-        if attempt:
-            time.sleep(120)
-        status = run(sys.executable, "scripts/fetch_results_and_programs.py", "morning",
-                     "--output", ".work/morning/today_races.json", check=False)
-        if status != PENDING:
-            break
-    if status:
-        print(f"::warning::{day}: official program not published by the evening run (exit {status})")
-        return False
-    run(sys.executable, "scripts/shadow/export_board.py", "--directory", ".work/morning")
-    names = ["today_races.json", "program_scores.json"]
-    for name in names:
-        (ROOT / "boatrace/data" / name).write_bytes((ROOT / ".work/morning" / name).read_bytes())
+    run(sys.executable, "scripts/shadow/export_board.py", "--directory", "boatrace/data")
     run(sys.executable, "scripts/check_web_size.py")
-    run("git", "add", *(f"boatrace/data/{name}" for name in names))
+    run("git", "add", "boatrace/data/today_races.json", "boatrace/data/program_scores.json")
     run("git", "commit", "-m", "Update BOAT RACE morning data [skip ci]")
     run("bash", "scripts/push_data.sh", "jra/data", "morning")
     return True

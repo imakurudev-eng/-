@@ -2,6 +2,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import date, datetime
@@ -76,8 +77,13 @@ class TodayCardTests(unittest.TestCase):
             "out = Path(sys.argv[3]); out.parent.mkdir(exist_ok=True)\n"
             f"out.write_text(json.dumps({{'date': '{self.DAY}', 'fetched_at': 'x', 'venues': {{'01': [[1]]}}}}))\n")
         (scripts / "shadow/export_board.py").write_text(
-            "import sys\nfrom pathlib import Path\nd = Path(sys.argv[2])\n"
-            "(d / 'program_scores.json').write_bytes((d / 'today_races.json').read_bytes())\n")
+            "import hashlib, json, sys\nfrom pathlib import Path\nd = Path(sys.argv[2])\n"
+            "card = json.loads((d / 'today_races.json').read_bytes())\n"
+            "data = Path('boatrace/data'); model = (data / 'model_params.json').read_bytes()\n"
+            "card.update(races=[1], model_sha256=hashlib.sha256(model).hexdigest(),\n"
+            "            model_as_of=json.loads(model)['as_of'],\n"
+            "            features_as_of=json.loads((data / 'racer_features.json').read_bytes())['as_of'])\n"
+            "(d / 'program_scores.json').write_text(json.dumps(card))\n")
         (self.clone / ".gitignore").write_text(".work\n")
         self.git(self.clone, "add", ".")
         self.git(self.clone, "commit", "-qm", "evening")
@@ -114,17 +120,36 @@ class TodayCardTests(unittest.TestCase):
         self.assertEqual((self.clone / ".work/calls").read_text(), "4")
         self.assertIn("::warning::", self.report.call_args.args[0])
 
-    def test_program_published_meanwhile_is_left_alone(self):
+    def morning(self, features):
+        """Another run publishes the day's program, scored with the results up to `features`."""
         other = self.clone.with_name("other")
         self.git(other.parent, "clone", "-q", str(self.origin), str(other))
         self.configure(other)
-        self.card(other / "boatrace/data", self.DAY)
+        data = other / "boatrace/data"
+        self.card(data, self.DAY)
+        latest = (data / "racer_features.json").read_bytes()
+        (data / "racer_features.json").write_text(json.dumps({"as_of": features}))
+        subprocess.run([sys.executable, "scripts/shadow/export_board.py", "--directory", str(data)], cwd=other, check=True)
+        (data / "racer_features.json").write_bytes(latest)
         self.git(other, "commit", "-qam", "morning")
         self.git(other, "push", "-q", "origin", "HEAD:main")
+
+    def test_program_published_meanwhile_is_left_alone(self):
+        self.morning("2026-12-23")
         head = self.git(self.origin, "rev-parse", "main")
         self.assertFalse(today_card.publish(self.DAY))
         self.assertEqual(self.git(self.origin, "rev-parse", "main"), head)
         self.assertFalse((self.clone / ".work/calls").exists())
+
+    def test_program_published_before_the_evening_results_is_scored_again(self):
+        self.morning("2026-12-22")
+        program = self.git(self.origin, "show", "main:boatrace/data/today_races.json")
+        self.assertTrue(today_card.publish(self.DAY))
+        scores = json.loads(self.git(self.origin, "show", "main:boatrace/data/program_scores.json"))
+        self.assertEqual((scores["date"], scores["features_as_of"]), (self.DAY, "2026-12-23"))
+        self.assertEqual(self.git(self.origin, "show", "main:boatrace/data/today_races.json"), program)
+        self.assertFalse((self.clone / ".work/calls").exists())
+        self.assertFalse(today_card.publish(self.DAY))
 
     def test_only_a_run_near_midnight_waits_for_the_next_day(self):
         at = lambda h, m: datetime(2026, 12, 23, h, m, tzinfo=today_card.JST)
