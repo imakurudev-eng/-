@@ -126,7 +126,7 @@ test("formatCoverage labels mode, filters, EV-filtered totals, and morning board
   assert.equal(normal.size, 3);
   assert.match(normal.caption, /直前モード（展示反映後）/);
   assert.match(normal.caption, /43\.8%/);
-  assert.match(normal.caption, /朝・番組表のみ 3点 40\.0%/);
+  assert.match(normal.caption, /朝・出走表のみ 3点 40\.0%/);
 
   const evFiltered = formatCoverage(top.slice(0, 2), 2, false, {
     mode: "出走表モード（API詳細反映）",
