@@ -44,7 +44,7 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-25 13:50 JST | Claude Code | 「Score the morning board with the Open API race card」と「Base the EV on the expected payout」（ベース `aa93781`）
+### 2026-12-25 13:30 JST | Claude Code | 「Score the morning board with the Open API race card」と「Base the EV on the expected payout」（ベース `aa93781`）
 - **担当範囲**: 競艇の予想の精度を上げる方法の調査と検証、効果を確かめられたものの取り入れ（利用者の指示。`main` への公開まで依頼あり）。
 - **主な変更ファイル**:
   - 朝の一覧: `scripts/shadow/export_board.py`、`scripts/fetch_enrichment.py`、`boatrace/program-board.mjs`（`?v=20261225-2`）、`docs/race-records.md`
