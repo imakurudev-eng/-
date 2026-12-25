@@ -9,6 +9,7 @@ on:
         default: false
         required: false
   # Event-driven startup right after morning/snapshot program publishes (immune to cron drops).
+  # It also starts after a failed run, because scripts/shadow/pace.py then requests the program.
   workflow_run:
     workflows: ["BOAT RACE daily pipeline and Pages"]
     types: [completed]
@@ -26,14 +27,12 @@ concurrency:
 
 jobs:
   window1:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      github.event.repository.private == false &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
     runs-on: ubuntu-latest
     timeout-minutes: 330
     permissions:
       contents: write
+      actions: write  # pace.py starts the v7 captures
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
@@ -59,13 +58,16 @@ jobs:
         name: Capture official 3連単 odds at T-3m (window 1 / 5.2h)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ONCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.watch }}
         run: |
           git -C .work/boat-odds config user.name 'github-actions[bot]'
           git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          options=(--max-hours 5.2)
-          if [[ "$ONCE" == true ]]; then options=(--once); fi
-          python -u scripts/boat_live_odds.py --publish .work/boat-odds "${options[@]}"
+          if [[ "$ONCE" == true ]]; then
+            python -u scripts/boat_live_odds.py --publish .work/boat-odds --once
+          else
+            python -u scripts/shadow/pace.py  # boat_live_odds.py and, until 2027-01-20, the v7 captures
+          fi
 
   window2:
     needs: window1
@@ -73,7 +75,6 @@ jobs:
       always() &&
       github.ref == 'refs/heads/main' &&
       github.event.repository.private == false &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
       !(github.event_name == 'workflow_dispatch' && !inputs.watch) &&
       needs.window1.outputs.finished != 'true' &&
       needs.window1.result != 'cancelled' &&
@@ -82,6 +83,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
+      actions: write  # pace.py starts the v7 captures
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
@@ -100,10 +102,11 @@ jobs:
         name: Capture official 3連単 odds at T-3m (window 2 / 5.2h)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           git -C .work/boat-odds config user.name 'github-actions[bot]'
           git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python -u scripts/boat_live_odds.py --publish .work/boat-odds --max-hours 5.2
+          python -u scripts/shadow/pace.py
 
   window3:
     needs: [window1, window2]
@@ -111,7 +114,6 @@ jobs:
       always() &&
       github.ref == 'refs/heads/main' &&
       github.event.repository.private == false &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
       !(github.event_name == 'workflow_dispatch' && !inputs.watch) &&
       needs.window1.outputs.finished != 'true' &&
       needs.window2.outputs.finished != 'true' &&
@@ -123,6 +125,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
+      actions: write  # pace.py starts the v7 captures
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
@@ -141,10 +144,11 @@ jobs:
         name: Capture official 3連単 odds at T-3m (window 3 / 5.2h)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           git -C .work/boat-odds config user.name 'github-actions[bot]'
           git -C .work/boat-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python -u scripts/boat_live_odds.py --publish .work/boat-odds --max-hours 5.2
+          python -u scripts/shadow/pace.py
 
   # Three windows cover 15.6 hours. A watch that starts before dawn ends before the last night race.
   handover:
