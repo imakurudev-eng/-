@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="modulepreload" href="./race-model.mjs?v=7-support1" />
-  <link rel="modulepreload" href="./program-board.mjs?v=20261225-1" />
+  <link rel="modulepreload" href="./program-board.mjs?v=20261225-2" />
   <link rel="modulepreload" href="./live-race.mjs?v=20261221-1" />
   <link rel="modulepreload" href="./live-odds.mjs?v=20261223-2" />
   <link rel="modulepreload" href="./venue-data.mjs?v=20261221-1" />
@@ -276,21 +276,21 @@
             <p class="board-status" id="board-status" role="status">公式番組表を読み込んでいます…</p>
             <div id="board-rows" class="num"></div>
             <button id="board-more" type="button" class="chip-btn" hidden>続きを表示</button>
-            <p class="board-note"><span id="board-clock"></span>朝の公式番組表（Bファイル）・枠なりで計算した3連単の合計確率です。詳細画面では展示タイム未入力でも公開APIのF/L・平均ST・3連対率・レース格・気象・潮位を反映するため数値が変わります。公開API取得時は欠場・返還・展示欠測・中止/未配信・出走変更を除外します。「選手履歴なし」は期別データにない選手の履歴を標準値で補った参考予想です。</p>
+            <p class="board-note"><span id="board-clock"></span>朝の出走表（公式番組表と、公開APIのF/L・平均ST・3連対率・体重・レース格）・枠なりで計算した3連単の合計確率です。公開APIの値がないレースは公式番組表だけで計算します。詳細画面では展示・気象・潮位も反映するため数値が変わります。公開API取得時は欠場・返還・展示欠測・中止/未配信・出走変更を除外します。「選手履歴なし」は期別データにない選手の履歴を標準値で補った参考予想です。</p>
             <details class="board-study">
               <summary>合計確率と過去の的中率を比べる</summary>
-              <p>2026年11月7日〜12月16日の公式出走表と結果から、出走表モードで再計算した5,815レースの集計です。</p>
+              <p>2026年11月7日〜12月19日の出走表と結果から、今のモデルの出走表モードで再計算した6,256レースの集計です。</p>
               <table class="data-table num">
                 <thead><tr><th>TOP15の合計確率</th><th class="r">的中数 / 対象</th><th class="r">的中率</th></tr></thead>
                 <tbody>
-                  <tr><td>50%未満</td><td class="r">492 / 1,083</td><td class="r">45.4%</td></tr>
-                  <tr><td>50〜60%未満</td><td class="r">742 / 1,286</td><td class="r">57.7%</td></tr>
-                  <tr><td>60〜70%未満</td><td class="r">1,049 / 1,611</td><td class="r">65.1%</td></tr>
-                  <tr><td>70〜80%未満</td><td class="r">1,005 / 1,349</td><td class="r">74.5%</td></tr>
-                  <tr><td>80%以上</td><td class="r">411 / 486</td><td class="r">84.6%</td></tr>
+                  <tr><td>50%未満</td><td class="r">494 / 1,114</td><td class="r">44.3%</td></tr>
+                  <tr><td>50〜60%未満</td><td class="r">804 / 1,374</td><td class="r">58.5%</td></tr>
+                  <tr><td>60〜70%未満</td><td class="r">1,120 / 1,729</td><td class="r">64.8%</td></tr>
+                  <tr><td>70〜80%未満</td><td class="r">1,159 / 1,536</td><td class="r">75.5%</td></tr>
+                  <tr><td>80%以上</td><td class="r">432 / 503</td><td class="r">85.9%</td></tr>
                 </tbody>
               </table>
-              <p>TOP15の的中率は全体で63.6%。合計確率70%以上に絞ると、対象は全体の31.6%です。1,835件中1,416件が的中しました（77.2%、開催日単位の95%区間 75.0〜79.2%）。過去データを見て決めた条件です。将来の的中や収益を保証するものではありません。</p>
+              <p>TOP15の的中率は全体で64.1%。合計確率70%以上に絞ると、対象は全体の32.6%です。2,039件中1,591件が的中しました（78.0%、開催日単位の95%区間 76.2〜79.9%）。過去データを見て決めた条件です。将来の的中や収益を保証するものではありません。</p>
             </details>
           </div>
         </details>
@@ -621,6 +621,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261225-1"></script>
+  <script type="module" src="./app.js?v=20261225-2"></script>
 </body>
 </html>

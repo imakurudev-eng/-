@@ -3,7 +3,7 @@ import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261225-1";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261225-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
 import { extractRaceAutoOdds, fetchBoatOddsFeed, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas } from "./live-odds.mjs?v=20261223-2";

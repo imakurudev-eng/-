@@ -36,7 +36,7 @@ export function formatCoverage(tickets, limit, refund, meta = {}) {
   parts.push(tail);
   let caption = parts.join(" · ");
   if (boardRef && boardRef.mass != null) {
-    caption += ` ／ 朝・番組表のみ ${boardRef.count}点 ${percent(boardRef.mass)}`;
+    caption += ` ／ 朝・出走表のみ ${boardRef.count}点 ${percent(boardRef.mass)}`;
   }
   return { size, mass, showOptions, caption };
 }

@@ -83,8 +83,11 @@ def _parse_hhmm(val):
     return m.group(1).zfill(5) if m else None
 
 
-def _extract_day_previews(iso, payload, *, require_date=False):
-    """Extract strictly pre-race enrichment records from an Open API v1 day JSON."""
+def _extract_day_previews(iso, payload, *, require_date=False, previews=True):
+    """Extract strictly pre-race enrichment records from an Open API v1 day JSON.
+
+    previews=False keeps the race card alone, even when the exhibition is already published.
+    """
     stadiums = (payload or {}).get("programs", {}).get("stadiums")
     if not isinstance(stadiums, dict):
         return []
@@ -103,7 +106,7 @@ def _extract_day_previews(iso, payload, *, require_date=False):
             if not rno or not (1 <= rno <= 12):
                 continue
             racers = r.get("racers") or {}
-            pv = r.get("preview") if isinstance(r.get("preview"), dict) else None
+            pv = r.get("preview") if previews and isinstance(r.get("preview"), dict) else None
             pv_racers = (pv.get("racers") or {}) if pv else {}
             boats = []
             for frame in range(1, 7):
