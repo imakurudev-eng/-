@@ -132,6 +132,55 @@ export function extractRaceAutoOdds(feed, activeRace) {
   };
 }
 
+// The forecast and the odds about 4 minutes before the deadline combine as forecast^a × (1 / odds)^b.
+// PROB gives the chance of a ticket, SHARE its part of the pool when sales close. Fit and check: docs/boat-odds-ev.md.
+const TRIFECTA_PROB = [0.61, 0.53];
+const TRIFECTA_SHARE = [0.25, 0.79];
+const QUINELLA_SHARE = [0.54, 0.42];
+const PAYOUT_RATE = 0.75;
+
+function pooled(rows, odds, [a, b]) {
+  const weights = rows.map(([code, p]) => p ** a * odds.get(code) ** -b);
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  return weights.map(w => w / total);
+}
+
+// code → chance and expected payout of each ticket on sale. Null unless the odds cover the whole pool.
+function estimateReturns(rows, odds, share, prob = null) {
+  let sold = 0;
+  for (const v of odds?.values() ?? []) sold += 1 / v;
+  if (Math.abs(sold * PAYOUT_RATE - 1) > 0.1) return null;
+  const onSale = rows.filter(([code]) => odds.has(code));
+  const mass = onSale.reduce((sum, [, p]) => sum + p, 0);
+  const chance = prob ? pooled(onSale, odds, prob).map(q => q * mass) : onSale.map(([, p]) => p);
+  const shares = pooled(onSale, odds, share);
+  return new Map(onSale.map(([code], i) => [code, { prob: chance[i], payout: PAYOUT_RATE / shares[i] }]));
+}
+
+const validOdds = v => typeof v === "number" && Number.isFinite(v) && v >= 1.0;
+
+// code → { prob, odds, payout, ev, source } of each 3連単 with odds. Typed odds count as the payout.
+// Without the odds of the whole pool the forecast stands alone, and payout equals the odds.
+export function trifectaReturns(
+  trifecta,
+  { autoOdds = null, manualOdds = null, isRefundCode = () => false } = {},
+) {
+  const rows = trifecta.filter(([code, p]) => p > 0 && !isRefundCode(code));
+  const market = estimateReturns(rows, autoOdds, TRIFECTA_SHARE, TRIFECTA_PROB);
+  const out = new Map();
+  for (const [code, p] of rows) {
+    const manual = manualOdds?.get(code);
+    const source = validOdds(manual) ? "manual" : "auto";
+    const odds = source === "manual" ? manual : autoOdds?.get(code);
+    if (!validOdds(odds)) continue;
+    const estimate = market?.get(code);
+    const prob = estimate?.prob ?? p;
+    const payout = source === "manual" ? odds : estimate?.payout ?? odds;
+    out.set(code, { prob, odds, payout, ev: prob * payout, source, adjusted: Boolean(estimate) });
+  }
+  return out;
+}
+
 export function rankTopEvTrifectas(
   trifecta,
   { autoOdds = null, manualOdds = null, isRefundCode = () => false, head = "all", limit = 10 } = {},
@@ -140,55 +189,25 @@ export function rankTopEvTrifectas(
     return { items: [], totalWithOdds: 0, plusCount: 0, hasAuto: false, hasManual: false };
   }
 
-  // Assign probability rank among all non-refund combinations (trifecta is sorted by probability desc).
-  const probRank = new Map();
-  let r = 0;
-  for (let i = 0; i < trifecta.length; i++) {
-    const [code] = trifecta[i];
-    if (isRefundCode(code)) continue;
-    probRank.set(code, ++r);
-  }
-
+  const returns = trifectaReturns(trifecta, { autoOdds, manualOdds, isRefundCode });
   const ranked = [];
-  let hasAuto = false;
-  let hasManual = false;
-  for (let i = 0; i < trifecta.length; i++) {
-    const [code, p, winner] = trifecta[i];
+  // The rank is that of the forecast among all non-refund combinations (trifecta is sorted by probability desc).
+  let probRank = 0;
+  for (const [code, , winner] of trifecta) {
     if (isRefundCode(code)) continue;
-    if (head !== "all" && String(winner) !== String(head)) continue;
-    if (!(p > 0)) continue;
-    const man = manualOdds?.get(code);
-    const aut = autoOdds?.get(code);
-    const useManual = typeof man === "number" && Number.isFinite(man) && man >= 1.0;
-    const useAuto = !useManual && typeof aut === "number" && Number.isFinite(aut) && aut >= 1.0;
-    if (!useManual && !useAuto) continue;
-    const odds = useManual ? man : aut;
-    const source = useManual ? "manual" : "auto";
-    if (useManual) hasManual = true;
-    if (useAuto) hasAuto = true;
-    ranked.push({
-      code,
-      prob: p,
-      odds,
-      ev: p * odds,
-      fairOdds: 1 / p,
-      probRank: probRank.get(code) || i + 1,
-      source,
-      winner,
-    });
+    probRank++;
+    const row = returns.get(code);
+    if (!row || (head !== "all" && String(winner) !== String(head))) continue;
+    ranked.push({ code, ...row, fairOdds: 1 / row.prob, probRank, winner });
   }
 
   ranked.sort((a, b) => (b.ev - a.ev) || (b.prob - a.prob) || a.code.localeCompare(b.code));
-  let plusCount = 0;
-  for (let i = 0; i < ranked.length; i++) {
-    if (ranked[i].ev >= 1.0) plusCount++;
-  }
   return {
     items: ranked.slice(0, Math.max(0, limit)),
     totalWithOdds: ranked.length,
-    plusCount,
-    hasAuto,
-    hasManual,
+    plusCount: ranked.filter(row => row.ev >= 1.0).length,
+    hasAuto: ranked.some(row => row.source === "auto"),
+    hasManual: ranked.some(row => row.source === "manual"),
   };
 }
 
@@ -226,19 +245,21 @@ export function rankValueQuinellas(
     return { items: [], totalWithOdds: 0, plusCount: 0, mode: "empty" };
   }
   const probs = aggregateQuinellaProbs(trifecta, { isRefundCode });
+  const market = estimateReturns(probs.map(row => [row.code, row.prob]), autoQuinella, QUINELLA_SHARE);
   const ranked = [];
   for (let i = 0; i < probs.length; i++) {
     const row = probs[i];
     const odds = autoQuinella.get(row.code);
-    if (!(typeof odds === "number" && Number.isFinite(odds) && odds >= 1.0)) continue;
-    const ev = row.prob * odds;
+    if (!validOdds(odds)) continue;
+    const payout = market?.get(row.code)?.payout ?? odds;
     ranked.push({
       code: row.code,
       a: row.a,
       b: row.b,
       prob: row.prob,
       odds,
-      ev,
+      payout,
+      ev: row.prob * payout,
       fairOdds: 1 / row.prob,
       probRank: row.probRank,
       source: "auto",

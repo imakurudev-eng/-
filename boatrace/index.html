@@ -6,7 +6,7 @@
   <link rel="modulepreload" href="./race-model.mjs?v=7-support1" />
   <link rel="modulepreload" href="./program-board.mjs?v=20261225-2" />
   <link rel="modulepreload" href="./live-race.mjs?v=20261221-1" />
-  <link rel="modulepreload" href="./live-odds.mjs?v=20261223-2" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261225-1" />
   <link rel="modulepreload" href="./venue-data.mjs?v=20261221-1" />
   <link rel="preload" href="./data/boatrace_data.json" as="fetch" crossorigin />
   <meta name="venue-files" content="" />
@@ -348,7 +348,7 @@
             </div>
             <div id="ev-quinella-grid" class="ev-top10-grid ev-quinella-grid num"></div>
           </div>
-          <p class="section-sub ev-top10-note">※ 締切約4分前時点の公式3連単・2連複オッズ（3連単手入力時は手入力優先）×予測確率から期待値（EV）の高い順に抽出しています。最終確定オッズ・的中・利益を保証せず、低確率の高配当目は推定誤差が大きくなります。EVは高めに出る傾向があります。2026年12月22・23日の257レースで3連単のEV1.00以上をすべて買った場合、的中は計算上の87回に対して65回、確定払戻での回収率は69%でした。</p>
+          <p class="section-sub ev-top10-note">※ EV（期待値）は「確率×確定見込」です。3連単の確率は、AIの確率に締切約4分前の公式オッズの情報を混ぜた補正確率です（2連複はAIの確率のまま）。確定見込は、締切までのオッズの動きを過去の傾向から見積もった倍率です。手入力した3連単オッズは、その倍率のまま計算します。公式オッズがないレースはAIの確率だけで計算するため、EVは高めに出ます。2026年12月22〜25日の509レースでは、3連単のEV上位10点の平均は0.89、確定払戻での回収率は82%でした。EV1.00以上の684点は的中13回・回収率57%で、1.00以上でも利益が出るとは言えません。</p>
         </section>
 
         <div class="race-results-grid">
@@ -621,6 +621,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261225-2"></script>
+  <script type="module" src="./app.js?v=20261225-3"></script>
 </body>
 </html>

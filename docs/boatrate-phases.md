@@ -35,7 +35,7 @@ python scripts/shadow/evaluate_v7.py --db .work/boatrace_history.sqlite \
   --ledger paired-ledger.jsonl.gz
 ```
 
-開始日前に期間・候補を含むコミットをmainへ反映できなければ、新しい未接触の連続30日を先に固定する。昇格の必要条件はPRE 3,500件以上、LIVE 500件以上、PREの3連単LogLoss差の95%上限が0未満、連対ECEが1.2%以下、3連対ECEが1.5%以下。確率評価だけが改善した場合は `hold_probability_only`。LIVEや他の指標の悪化も保留する。データ・検証・公開の権限は分け、集計が合格してもモデルの入れ替えは審査後に行う。旧 `scripts/evaluate_boat_v7.py` はSQLite再現用。
+開始日前に期間・候補を含むコミットをmainへ反映できなければ、新しい未接触の連続30日を先に固定する。昇格の必要条件はPRE 3,500件以上、LIVE 500件以上、PREの3連単LogLoss差の95%上限が0未満、連対ECEが1.2%以下、3連対ECEが1.5%以下。確率評価だけが改善した場合は `hold_probability_only`。LIVEや他の指標の悪化も保留する。データ・検証・公開の権限は分け、集計が合格してもモデルの入れ替えは審査後に行う。モデルを入れ替えたら、期待値（EV）の係数も決め直す（[競艇の期待値の計算](boat-odds-ev.md)）。旧 `scripts/evaluate_boat_v7.py` はSQLite再現用。
 
 日次の同一スキーマ更新ではPREで3連単LogLossの点推定非劣化、単勝LogLoss差+0.0005以下、較正の各上限を確認する。24場の直近30日診断は検証タブとJob Summaryで確認できる。1Cは予測時の進入と確定進入が一致したレースのみ。場の3連単LogLossは、両窓60件以上のとき前回公開評価から+0.10以上を警戒とする。風・波などの警戒バッジは、前向きデータで過信が確認された条件をモデルに明記した場合に表示する。
 
