@@ -45,8 +45,9 @@ MAX_SLEEP_SEC = 60
 MAX_GZIP_BYTES = 500 * 1024
 
 _CLOCK_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+# The two characters after "ou" are "S3" on race day and digits on the pages of past races.
 _PW158_RE = re.compile(
-    r"pw158ou\d{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})(\d{8})[A-Z]?/[0-9A-F]{2}",
+    r"pw158ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})(\d{8})[A-Z]?/[0-9A-F]{2}",
     re.I,
 )
 _PW15ORL_RE = re.compile(
