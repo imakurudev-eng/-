@@ -1,149 +1,19 @@
 name: JRA T-3m official 3連単 odds
-
 on:
   workflow_dispatch:
-    inputs:
-      watch:
-        description: "Watch continuously through remaining JRA races today instead of running once"
-        type: boolean
-        default: false
-        required: false
-  # Event-driven startup right after JRA racecard/weight workflows complete (immune to cron drops).
-  # A start before dawn waits for the first race, because the morning starts can come hours late.
-  workflow_run:
-    workflows: ["JRA autonomous pipeline and Pages", "JRA race-day weights"]
-    types: [completed]
-    branches: [main]
-  # Dense hourly backup crons (08:07..16:07 JST, every day including irregular holiday race days;
-  # non-race days detect zero scheduled cards and exit cleanly within seconds).
-  schedule:
-    - cron: '07 23,0,1,2,3,4,5,6,7 * * *'
-
 permissions:
   contents: read
-
 concurrency:
-  group: jra-live-odds
-  cancel-in-progress: false
-
+  group: jra-odds-probe
 jobs:
-  window1:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      github.event.repository.private == false &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+  probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
-    permissions:
-      contents: write
-      actions: write  # Start the weight watch before the first race.
-    outputs:
-      finished: ${{ steps.capture.outputs.finished }}
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: jra-odds
-          path: .work/jra-odds
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Verify JRA T-3m odds parser and exact formation logic
-        run: |
-          python -m unittest discover -s scripts/jra -p test_live_odds.py
-          node --test scripts/jra/test_live_odds.mjs
-      - id: capture
-        name: Capture official JRA 3連単 odds at T-3m (window 1 / 5.2h)
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ONCE: ${{ github.event_name == 'workflow_dispatch' && !inputs.watch }}
-        run: |
-          git -C .work/jra-odds config user.name 'github-actions[bot]'
-          git -C .work/jra-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          options=(--max-hours 5.2)
-          if [[ "$ONCE" == true ]]; then options=(--once); fi
-          python -u scripts/jra/live_odds.py --publish .work/jra-odds "${options[@]}"
-
-  window2:
-    needs: window1
-    if: >-
-      always() &&
-      github.ref == 'refs/heads/main' &&
-      github.event.repository.private == false &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
-      !(github.event_name == 'workflow_dispatch' && !inputs.watch) &&
-      needs.window1.outputs.finished != 'true' &&
-      needs.window1.result != 'cancelled' &&
-      needs.window1.result != 'skipped'
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    permissions:
-      contents: write
-      actions: write  # Start the weight watch before the first race.
-    outputs:
-      finished: ${{ steps.capture.outputs.finished }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: jra-odds
-          path: .work/jra-odds
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - id: capture
-        name: Capture official JRA 3連単 odds at T-3m (window 2 / 5.2h)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git -C .work/jra-odds config user.name 'github-actions[bot]'
-          git -C .work/jra-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python -u scripts/jra/live_odds.py --publish .work/jra-odds --max-hours 5.2
-
-  window3:
-    needs: [window1, window2]
-    if: >-
-      always() &&
-      github.ref == 'refs/heads/main' &&
-      github.event.repository.private == false &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') &&
-      !(github.event_name == 'workflow_dispatch' && !inputs.watch) &&
-      needs.window1.outputs.finished != 'true' &&
-      needs.window2.outputs.finished != 'true' &&
-      needs.window1.result != 'cancelled' &&
-      needs.window2.result != 'cancelled' &&
-      needs.window1.result != 'skipped' &&
-      needs.window2.result != 'skipped'
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
-    permissions:
-      contents: write
-      actions: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: jra-odds
-          path: .work/jra-odds
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Capture official JRA 3連単 odds at T-3m (window 3 / 5.2h)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git -C .work/jra-odds config user.name 'github-actions[bot]'
-          git -C .work/jra-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python -u scripts/jra/live_odds.py --publish .work/jra-odds --max-hours 5.2
+      - run: python -u scripts/jra/probe_odds.py
