@@ -45,7 +45,7 @@ MAX_SLEEP_SEC = 60
 MAX_GZIP_BYTES = 500 * 1024
 
 _CLOCK_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-# The two characters after "ou" are "S3" on race day and digits on the pages of past races.
+# The two characters after "ou" are "S3" on the pages of the current meeting and digits on past ones.
 _PW158_RE = re.compile(
     r"pw158ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})(\d{8})[A-Z]?/[0-9A-F]{2}",
     re.I,
@@ -187,11 +187,15 @@ def parse_jra_odds3t(html: str, cname: str | None = None) -> dict | None:
     m_upd = _ODDS_UPDATED_RE.search(refresh_text)
     odds_updated = _norm_clock(f"{int(m_upd.group(1)):02d}:{m_upd.group(2)}") if m_upd else None
 
+    # 前日最終オッズ is what the page shows between the sale of the day before and the race-day sale. It is
+    # not the end of the sale, and neither is the announced time of the deadline.
+    previous_day = "前日最終オッズ" in refresh_text
+    sale_text = _DEADLINE_RE.sub("", refresh_text.replace("前日最終オッズ", ""))
     closed = (
-        "最終オッズ" in refresh_text
-        or "確定オッズ" in refresh_text
-        or "発売終了" in refresh_text
-        or "発売締切" in refresh_text
+        "最終オッズ" in sale_text
+        or "確定オッズ" in sale_text
+        or "発売終了" in sale_text
+        or "発売締切" in sale_text
         or bool(_RESULT_LINK_RE.search(header_scope))
     )
 
@@ -303,6 +307,7 @@ def parse_jra_odds3t(html: str, cname: str | None = None) -> dict | None:
         "explicit_deadline": explicit_deadline,
         "odds_updated": odds_updated,
         "closed": closed,
+        "previous_day": previous_day,
         "names": names,
         "horses": active_horses,
         "scratched": scratched,
@@ -627,6 +632,10 @@ def capture_due_races(
         if lead_sec < MIN_LEAD_SEC or parsed["closed"]:
             print(f"{rid}: skipped post-close snapshot (lead={lead_sec}s, closed={parsed['closed']})", flush=True)
             record_failure(rid, fetched, terminal=True)
+            continue
+        if parsed["previous_day"]:
+            print(f"::warning::{rid}: the page still shows the odds of the day before", flush=True)
+            record_failure(rid, fetched)
             continue
         if parsed["valid_count"] == 0:
             print(f"{rid}: skipped zero-valid odds snapshot", flush=True)

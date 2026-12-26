@@ -29,6 +29,8 @@ def make_jra_odds_html(
     explicit_deadline: str | None = None,
     odds_updated: str | None = "15:36",
     closed: bool = False,
+    previous_day: bool = False,
+    prefix: str = "S3",
     with_result_link: bool = False,
     horses: list[tuple[int, str]] | None = None,
     scratched: dict[int, str] | None = None,
@@ -43,14 +45,16 @@ def make_jra_odds_html(
     novote_triples = novote_triples or set()
 
     yyyy, mm, dd = day.split("-")
-    cname = f"pw158ou10{jyo}{yyyy}{kai:02d}{day_num:02d}{rno:02d}{yyyy}{mm}{dd}Z/AA"
+    cname = f"pw158ou{prefix}{jyo}{yyyy}{kai:02d}{day_num:02d}{rno:02d}{yyyy}{mm}{dd}Z/AA"
     sh, sm = start_time.split(":")
     dl_html = ""
     if explicit_deadline:
         dh, dm = explicit_deadline.split(":")
         dl_html = f'<div class="cell deadline">発売締切時刻：<strong>{int(dh)}時{dm}分</strong></div>'
 
-    if closed:
+    if previous_day:
+        refresh_inner = '<div class="cell time"><strong>前日最終オッズ</strong></div>'
+    elif closed:
         refresh_inner = '<div class="cell time"><strong>最終オッズ</strong></div>'
     elif odds_updated:
         uh, um = odds_updated.split(":")
@@ -221,6 +225,43 @@ class JraLiveOddsTests(unittest.TestCase):
         # Case E: extra unknown active horse on odds page -> rejected!
         short_card = make_card(horses=[(u, nm) for u, nm in all_horses if u != 8])
         self.assertFalse(lo.lineup_matches(short_card, parsed))
+
+    def test_links_of_the_current_meeting_and_of_past_ones_are_found(self):
+        # Names as the official pages had them on 2026-12-26 (S3) and for a past meeting (digits).
+        day = "2026-12-27"
+        for name in ("pw158ouS306202605081120261227Z/12", "pw158ou1006202605081120261227Z/90"):
+            self.assertEqual(lo.cname_to_odds_id(name), ("202606050811", day, "06", 5, 8, 11))
+            pages = {
+                lo.ODDS_INDEX_CNAME: "doAction('/JRADB/accessO.html', 'pw15orl00062026050820261227/94');",
+                "pw15orl00062026050820261227/94": f"doAction('/JRADB/accessO.html', '{name}');",
+            }
+            found = lo.discover_odds3t_cnames(
+                day, [{"rid": "202606050811", "dcn": ""}], requester=lambda _path, cname, **_k: pages.get(cname), pause=0.0)
+            self.assertEqual(found, {"202606050811": name})
+
+    def test_odds_of_the_day_before_are_neither_closed_nor_published(self):
+        day = "2026-12-20"
+        card = make_card(day=day, start_time="15:40")
+        old, cname = make_jra_odds_html(day=day, start_time="15:40", previous_day=True)
+        live, _ = make_jra_odds_html(day=day, start_time="15:40", odds_updated="15:35")
+        final, _ = make_jra_odds_html(day=day, start_time="15:40", closed=True)
+        self.assertEqual([(p["closed"], p["previous_day"]) for p in (lo.parse_jra_odds3t(h, cname=cname) for h in (old, live, final))],
+                         [(False, True), (False, False), (True, False)])
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        failures = {}
+        for html, clock, expected in ((old, "15:35:00", 0), (live, "15:35:31", 1)):  # Tried again, then captured.
+            self.assertEqual(lo.capture_due_races(
+                day, [card], {card["rid"]: cname}, feed, {},
+                now_fn=lambda clock=clock: datetime.fromisoformat(f"{day}T{clock}+09:00"),
+                requester=lambda *_a, html=html, **_k: html, pause=0.0, failures=failures), expected)
+        self.assertEqual(feed["races"][card["rid"]]["odds_updated"], "15:35")
+
+    def test_an_announced_deadline_beside_the_update_time_is_not_the_end_of_the_sale(self):
+        html, cname = make_jra_odds_html(odds_updated="15:36")
+        html = html.replace("現在オッズ</strong></div>", "現在オッズ</strong></div><div>発売締切 15時38分</div>")
+        parsed = lo.parse_jra_odds3t(html, cname=cname)
+        self.assertEqual((parsed["closed"], parsed["explicit_deadline"], parsed["odds_updated"]), (False, "15:38", "15:36"))
+        self.assertTrue(lo.parse_jra_odds3t(html.replace("発売締切 15時38分", "発売締切"), cname=cname)["closed"])
 
     def test_t4m_window_and_post_close_rejection(self):
         day = "2026-12-20"
