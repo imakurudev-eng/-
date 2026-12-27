@@ -120,3 +120,34 @@ test("scratched non-podium boats do not erase already observed results", () => {
   assert.equal(row.scratchedRace, true);
   assert.equal(row.result.payouts.trifecta[0].amount, 1800);
 });
+
+test("quinella payouts are extracted from Open API results and retained across partial updates", () => {
+  const withQuin = day({
+    ...race,
+    result: {
+      racers,
+      payouts: {
+        win: [{ combination: "1", amount: 150 }],
+        exacta: [{ combination: "1-2", amount: 420 }],
+        quinella: [{ combination: "1=2", amount: 260 }],
+        trifecta: [{ combination: "1-2-3", amount: 1800 }],
+      },
+    },
+  });
+  assert.equal(first(withQuin).result.payouts.quinella[0].combination, "1=2");
+  assert.equal(first(withQuin).result.payouts.quinella[0].amount, 260);
+  const missingQuin = day({
+    ...race,
+    result: {
+      racers,
+      payouts: {
+        win: [{ combination: "1", amount: 150 }],
+        exacta: [{ combination: "1-2", amount: 420 }],
+        trifecta: [{ combination: "1-2-3", amount: 1800 }],
+      },
+    },
+  }, 5000);
+  const merged = reconcileDay(withQuin, missingQuin);
+  assert.equal(first(merged).result.payouts.quinella[0].amount, 260);
+});
+

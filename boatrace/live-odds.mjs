@@ -501,3 +501,259 @@ export function formatBoatCopyMemo(blocks, { title = "", totalTickets = 0, quine
   }
   return lines.join("\n");
 }
+
+/**
+ * Compute combined synthetic odds and probability mass for a set of mutually exclusive tickets.
+ */
+export function computeSyntheticOdds(items) {
+  const valid = (Array.isArray(items) ? items : []).filter(item => validOdds(item?.odds));
+  if (valid.length === 0) {
+    return { count: 0, syntheticOdds: null, expectedSyntheticOdds: null, totalProb: 0 };
+  }
+  let invOdds = 0;
+  let invPayout = 0;
+  let allPayout = true;
+  let totalProb = 0;
+  for (const item of valid) {
+    invOdds += 1 / item.odds;
+    if (validOdds(item.payout)) invPayout += 1 / item.payout;
+    else allPayout = false;
+    if (typeof item.prob === "number" && Number.isFinite(item.prob) && item.prob > 0) {
+      totalProb += item.prob;
+    }
+  }
+  return {
+    count: valid.length,
+    syntheticOdds: invOdds > 0 ? 1 / invOdds : null,
+    expectedSyntheticOdds: allPayout && invPayout > 0 ? 1 / invPayout : null,
+    totalProb,
+  };
+}
+
+/**
+ * Allocate a yen budget across mutually exclusive tickets in discrete 100-yen units.
+ * - mode="dutch": greedy minimax-return dutching (maximizes worst-case payout across tickets).
+ * - mode="equal": identical 100-yen stake per ticket.
+ */
+export function allocateBoatStakes(
+  items,
+  { budget = 3000, mode = "dutch", unit = 100, useExpectedPayout = false } = {},
+) {
+  const safeUnit = Number.isInteger(unit) && unit > 0 ? unit : 100;
+  const safeBudget = Number.isFinite(budget) && budget > 0 ? Math.floor(budget / safeUnit) * safeUnit : 0;
+  const valid = (Array.isArray(items) ? items : []).filter(item => validOdds(item?.odds));
+  const synth = computeSyntheticOdds(valid);
+  const minBudget = valid.length * safeUnit;
+  const normMode = mode === "equal" ? "equal" : "dutch";
+
+  if (valid.length === 0 || safeBudget < safeUnit) {
+    return {
+      rows: [],
+      mode: normMode,
+      budget: safeBudget,
+      minBudget,
+      totalStake: 0,
+      leftover: safeBudget,
+      insufficientBudget: valid.length > 0,
+      syntheticOdds: synth.syntheticOdds,
+      expectedSyntheticOdds: synth.expectedSyntheticOdds,
+      totalProb: synth.totalProb,
+      allocatedProb: 0,
+      minReturn: 0,
+      maxReturn: 0,
+      minProfit: 0,
+      expectedReturn: 0,
+      expectedRoi: null,
+      gamiCount: 0,
+      allGami: synth.syntheticOdds != null && synth.syntheticOdds < 1.0,
+    };
+  }
+
+  const units = Math.floor(safeBudget / safeUnit);
+  const n = valid.length;
+  const counts = new Array(n).fill(0);
+  let insufficientBudget = false;
+
+  if (units < n) {
+    insufficientBudget = true;
+    for (let i = 0; i < units; i++) counts[i] = 1;
+  } else if (normMode === "equal") {
+    const per = Math.floor(units / n);
+    counts.fill(per);
+  } else {
+    const basisOdds = valid.map(item => (useExpectedPayout && validOdds(item.payout) ? item.payout : item.odds));
+    let lo = 0;
+    let hi = units * Math.max(...basisOdds);
+    for (let iter = 0; iter < 52; iter++) {
+      const mid = (lo + hi) / 2;
+      let used = 0;
+      for (let i = 0; i < n; i++) used += Math.max(1, Math.ceil(mid / basisOdds[i]));
+      if (used <= units) lo = mid;
+      else hi = mid;
+    }
+    let used = 0;
+    for (let i = 0; i < n; i++) {
+      counts[i] = Math.max(1, Math.ceil(lo / basisOdds[i]));
+      used += counts[i];
+    }
+    let rem = units - used;
+    while (rem > 0) {
+      let bestIdx = 0;
+      let bestRet = counts[0] * basisOdds[0];
+      for (let i = 1; i < n; i++) {
+        const ret = counts[i] * basisOdds[i];
+        if (ret < bestRet - 1e-9 || (Math.abs(ret - bestRet) <= 1e-9 && (valid[i].prob || 0) > (valid[bestIdx].prob || 0))) {
+          bestIdx = i;
+          bestRet = ret;
+        }
+      }
+      counts[bestIdx]++;
+      rem--;
+    }
+  }
+
+  const totalStake = counts.reduce((sum, c) => sum + c * safeUnit, 0);
+  const leftover = safeBudget - totalStake;
+  let minReturn = Infinity;
+  let maxReturn = 0;
+  let expectedReturn = 0;
+  let allocatedProb = 0;
+  let gamiCount = 0;
+
+  const rows = valid.map((item, idx) => {
+    const stake = counts[idx] * safeUnit;
+    const effPayout = validOdds(item.payout) ? item.payout : item.odds;
+    const estReturn = Math.round(stake * item.odds);
+    const expReturnAtHit = Math.round(stake * effPayout);
+    const profit = stake > 0 ? estReturn - totalStake : 0;
+    const isGami = stake > 0 && estReturn < totalStake;
+    if (stake > 0) {
+      if (estReturn < minReturn) minReturn = estReturn;
+      if (estReturn > maxReturn) maxReturn = estReturn;
+      if (isGami) gamiCount++;
+      if (typeof item.prob === "number" && Number.isFinite(item.prob) && item.prob > 0) {
+        allocatedProb += item.prob;
+        expectedReturn += item.prob * stake * effPayout;
+      }
+    }
+    return {
+      code: item.code,
+      odds: item.odds,
+      payout: effPayout,
+      prob: item.prob ?? null,
+      ev: item.ev ?? null,
+      stake,
+      estReturn,
+      expReturnAtHit,
+      profit,
+      isGami,
+    };
+  });
+
+  if (!Number.isFinite(minReturn)) minReturn = 0;
+  const allocatedRows = rows.filter(r => r.stake > 0);
+  const allocSynth = allocatedRows.length === valid.length
+    ? synth
+    : computeSyntheticOdds(allocatedRows);
+
+  return {
+    rows,
+    mode: normMode,
+    budget: safeBudget,
+    minBudget,
+    totalStake,
+    leftover,
+    insufficientBudget,
+    syntheticOdds: allocSynth.syntheticOdds,
+    expectedSyntheticOdds: allocSynth.expectedSyntheticOdds,
+    totalProb: synth.totalProb,
+    allocatedProb,
+    minReturn,
+    maxReturn,
+    minProfit: totalStake > 0 ? minReturn - totalStake : 0,
+    expectedReturn,
+    expectedRoi: totalStake > 0 && allocatedProb > 0 ? expectedReturn / totalStake : null,
+    gamiCount,
+    allGami: allocSynth.syntheticOdds != null && allocSynth.syntheticOdds < 1.0,
+  };
+}
+
+export function formatBoatStakeMemo(plan, { title = "" } = {}) {
+  const active = (plan?.rows || []).filter(r => r.stake > 0);
+  if (!active.length) return "";
+  const lines = [];
+  if (title) lines.push(`【${title}】`);
+  const headBits = [`投資 ${plan.totalStake.toLocaleString()}円（${active.length}点）`];
+  if (plan.syntheticOdds != null) headBits.push(`合成 ${plan.syntheticOdds.toFixed(2)}倍`);
+  if (plan.allocatedProb > 0) headBits.push(`合算確率 ${(plan.allocatedProb * 100).toFixed(1)}%`);
+  lines.push(headBits.join(" / "));
+  for (const r of active) {
+    const sign = r.profit >= 0 ? "+" : "";
+    lines.push(`・${r.code}  ${r.stake.toLocaleString()}円（${r.odds.toFixed(1)}倍 → ${r.estReturn.toLocaleString()}円 / ${sign}${r.profit.toLocaleString()}円）`);
+  }
+  const rangeStr = plan.minReturn === plan.maxReturn
+    ? `${plan.minReturn.toLocaleString()}円`
+    : `${plan.minReturn.toLocaleString()}〜${plan.maxReturn.toLocaleString()}円`;
+  lines.push(`想定払戻 ${rangeStr}${plan.gamiCount > 0 ? `（トリガミ注意 ${plan.gamiCount}点）` : "（全点プラス回収）"}`);
+  return lines.join("\n");
+}
+
+function normalizePairCode(raw) {
+  const nums = String(raw || "").match(/[1-6]/g);
+  if (!nums || nums.length !== 2) return null;
+  const a = Number(nums[0]);
+  const b = Number(nums[1]);
+  if (a === b) return null;
+  return a < b ? `${a}=${b}` : `${b}=${a}`;
+}
+
+/**
+ * Evaluate official race payouts against the T-4m EV Top 10 (trifecta) and EV>=1.0 pickups (trifecta & quinella).
+ */
+export function evaluateBoatResultEv(result, trifecta, { autoOdds = null, autoQuinella = null, isRefundCode = () => false } = {}) {
+  if (!result || !Array.isArray(trifecta) || trifecta.length === 0) return null;
+  const out = { trifecta: null, quinella: null };
+
+  const triPay = result.payouts?.trifecta?.[0];
+  if (triPay?.combination && autoOdds?.size > 0) {
+    const ranked = rankTopEvTrifectas(trifecta, { autoOdds, isRefundCode, limit: 120 });
+    const top10 = ranked.items.slice(0, 10);
+    const plusItems = ranked.items.filter(x => x.ev >= 1.0);
+    const hitIdx = top10.findIndex(x => x.code === triPay.combination);
+    const plusHit = plusItems.some(x => x.code === triPay.combination);
+    const amount = Number.isFinite(triPay.amount) ? triPay.amount : null;
+    out.trifecta = {
+      code: triPay.combination,
+      amount,
+      top10Count: top10.length,
+      top10Rank: hitIdx >= 0 ? hitIdx + 1 : null,
+      top10Hit: hitIdx >= 0,
+      top10Roi: amount != null && top10.length > 0 ? (hitIdx >= 0 ? amount / (top10.length * 100) : 0) : null,
+      plusCount: plusItems.length,
+      plusHit,
+      plusRoi: amount != null && plusItems.length > 0 ? (plusHit ? amount / (plusItems.length * 100) : 0) : null,
+    };
+  }
+
+  const qPay = result.payouts?.quinella?.[0];
+  const qNorm = normalizePairCode(qPay?.combination);
+  if (qNorm && autoQuinella?.size > 0) {
+    const qRanked = rankValueQuinellas(trifecta, { autoQuinella, isRefundCode, showAll: true });
+    const plusItems = qRanked.items.filter(x => x.ev >= 1.0);
+    const fullRank = qRanked.items.findIndex(x => x.code === qNorm);
+    const plusHit = plusItems.some(x => x.code === qNorm);
+    const amount = Number.isFinite(qPay.amount) ? qPay.amount : null;
+    out.quinella = {
+      code: qNorm,
+      amount,
+      rank: fullRank >= 0 ? fullRank + 1 : null,
+      total: qRanked.items.length,
+      plusCount: plusItems.length,
+      plusHit,
+      plusRoi: amount != null && plusItems.length > 0 ? (plusHit ? amount / (plusItems.length * 100) : 0) : null,
+    };
+  }
+
+  return out.trifecta || out.quinella ? out : null;
+}
+

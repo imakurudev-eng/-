@@ -257,6 +257,7 @@ function parseResult(resObj) {
     payouts: {
       win: normPay(payouts.win),
       exacta: normPay(payouts.exacta),
+      quinella: normPay(payouts.quinella),
       trifecta: normPay(payouts.trifecta),
     },
   };

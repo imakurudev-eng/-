@@ -2764,8 +2764,227 @@ tr.is-refund-row td {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
+.board-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+}
+.board-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+}
+.board-tag.is-odds {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.board-tag.is-major {
+  border-color: var(--navy);
+  background: var(--navy);
+  color: var(--navy-ink);
+}
+.board-tag.is-warn {
+  border-color: var(--warn);
+  background: hsla(34, 85%, 42%, 0.12);
+  color: var(--warn);
+}
+.board-race small.is-imminent {
+  color: var(--down);
+  font-weight: 800;
+}
+.boat-stake-panel {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+.boat-stake-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.boat-stake-summary::-webkit-details-marker { display: none; }
+.boat-stake-summary::after {
+  content: "▾";
+  font-size: 12px;
+  color: var(--teal);
+  margin-left: auto;
+}
+.boat-stake-panel[open] > .boat-stake-summary {
+  border-bottom: 1px solid var(--border);
+}
+.boat-stake-panel[open] > .boat-stake-summary::after {
+  content: "▴";
+}
+.boat-stake-body {
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+  background: var(--surface);
+}
+.boat-stake-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.boat-stake-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.boat-stake-budget-input {
+  width: 92px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 700;
+  text-align: right;
+}
+.boat-stake-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.boat-stake-preset {
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.boat-stake-preset.is-active,
+.boat-stake-preset:hover {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+.boat-stake-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.boat-stake-kpi {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 2px;
+}
+.boat-stake-kpi span {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-weight: 700;
+}
+.boat-stake-kpi strong {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.boat-stake-kpi.is-gami {
+  border-color: var(--down);
+  background: var(--down-soft);
+}
+.boat-stake-kpi.is-gami strong {
+  color: var(--down);
+}
+.boat-stake-kpi.is-good {
+  border-color: var(--up);
+  background: var(--up-soft);
+}
+.boat-stake-kpi.is-good strong {
+  color: var(--up);
+}
+.boat-stake-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.boat-stake-table th,
+.boat-stake-table td {
+  padding: 6px 6px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.boat-stake-table th {
+  font-size: 11px;
+  color: var(--ink-3);
+  text-align: left;
+}
+.boat-stake-table th.r,
+.boat-stake-table td.r {
+  text-align: right;
+}
+.boat-stake-table tr.is-gami td {
+  background: var(--down-soft);
+}
+.boat-stake-table tr.is-unallocated td {
+  opacity: 0.55;
+}
+.boat-stake-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.racer-jump-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline dotted var(--border-strong);
+  text-underline-offset: 3px;
+}
+.racer-jump-btn:hover {
+  color: var(--teal);
+  text-decoration-color: var(--teal);
+}
+#view-race .racer-jump-btn,
+#view-race .boat-stake-preset {
+  min-height: auto;
+}
 @media (max-width: 640px) {
   .boat-form-detail { grid-template-columns: minmax(0, 1fr); }
+  .boat-stake-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .boat-stake-controls { gap: 6px 8px; }
+  .boat-stake-controls label { width: 100%; justify-content: space-between; }
+  .boat-stake-controls select { flex: 1; min-width: 0; }
+  .board-controls label { flex: 1 1 130px; min-width: 0; }
+  .board-controls select { min-width: 0; max-width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

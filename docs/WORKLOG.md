@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-27 23:48 JST 時点）
+## 現在の本番状態（2026-12-28 00:14 JST 時点）
 
-- **最新 `main` ベース**: `d6656a8`＋`AGENTS.md` 追記（軽量ワークフローの標準ライブラリ完結制約を追加。`boat-odds.yml` は run `52119027935` で `window1` 緑を確認済み。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
+- **最新 `main` ベース**: `400466c`＋BOATRATE 実戦UX包括強化（A: 合成オッズ＆100円単位ダッチング資金配分＋金額入り投票メモ、B: `#compare` 会場・条件フィルタ＆4分前オッズ/進入変更バッジ、C: 確定結果カード上部移設・2連複払戻＆EV答え合わせ・選手ジャンプ。モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -45,6 +45,22 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-28 00:14 JST | Gemini | ベース `400466c` | BOATRATE 実戦UX包括強化（A: 合成オッズ＆ダッチング資金配分 / B: 全場比較ボード絞り込み＆バッジ / C: 確定結果上部移設・2連複払戻＆EV答え合わせ・選手ジャンプ）
+- **担当範囲**: 利用者の指示により BOATRATE の実戦向け改善3領域（A・B・C）を導入。現行本番モデル（v6）・v7固定ファイル（`capture.py` / `v7-protocol.json` / `v7-model.json`）・予測計算式・ルート `index.html`・`eva/`・`jra/`・`race-records` は一切無変更。
+- **主な変更ファイル**:
+  - 画面・ロジック: `boatrace/live-odds.mjs`（`?v=20261227-2`）、`boatrace/program-board.mjs`（`?v=20261227-1`）、`boatrace/live-race.mjs`（`?v=20261227-1`）、`boatrace/index.html`、`boatrace/style.css`（`?v=20261227-2`）、`boatrace/app.js`（`?v=20261227-2`）
+  - テスト: `scripts/test_boat_live_odds.mjs`（2件追加）、`scripts/test_boat_board.mjs`（1件追加）、`scripts/test_live_refresh.mjs`（1件追加）、`docs/WORKLOG.md`
+- **主な変更内容**:
+  - **A（合成オッズ＆100円単位ダッチング資金配分）**: `computeSyntheticOdds` / `allocateBoatStakes`（O(N log B) 厳密ミニマックス払戻均等ダッチング・均等買い切替・トリガミ判定・予算不足警告）/ `formatBoatStakeMemo` を実装し、`#race-ev-top10-card` 内に折りたたみ式パネル `#boat-stake-panel`（閉鎖時DOM解放・対象6種切替・予算プリセット・金額入りメモコピー）を追加。
+  - **B（全場比較ボード `#compare` 強化）**: 追加通信ゼロで `BOAT_ODDS_FEED` を `programBoard.setOddsFeed()` へ連携。開催場フィルタ `#board-venue`、条件フィルタ `#board-tag`（4分前オッズ済・展示進入変更・SG/G1/準優/優勝/特選・イン波乱警戒 1枠45%未満）、各行のinlineバッジ（`4分前オッズ`/`仮オッズ`/`進入変更`/`SG`等）および締切10分以内の強調表示を追加（パネル閉鎖時はDOM解放）。
+  - **C（確定結果答え合わせ＆回遊改善）**: `#race-result-review` をレース画面上部（`#today-races` 直下・`#race-forecast-summary` 上）へ移設。`live-race.mjs` で Open API の `payouts.quinella`（2連複払戻）を取得・保持し、`evaluateBoatResultEv` により締切4分前 3連単 EV TOP10・EV≥1.00・2連複 EV≥1.00 の的中順位と均等回収率を表示。6艇表の選手名クリック（`.racer-jump-btn`）で該当選手・競艇場・コースをセットして「勝率即時予測」へ直接移動できる導線を追加。
+- **検証結果**:
+  - 構文・サイズ: 全 `boatrace/*.{js,mjs}`・`jra/*.{js,mjs}` `node --check` 合格、`check_web_size.py`（リポジトリ＆`.work/pages-check`）合格。
+  - 単体テスト: `PUBLIC_SITE=.work/pages-check node --test` **70/70** 合格（0 skip）、Python `scripts/` **70/70**・`scripts/jra/` **81/81**・`scripts/shadow/` **46/46**（計 **197/197**）合格。
+  - 実データパリティ（`< 1e-9`）: BOATRATE v6 最大差 `4.44e-15`、v7 最大差 `4.44e-15` 合格。
+  - 実ブラウザ＆メモリ回帰: `check_boat_browser.py` 390px・320px 合格（ヘッダ105px・通常 525.5 KiB / `#compare` 612.5 KiB gzip `<= 722 KiB`・全障害注入合格）、`check_refresh_browser.py` **31/31** 合格、`check_mobile_memory.py` 全5系統合格（`boat_odds` 192R `8.687→8.930 MiB`・`5855→5848` ノード、閉鎖時DOM復帰維持）、A/B/C 専用 Playwright E2E（390px/320px × 明暗テーマ4パターン）すべて横はみ出しゼロ・コンソールエラー0件で合格。
+- **次担当への引き継ぎ・注意点**: 既存の `boatrace/app.js` / `live-odds.mjs` / `program-board.mjs` / `live-race.mjs` / `style.css` の `?v=` を `index.html` の `modulepreload` と揃えて更新済み。
 
 ### 2026-12-27 23:48 JST | Gemini | ベース `d6656a8` | 軽量ワークフローの標準ライブラリ完結制約を `AGENTS.md` に追記
 - **担当範囲**: 利用者の承認により、`scripts/requirements.txt` を導入しない軽量ワークフロー（`boat-odds.yml` / `jra-odds.yml` / `jra-weights.yml` / `jra-results.yml` / `race-records.yml` 等）から呼ぶスクリプト・テストに外部依存（`numpy` 等）を含めない制約を `AGENTS.md` へ追記。コード・モデル・配信データは無変更。

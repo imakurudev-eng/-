@@ -4,11 +4,15 @@ import {
   QUINELLA_CODES,
   TRIFECTA_CODES,
   aggregateQuinellaProbs,
+  allocateBoatStakes,
   buildBoatFormations,
+  computeSyntheticOdds,
+  evaluateBoatResultEv,
   expandBoatFormation,
   extractRaceAutoOdds,
   fetchBoatOddsFeed,
   formatBoatCopyMemo,
+  formatBoatStakeMemo,
   isOlderFeed,
   isProvisionalOdds,
   oddsScheduleInfo,
@@ -374,4 +378,92 @@ test("buildBoatFormations losslessly compresses 3連単 selections with zero sur
   assert.match(memo, /合計 8点（2組・余剰0点）/);
   assert.match(memo, /1-2,3-2,3,4,5/);
 });
+
+test("computeSyntheticOdds and allocateBoatStakes maximize worst-case payout in 100-yen units and flag trigami", () => {
+  // Exact synthetic odds: 1 / (1/2 + 1/6) = 1.5
+  const two = [
+    { code: "1-2-3", odds: 2.0, payout: 1.9, prob: 0.45, ev: 0.855 },
+    { code: "1-3-2", odds: 6.0, payout: 5.8, prob: 0.20, ev: 1.16 },
+  ];
+  const s = computeSyntheticOdds(two);
+  assert.equal(s.count, 2);
+  assert.ok(Math.abs(s.syntheticOdds - 1.5) < 1e-12);
+  assert.ok(Math.abs(s.totalProb - 0.65) < 1e-12);
+
+  // Dutching ¥1,000 across [2.0, 6.0] -> exact minimax optimal ¥700 & ¥300 (returns ¥1,400 & ¥1,800, min=¥1,400)
+  const dutch = allocateBoatStakes(two, { budget: 1000, mode: "dutch" });
+  assert.equal(dutch.totalStake, 1000);
+  assert.equal(dutch.leftover, 0);
+  assert.equal(dutch.insufficientBudget, false);
+  assert.deepEqual(dutch.rows.map(r => r.stake), [700, 300]);
+  assert.equal(dutch.minReturn, 1400);
+  assert.equal(dutch.maxReturn, 1800);
+  assert.equal(dutch.gamiCount, 0);
+  assert.equal(dutch.allGami, false);
+
+  // Equal staking ¥1,100 across 2 tickets -> ¥500 each, ¥100 leftover, first ticket breaks even (¥1,000 >= ¥1,000)
+  const eq = allocateBoatStakes(two, { budget: 1100, mode: "equal" });
+  assert.equal(eq.totalStake, 1000);
+  assert.equal(eq.leftover, 100);
+  assert.deepEqual(eq.rows.map(r => r.stake), [500, 500]);
+  assert.equal(eq.gamiCount, 0);
+
+  // Trigami impossible-to-profit case: synthetic odds 1/(1/1.5 + 1/2.0) = 0.857 < 1.0
+  const gamiSet = [
+    { code: "1-2-3", odds: 1.5, prob: 0.5 },
+    { code: "1-2-4", odds: 2.0, prob: 0.3 },
+  ];
+  const gamiPlan = allocateBoatStakes(gamiSet, { budget: 1000, mode: "dutch" });
+  assert.equal(gamiPlan.allGami, true);
+  assert.equal(gamiPlan.gamiCount, 2);
+
+  // Insufficient budget (¥200 across 3 tickets)
+  const three = [
+    { code: "1-2-3", odds: 8.0, prob: 0.12 },
+    { code: "1-2-4", odds: 10.0, prob: 0.10 },
+    { code: "1-3-2", odds: 12.0, prob: 0.08 },
+  ];
+  const low = allocateBoatStakes(three, { budget: 200, mode: "dutch" });
+  assert.equal(low.insufficientBudget, true);
+  assert.equal(low.minBudget, 300);
+  assert.deepEqual(low.rows.map(r => r.stake), [100, 100, 0]);
+  assert.equal(low.totalStake, 200);
+
+  // Large budget remains O(N log B) fast and exact
+  const big = allocateBoatStakes(three, { budget: 1000000, mode: "dutch" });
+  assert.equal(big.totalStake, 1000000);
+  assert.equal(big.leftover, 0);
+  assert.equal(big.gamiCount, 0);
+  assert.ok(big.rows.every(r => r.stake % 100 === 0 && r.stake > 0));
+
+  const memo = formatBoatStakeMemo(dutch, { title: "2026-12-27 桐生1R 3連単 EV TOP10（払戻均等）" });
+  assert.match(memo, /投資 1,000円（2点） \/ 合成 1\.50倍/);
+  assert.match(memo, /1-2-3\s+700円/);
+  assert.match(memo, /全点プラス回収/);
+});
+
+test("evaluateBoatResultEv checks T-4m EV Top 10 and Quinella EV>=1.0 hits and ROI", () => {
+  const trifecta = TRIFECTA_CODES.slice(0, 15).map((code, idx) => [code, 0.08 - idx * 0.004, Number(code[0])]);
+  const autoOdds = new Map(trifecta.map(([code], idx) => [code, 10 + idx * 5]));
+  // Boost 1-2-4 to highest EV
+  autoOdds.set("1-2-4", 40.0);
+  const autoQuinella = new Map([["1=2", 8.0], ["1=3", 4.0], ["2=3", 6.0]]);
+  const result = {
+    payouts: {
+      trifecta: [{ combination: "1-2-4", amount: 3500 }],
+      quinella: [{ combination: "1-2", amount: 680 }], // hyphen format normalized to 1=2
+    },
+  };
+  const ev = evaluateBoatResultEv(result, trifecta, { autoOdds, autoQuinella });
+  assert.ok(ev?.trifecta);
+  assert.equal(ev.trifecta.top10Hit, true);
+  assert.equal(ev.trifecta.top10Rank, 1);
+  assert.ok(Math.abs(ev.trifecta.top10Roi - 3.5) < 1e-12);
+  assert.equal(ev.trifecta.plusHit, true);
+  assert.ok(ev?.quinella);
+  assert.equal(ev.quinella.code, "1=2");
+  assert.equal(ev.quinella.plusHit, true);
+  assert.ok(ev.quinella.plusRoi > 0);
+});
+
 

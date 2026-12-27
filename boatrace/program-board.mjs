@@ -83,7 +83,31 @@ function isValidProgramCard(card) {
   return true;
 }
 
-export function analyzeProgramRows(program, scores, live, now) {
+function matchOddsStatus(oddsFeed, date, venue, number, ids) {
+  if (!oddsFeed || oddsFeed.date !== date || !oddsFeed.races) return null;
+  const row = oddsFeed.races[`${venue}-${number}`];
+  if (!row || !Array.isArray(row.ids) || row.ids.length !== 6) return null;
+  for (let i = 0; i < 6; i++) {
+    if (row.ids[i] !== ids[i]) return null;
+  }
+  const hasTri = Array.isArray(row.trifecta) && row.trifecta.some(v => typeof v === "number" && Number.isFinite(v) && v >= 1.0);
+  if (!hasTri) return null;
+  return Number.isFinite(row.lead_sec) && row.lead_sec > 270 ? "provisional" : "captured";
+}
+
+function resolveMajorTag(card, race) {
+  const gl = race?.gradeLabel || "";
+  if (gl === "SG" || gl === "PG1" || gl === "G1" || gl === "G2" || gl === "G3") return gl;
+  const text = `${race?.title || ""} ${race?.subtitle || ""} ${card?.[2] || ""} ${card?.[4] || ""}`;
+  if (/\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|メモリアル|クラシック|グランドチャンピオン|チャレンジカップ|オールスター/i.test(text)) return "SG";
+  if (/PG1|G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズ/i.test(text)) return "G1";
+  if (/優勝/.test(text)) return "優勝";
+  if (/準優/.test(text)) return "準優";
+  if (/ドリーム|選抜|特選/.test(text)) return "特選";
+  return "";
+}
+
+export function analyzeProgramRows(program, scores, live, now, oddsFeed = null) {
   const counts = {
     total: 0,
     unscored: 0,
@@ -150,21 +174,29 @@ export function analyzeProgramRows(program, scores, live, now) {
     const deadline = Date.parse(program.date + "T" + time + ":00+09:00");
     if (!Number.isFinite(deadline)) continue;
     const first = win.indexOf(Math.max(...win));
+    const closed = Boolean(race?.finished) || deadline <= now;
+    const majorTag = resolveMajorTag(card, race);
     rows.push({
       venue, number, ids, top, time, deadline, race, first,
+      c1Win: win[0] ?? 0,
+      hasCourseChange: Boolean(race?.preview?.hasCourseChange),
+      oddsStatus: matchOddsStatus(oddsFeed, program.date, venue, number, ids),
+      majorTag,
+      isMajor: Boolean(majorTag),
+      imminent: !closed && deadline > now && deadline - now <= 10 * 60 * 1000,
       missingHistory: Array.isArray(row.missing_history)
         ? entries.map(e => e[0]).filter(frame => row.missing_history.includes(frame)) : [],
       name: entries[first][2].replace(/[\s　]+/g, ""),
       winner: win[first], coverage: coverage(top),
-      closed: Boolean(race?.finished) || deadline <= now,
+      closed,
     });
   }
   counts.unscored = Math.max(0, counts.total - scoredKeys.size);
   return { rows, counts };
 }
 
-export function programRows(program, scores, live, now) {
-  return analyzeProgramRows(program, scores, live, now).rows;
+export function programRows(program, scores, live, now, oddsFeed = null) {
+  return analyzeProgramRows(program, scores, live, now, oddsFeed).rows;
 }
 
 export function formatExclusionSummary(counts) {
@@ -192,6 +224,8 @@ export function mountProgramBoard({
   const list = document.getElementById("board-rows");
   const more = document.getElementById("board-more");
   const sort = document.getElementById("board-sort");
+  const venueFilter = document.getElementById("board-venue");
+  const tagFilter = document.getElementById("board-tag");
   const high = document.getElementById("board-high");
   const upcoming = document.getElementById("board-open");
   const exhibition = document.getElementById("board-exhibition");
@@ -212,15 +246,32 @@ export function mountProgramBoard({
     if (!panel.open || document.hidden) return;
     const now = Date.now();
     for (const node of list.querySelectorAll("[data-deadline]")) {
-      if (Number(node.dataset.deadline) <= now) { render(); return; }
-      node.textContent = countdown(Number(node.dataset.deadline), now);
+      const dl = Number(node.dataset.deadline);
+      if (dl <= now) { render(); return; }
+      node.textContent = countdown(dl, now);
+      node.classList.toggle("is-imminent", dl - now <= 10 * 60 * 1000);
     }
     timer = setTimeout(updateCountdowns, 1000);
   }
-  let program, scores, live, selected, timer, modelMeta;
+  let program, scores, live, oddsFeed, selected, timer, modelMeta;
   let scoreByKey = new Map();
   let limit = 5;
   let automaticScope = true;
+  let lastVenueKey = "";
+
+  function syncVenueOptions(allRows) {
+    if (!venueFilter) return;
+    const venues = [...new Set(allRows.map(r => r.venue))].sort((a, b) => a.localeCompare(b));
+    const key = venues.join(",") + "|" + [...pinned].sort().join(",");
+    if (key === lastVenueKey) return;
+    lastVenueKey = key;
+    const prev = venueFilter.value || "all";
+    venueFilter.replaceChildren(
+      new Option(venues.length ? `全場（${venues.length}場）` : "全場", "all"),
+      ...venues.map(v => new Option(`${pinned.has(v) ? "★ " : ""}${v} ${venueName(v)}`, v)),
+    );
+    venueFilter.value = prev === "all" || venues.includes(prev) ? prev : "all";
+  }
 
   function updateHeaderAndAlerts() {
     if (!program || !scores) {
@@ -258,18 +309,33 @@ export function mountProgramBoard({
 
   function render() {
     clearTimeout(timer);
-    if (!panel.open || !scores || !program) return;
+    if (!panel.open) {
+      if (list.childElementCount) list.replaceChildren();
+      return;
+    }
+    if (!scores || !program) return;
     const now = Date.now();
     updateHeaderAndAlerts();
-    const { rows: all, counts } = analyzeProgramRows(program, scores, live, now);
+    const { rows: all, counts } = analyzeProgramRows(program, scores, live, now, oddsFeed);
+    syncVenueOptions(all);
     const pending = all.filter(r => !r.closed);
     if (automaticScope) {
       upcoming.checked = pending.length > 0;
       automaticScope = false;
     }
+    const selectedVenue = venueFilter?.value || "all";
+    const selectedTag = tagFilter?.value || "all";
     const rows = (upcoming.checked ? pending : all)
-      .filter(row => (!high.checked || row.coverage >= 0.7) &&
-        (!exhibition.checked || row.race?.preview?.exhCount === 6));
+      .filter(row => {
+        if (selectedVenue !== "all" && row.venue !== selectedVenue) return false;
+        if (high.checked && row.coverage < 0.7) return false;
+        if (exhibition.checked && row.race?.preview?.exhCount !== 6) return false;
+        if (selectedTag === "odds" && !row.oddsStatus) return false;
+        if (selectedTag === "course" && !row.hasCourseChange) return false;
+        if (selectedTag === "major" && !row.isMajor) return false;
+        if (selectedTag === "upset" && !(row.c1Win < 0.45)) return false;
+        return true;
+      });
     const rank = sort.value;
     const count = Number(rank) || 15;
     for (const row of rows) row.mass = coverage(row.top, count);
@@ -280,13 +346,15 @@ export function mountProgramBoard({
     const active = list.querySelector("details[open]")?.dataset.key;
     const fragment = document.createDocumentFragment();
     const summary = pending.length ? "締切前 " + pending.length + "R" : "全レース締切済";
+    const oddsReadyCount = all.filter(r => r.oddsStatus).length;
+    const oddsSuffix = oddsReadyCount > 0 ? `　·　4分前オッズ済 ${oddsReadyCount}R` : "";
     const excl = formatExclusionSummary(counts);
     const exclSuffix = excl ? "　·　" + excl : "";
     status.textContent = !pending.length && upcoming.checked
-      ? "全レース締切済。「締切前のみ」を外すと全件が表示されます。" + exclSuffix
+      ? "全レース締切済。「締切前のみ」を外すと全件が表示されます。" + oddsSuffix + exclSuffix
       : !rows.length
-        ? "条件に合うレースがありません。絞り込みを変更してください。" + exclSuffix
-        : summary + "　·　" + rows.length + "R 該当" + exclSuffix + "　·　締切は日本時間";
+        ? "条件に合うレースがありません。絞り込みを変更してください。" + oddsSuffix + exclSuffix
+        : summary + "　·　" + rows.length + "R 該当" + oddsSuffix + exclSuffix + "　·　締切は日本時間";
     for (const row of rows.slice(0, limit)) {
       const item = document.createElement("details");
       item.className = "board-race";
@@ -295,10 +363,16 @@ export function mountProgramBoard({
       item.open = item.dataset.key === active;
       const location = venueName(row.venue) + " " + row.number + "R";
       const frame = row.first + 1;
+      const tags = [];
+      if (row.majorTag) tags.push(`<span class="board-tag is-major">${escapeHTML(row.majorTag)}</span>`);
+      if (row.oddsStatus === "captured") tags.push('<span class="board-tag is-odds">4分前オッズ</span>');
+      else if (row.oddsStatus === "provisional") tags.push('<span class="board-tag is-warn">仮オッズ</span>');
+      if (row.hasCourseChange) tags.push('<span class="board-tag is-warn">進入変更</span>');
       item.innerHTML = `
         <summary>
           <span class="board-place"><b>${escapeHTML(location)}</b><small>${row.closed ? "締切済" : "締切"} ${escapeHTML(row.time)}</small>
-            ${row.closed ? "" : `<small data-deadline="${row.deadline}">${countdown(row.deadline, now)}</small>`}
+            ${row.closed ? "" : `<small class="${row.imminent ? "is-imminent" : ""}" data-deadline="${row.deadline}">${countdown(row.deadline, now)}</small>`}
+            ${tags.length ? `<span class="board-tags">${tags.join("")}</span>` : ""}
             ${row.missingHistory.length ? "<small>選手履歴なし</small>" : ""}</span>
           <span class="board-fav"><span class="boat-pill b${frame}">${frame}</span>
             <span>${escapeHTML(racerName(row.ids[row.first], row.name))}<small>1着 ${percent(row.winner)}</small></span>
@@ -363,7 +437,7 @@ export function mountProgramBoard({
     if (rows.some(row => !row.closed)) timer = setTimeout(updateCountdowns, 1000);
   }
   panel.ontoggle = render;
-  for (const input of [sort, high, upcoming, exhibition]) {
+  for (const input of [sort, venueFilter, tagFilter, high, upcoming, exhibition].filter(Boolean)) {
     input.onchange = () => {
       if (input === upcoming) automaticScope = false;
       limit = 5;
@@ -382,6 +456,7 @@ export function mountProgramBoard({
       program = raw;
       scores = forecasts;
       scoreByKey = new Map();
+      lastVenueKey = "";
       if (!program || !scores || program.date !== scores.date || program.fetched_at !== scores.fetched_at) {
         program = scores = null;
         date.textContent = "更新待ち";
@@ -418,6 +493,10 @@ export function mountProgramBoard({
         live = day;
       }
       render();
+    },
+    setOddsFeed(feed) {
+      oddsFeed = feed || null;
+      if (panel.open) render();
     },
     setModelMeta(meta) {
       modelMeta = meta;

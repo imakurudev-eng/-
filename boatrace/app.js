@@ -3,10 +3,10 @@ import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261225-2";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261227-1";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
-import { buildBoatFormations, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261227-1";
+import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261227-1";
+import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261227-2";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -231,6 +231,9 @@ const appState = {
   evFilter: "all",
   evViewMode: "list",
   evQuinellaShowAll: false,
+  stakeSource: "ev10",
+  stakeMode: "dutch",
+  stakeBudget: 3000,
   manualEnv: { wind: false, wave: false, grade: false },
   raceSlots: [
     { reg: 4320, motor: null, exh: null },
@@ -1054,6 +1057,7 @@ async function refreshBoatOdds({ force = false, silent = true } = {}) {
     if (feed) {
       if (!isOlderFeed(BOAT_ODDS_FEED, feed)) BOAT_ODDS_FEED = feed;
       boatOddsLastFetchedAt = Date.now();
+      programBoard?.setOddsFeed?.(BOAT_ODDS_FEED);
     }
     if (lastBoatSim && appState.view === "race") {
       // Rebuilding the grid would remove the field being typed in. focusout redraws it.
@@ -1063,6 +1067,9 @@ async function refreshBoatOdds({ force = false, silent = true } = {}) {
         updateBoatEvFilterBadges();
       } else {
         renderBoatTicketGrids(lastBoatSim, { exacta: false });
+      }
+      if (ACTIVE_RACE?.race?.result) {
+        renderRaceResultReview(lastBoatSim.race, lastBoatSim.modeLabel || "");
       }
     }
     return feed;
@@ -1230,7 +1237,14 @@ function renderBoatEvTop10(sim = lastBoatSim) {
   if (!sim?.race?.trifecta) {
     card.hidden = true;
     lastBoatEvState = null;
+    lastBoatStakeState = null;
     if (copyBtn) copyBtn.disabled = true;
+    const stakePanel = document.getElementById("boat-stake-panel");
+    if (stakePanel) {
+      stakePanel.hidden = true;
+      const body = document.getElementById("boat-stake-body");
+      if (body && !stakePanel.open) body.replaceChildren();
+    }
     clearBoatOddsPoll();
     return;
   }
@@ -1318,10 +1332,201 @@ function renderBoatEvTop10(sim = lastBoatSim) {
     grid.innerHTML = ranked.items.map((item, idx) => renderBoatEvItemHtml(item, idx, auto)).join("");
   }
   const qRanked = renderBoatValueQuinellas(sim, auto, info);
-  lastBoatEvState = { blocks, items: ranked.items, quinellas: qRanked?.items || [], auto, race: ACTIVE_RACE, head };
+  lastBoatEvState = { blocks, items: ranked.items, quinellas: qRanked?.items || [], auto, race: ACTIVE_RACE, head, sim };
   if (copyBtn) copyBtn.disabled = blocks.length === 0 && !(qRanked?.plusCount > 0);
+  renderBoatStakePlanner(sim, auto, ranked, qRanked);
   card.hidden = false;
   scheduleBoatOddsPoll(autoMeta);
+}
+
+let lastBoatStakeState = null;
+
+function getBoatStakeCandidates(source, sim, auto, evRanked, qRanked) {
+  const head = appState.trifectaHead;
+  const returns = boatReturns(sim);
+  if (source === "ev10") {
+    return { label: "3連単 EV TOP10", items: evRanked?.items || [] };
+  }
+  if (source === "evplus") {
+    const allEv = rankTopEvTrifectas(sim.race.trifecta, {
+      autoOdds: auto?.map ?? null,
+      manualOdds: EV_ODDS,
+      isRefundCode: sim.isRefundCode,
+      head,
+      limit: 120,
+    });
+    return { label: "3連単 EV≥1.00", items: allEv.items.filter(x => x.ev >= 1.0) };
+  }
+  if (source === "quinella") {
+    const qAll = auto?.quinellaMap
+      ? rankValueQuinellas(sim.race.trifecta, { autoQuinella: auto.quinellaMap, isRefundCode: sim.isRefundCode, showAll: false })
+      : null;
+    return {
+      label: qAll?.plusCount > 0 ? "2連複 EV≥1.00" : "2連複 EV上位",
+      items: qAll?.items || qRanked?.items || [],
+    };
+  }
+  const limitMap = { prob6: 6, prob10: 10, prob15: 15 };
+  const n = limitMap[source] || 10;
+  const items = [];
+  for (const [code, , winner] of sim.race.trifecta) {
+    if (sim.isRefundCode(code)) continue;
+    if (head !== "all" && String(winner) !== String(head)) continue;
+    if (items.length >= n) break;
+    const row = returns.get(code);
+    if (row) items.push({ code, ...row });
+  }
+  return { label: `3連単 確率TOP${n}`, items };
+}
+
+function renderBoatStakePlanner(sim = lastBoatSim, auto = activeAutoOdds(), evRanked = null, qRanked = null) {
+  const panel = document.getElementById("boat-stake-panel");
+  const pill = document.getElementById("boat-stake-summary-pill");
+  const body = document.getElementById("boat-stake-body");
+  if (!panel || !body) return;
+
+  const hasAnyOdds = Boolean(
+    sim?.race?.trifecta && (
+      (evRanked ? evRanked.totalWithOdds > 0 : boatReturns(sim).size > 0) ||
+      (qRanked ? qRanked.totalWithOdds > 0 : (auto?.quinellaMap?.size || 0) > 0)
+    ),
+  );
+  if (!hasAnyOdds) {
+    panel.hidden = true;
+    lastBoatStakeState = null;
+    if (!panel.open && body.childElementCount) body.replaceChildren();
+    return;
+  }
+
+  const resolvedEv = evRanked || {
+    items: lastBoatEvState?.items || rankTopEvTrifectas(sim.race.trifecta, {
+      autoOdds: auto?.map ?? null,
+      manualOdds: EV_ODDS,
+      isRefundCode: sim.isRefundCode,
+      head: appState.trifectaHead,
+      limit: 10,
+    }).items,
+  };
+  const { label, items } = getBoatStakeCandidates(appState.stakeSource, sim, auto, resolvedEv, qRanked);
+  const synth = computeSyntheticOdds(items);
+  if (pill) {
+    pill.textContent = synth.syntheticOdds != null
+      ? `${label} 合成 ${synth.syntheticOdds.toFixed(2)}倍（${synth.count}点）`
+      : `${label} 対象0点`;
+  }
+  panel.hidden = false;
+
+  if (!panel.open) {
+    if (body.childElementCount) body.replaceChildren();
+    lastBoatStakeState = null;
+    return;
+  }
+
+  const plan = allocateBoatStakes(items, {
+    budget: appState.stakeBudget,
+    mode: appState.stakeMode,
+  });
+  lastBoatStakeState = { plan, label, race: ACTIVE_RACE, head: appState.trifectaHead };
+
+  const presets = [1000, 2000, 3000, 5000, 10000];
+  let resultEl = body.querySelector("#boat-stake-result");
+  if (!resultEl) {
+    body.innerHTML = `
+      <div class="boat-stake-controls">
+        <label>対象
+          <select id="boat-stake-source" class="mini-select" aria-label="資金配分の対象買い目">
+            <option value="ev10">3連単 EV TOP10</option>
+            <option value="evplus">3連単 EV≥1.00のみ</option>
+            <option value="quinella">2連複 EVピックアップ</option>
+            <option value="prob6">3連単 確率TOP6</option>
+            <option value="prob10">3連単 確率TOP10</option>
+            <option value="prob15">3連単 確率TOP15</option>
+          </select>
+        </label>
+        <div class="seg-tabs" role="group" aria-label="配分方式">
+          <button type="button" class="seg-btn" data-stake-mode="dutch">払戻均等</button>
+          <button type="button" class="seg-btn" data-stake-mode="equal">均等買い</button>
+        </div>
+        <label>予算
+          <input id="boat-stake-budget" type="number" class="boat-stake-budget-input num" inputmode="numeric" min="100" max="1000000" step="100" aria-label="予算（円）" />円
+        </label>
+        <div class="boat-stake-presets num" role="group" aria-label="予算プリセット">
+          ${presets.map(v => `<button type="button" class="boat-stake-preset" data-stake-preset="${v}">${v.toLocaleString()}円</button>`).join("")}
+        </div>
+      </div>
+      <div id="boat-stake-result"></div>`;
+    resultEl = body.querySelector("#boat-stake-result");
+  }
+
+  const srcSelect = body.querySelector("#boat-stake-source");
+  if (srcSelect && srcSelect.value !== appState.stakeSource) srcSelect.value = appState.stakeSource;
+  const budgetInput = body.querySelector("#boat-stake-budget");
+  if (budgetInput && document.activeElement !== budgetInput) {
+    budgetInput.value = String(appState.stakeBudget);
+  }
+  body.querySelectorAll("[data-stake-mode]").forEach(btn => {
+    const act = btn.dataset.stakeMode === appState.stakeMode;
+    btn.classList.toggle("is-active", act);
+    btn.setAttribute("aria-pressed", String(act));
+  });
+  body.querySelectorAll("[data-stake-preset]").forEach(btn => {
+    btn.classList.toggle("is-active", Number(btn.dataset.stakePreset) === appState.stakeBudget);
+  });
+
+  if (!items.length) {
+    resultEl.innerHTML = `<div class="ev-top10-empty">${escapeHTML(label)} に該当するオッズ付き買い目がありません。別の対象を選ぶかオッズを入力してください。</div>`;
+    return;
+  }
+
+  const gamiClass = plan.allGami || plan.gamiCount > 0 ? "is-gami" : "is-good";
+  const gamiText = plan.allGami
+    ? "合成1.0倍未満（全点トリガミ）"
+    : plan.gamiCount > 0
+      ? `トリガミ注意 ${plan.gamiCount}点`
+      : "全点プラス回収";
+  const retRange = plan.totalStake > 0
+    ? (plan.minReturn === plan.maxReturn
+      ? `${plan.minReturn.toLocaleString()}円`
+      : `${plan.minReturn.toLocaleString()}〜${plan.maxReturn.toLocaleString()}円`)
+    : "—";
+  const budgetNotice = plan.insufficientBudget
+    ? `<p class="board-alert" role="note">予算不足のため上位${plan.rows.filter(r => r.stake > 0).length}点のみ配分中（全${items.length}点には最低 ${plan.minBudget.toLocaleString()}円 必要）。</p>`
+    : (plan.leftover > 0
+      ? `<p class="section-sub num" style="margin:0;">100円単位の端数残高：${plan.leftover.toLocaleString()}円（実投資 ${plan.totalStake.toLocaleString()}円）</p>`
+      : "");
+
+  const rowsHtml = plan.rows.map(r => {
+    const cls = r.stake === 0 ? "is-unallocated" : (r.isGami ? "is-gami" : "");
+    const profText = r.stake > 0 ? `${r.profit >= 0 ? "+" : ""}${r.profit.toLocaleString()}円` : "—";
+    const profCls = r.stake > 0 ? (r.profit >= 0 ? "is-up" : "is-down") : "";
+    return `
+      <tr class="${cls}">
+        <td class="mono"><strong>${escapeHTML(r.code)}</strong></td>
+        <td class="r">${r.odds.toFixed(1)}倍</td>
+        <td class="r"><strong>${r.stake > 0 ? r.stake.toLocaleString() + "円" : "見送り"}</strong></td>
+        <td class="r">${r.stake > 0 ? r.estReturn.toLocaleString() + "円" : "—"}</td>
+        <td class="r ${profCls}">${profText}${r.isGami ? " ⚠" : ""}</td>
+      </tr>`;
+  }).join("");
+
+  resultEl.innerHTML = `
+    ${budgetNotice}
+    <div class="boat-stake-kpis num">
+      <div class="boat-stake-kpi"><span>合成オッズ</span><strong>${plan.syntheticOdds != null ? plan.syntheticOdds.toFixed(2) + "倍" : "—"}</strong></div>
+      <div class="boat-stake-kpi"><span>合算確率 / 予想回収</span><strong>${(plan.allocatedProb * 100).toFixed(1)}%${plan.expectedRoi != null ? ` / ${(plan.expectedRoi * 100).toFixed(0)}%` : ""}</strong></div>
+      <div class="boat-stake-kpi"><span>想定払戻（投資${plan.totalStake.toLocaleString()}円）</span><strong>${retRange}</strong></div>
+      <div class="boat-stake-kpi ${gamiClass}"><span>トリガミ判定</span><strong>${gamiText}</strong></div>
+    </div>
+    <div class="table-wrap" role="region" aria-label="買い目別資金配分" tabindex="0">
+      <table class="boat-stake-table num">
+        <thead><tr><th>買い目</th><th class="r">オッズ</th><th class="r">配分額</th><th class="r">想定払戻</th><th class="r">収支</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+    <div class="boat-stake-footer">
+      <span class="section-sub" style="margin:0;">※ 発売オッズ基準の100円単位配分（確定オッズ変動により実際の払戻は前後します）。</span>
+      <button type="button" id="boat-stake-copy-btn" class="chip-btn ev-copy-btn" ${plan.totalStake > 0 ? "" : "disabled"}>金額入りメモコピー</button>
+    </div>`;
 }
 
 // 単勝 has typed odds only. For 3連単, row is the entry of boatReturns().
@@ -1759,10 +1964,13 @@ function renderRaceSimulation() {
     const refundTag = isRefundFrame(frame)
       ? ` ${srcPill("refund", "返還", "返還対象艇")}`
       : (previewMissSet.has(frame) ? ` ${srcPill("missing", "展示未", "展示情報欠測")}` : "");
+    const racerNameHtml = racers[i].reg > 0
+      ? `<button type="button" class="racer-jump-btn" data-jump-racer="${racers[i].reg}" data-jump-course="${effCourses[i] + 1}" title="${escapeHTML(racers[i].name)}の勝率即時予測を開く"><strong>${escapeHTML(racers[i].name)}</strong></button>`
+      : `<strong>${escapeHTML(racers[i].name)}</strong>`;
     return `
       <tr class="${isRefundFrame(frame) ? "is-refund-row" : ""}">
         <td><span class="boat-pill b${frame}">${frame}</span><span class="field-hint"> ${effCourses[i] + 1}C</span> ${courseSrc}</td>
-        <td><strong>${escapeHTML(racers[i].name)}</strong> <span class="grade-tag g-${grade}">${grade}</span>${clock}${refundTag}</td>
+        <td>${racerNameHtml} <span class="grade-tag g-${grade}">${grade}</span>${clock}${refundTag}</td>
         <td class="r num"><strong>${(p * 100).toFixed(2)}%</strong>${move}</td>
         <td class="r num">${isRefundFrame(frame) ? "返還" : `${(1 / p).toFixed(2)}倍 ${evCell("W" + frame, p, winReturn(p, EV_ODDS.get("W" + frame)))}`}</td>
         <td class="r num">${(top2 * 100).toFixed(2)}%</td>
@@ -1791,7 +1999,7 @@ function renderRaceSimulation() {
           : ACTIVE_RACE
             ? `${modePrefix}出走表モード（公式番組表のみ）`
             : `${modePrefix}出走表モード（手入力）`;
-  lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode, conditional: conditionalStarters };
+  lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode, modeLabel: mode, conditional: conditionalStarters };
   const summary = document.getElementById("race-forecast-summary");
   const missingHistory = racers.flatMap((r, i) => r.reg && !racerById.has(r.reg) ? [i + 1] : []);
   const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
@@ -2006,9 +2214,11 @@ function renderRaceResultReview(simRace, modeLabel) {
   const payChips = [];
   const winPay = res.payouts?.win?.[0];
   const exPay = res.payouts?.exacta?.[0];
+  const qPay = res.payouts?.quinella?.[0];
   const triPay = res.payouts?.trifecta?.[0];
   if (winPay?.amount != null) payChips.push(`<span class="badge-soft num">単勝 ${escapeHTML(winPay.combination)}：<strong>${winPay.amount.toLocaleString()}円</strong></span>`);
   if (exPay?.amount != null) payChips.push(`<span class="badge-soft num">2連単 ${escapeHTML(exPay.combination)}：<strong>${exPay.amount.toLocaleString()}円</strong></span>`);
+  if (qPay?.amount != null) payChips.push(`<span class="badge-soft num">2連複 ${escapeHTML(qPay.combination)}：<strong>${qPay.amount.toLocaleString()}円</strong></span>`);
   if (triPay?.amount != null) payChips.push(`<span class="badge-soft num">3連単 ${escapeHTML(triPay.combination)}：<strong>${triPay.amount.toLocaleString()}円</strong></span>`);
   if (res.refunds?.length) payChips.push(`<span class="alert-pill is-danger">返還艇: ${res.refunds.join("・")}枠</span>`);
 
@@ -2033,6 +2243,31 @@ function renderRaceResultReview(simRace, modeLabel) {
       const evStr = actualOdds != null ? ` ・ 実配当 ${actualOdds.toFixed(1)}倍` : "";
       checks.push(`<div>3連単 <strong class="mono">${escapeHTML(triPay.combination)}</strong>：モデル予測 <strong>${triIdx + 1}位</strong> / 120通り（確率 ${(pTri * 100).toFixed(2)}% / 理論 ${fairOdds.toFixed(1)}倍${evStr}）</div>`);
     }
+  }
+  const auto = activeAutoOdds();
+  const evCheck = evaluateBoatResultEv(res, simRace?.trifecta, {
+    autoOdds: auto?.map ?? null,
+    autoQuinella: auto?.quinellaMap ?? null,
+    isRefundCode: lastBoatSim?.isRefundCode || (() => false),
+  });
+  if (evCheck?.trifecta) {
+    const t = evCheck.trifecta;
+    const top10Badge = t.top10Hit
+      ? `<span class="alert-pill is-up">EV ${t.top10Rank}位的中</span>${t.top10Roi != null ? `（均等${t.top10Count}点回収率 <strong>${(t.top10Roi * 100).toFixed(0)}%</strong>）` : ""}`
+      : `<span class="badge-soft">EV TOP${t.top10Count} 不的中</span>`;
+    const plusBit = t.plusCount > 0
+      ? ` ／ EV≥1.00（${t.plusCount}点）：${t.plusHit ? `<strong class="is-up">的中${t.plusRoi != null ? `（回収率 ${(t.plusRoi * 100).toFixed(0)}%）` : ""}</strong>` : "不的中"}`
+      : "";
+    checks.push(`<div>締切4分前 3連単EV：${top10Badge}${plusBit}</div>`);
+  }
+  if (evCheck?.quinella) {
+    const q = evCheck.quinella;
+    const qPlusBit = q.plusCount > 0
+      ? (q.plusHit
+        ? `<span class="alert-pill is-up">EV≥1.00的中</span>（${q.plusCount}点回収率 <strong>${q.plusRoi != null ? (q.plusRoi * 100).toFixed(0) + "%" : "—"}</strong>）`
+        : `<span class="badge-soft">EV≥1.00（${q.plusCount}点）不的中</span>`)
+      : '<span class="badge-soft">EV≥1.00該当なし</span>';
+    checks.push(`<div>締切4分前 2連複 <strong class="mono">${escapeHTML(q.code)}</strong>：EV ${q.rank ?? "—"}位 / ${q.total}通り · ${qPlusBit}</div>`);
   }
 
   const venue = stadiumById.get(ACTIVE_RACE.jcd)?.name ?? ACTIVE_RACE.jcd;
@@ -3848,6 +4083,102 @@ async function init() {
         renderBoatEvTop10();
       };
     }
+    const stakePanel = document.getElementById("boat-stake-panel");
+    const stakeBody = document.getElementById("boat-stake-body");
+    if (stakePanel && stakeBody) {
+      stakePanel.addEventListener("toggle", () => {
+        if (!stakePanel.open) {
+          stakeBody.replaceChildren();
+          lastBoatStakeState = null;
+          return;
+        }
+        if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
+      });
+      stakeBody.addEventListener("change", ({ target }) => {
+        if (target.id === "boat-stake-source") {
+          appState.stakeSource = target.value;
+          if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
+        } else if (target.id === "boat-stake-budget") {
+          const v = Math.floor((Number(target.value) || 0) / 100) * 100;
+          if (v >= 100) appState.stakeBudget = Math.min(1000000, v);
+          target.value = String(appState.stakeBudget);
+          if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
+        }
+      });
+      stakeBody.addEventListener("input", ({ target }) => {
+        if (target.id !== "boat-stake-budget") return;
+        const raw = Number(target.value);
+        if (Number.isFinite(raw) && raw >= 100) {
+          appState.stakeBudget = Math.min(1000000, Math.floor(raw / 100) * 100);
+          if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
+        }
+      });
+      stakeBody.addEventListener("click", async ({ target }) => {
+        const modeBtn = target.closest("[data-stake-mode]");
+        if (modeBtn) {
+          appState.stakeMode = modeBtn.dataset.stakeMode === "equal" ? "equal" : "dutch";
+          if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
+          return;
+        }
+        const presetBtn = target.closest("[data-stake-preset]");
+        if (presetBtn) {
+          const v = Number(presetBtn.dataset.stakePreset);
+          if (v >= 100) {
+            appState.stakeBudget = v;
+            const inp = stakeBody.querySelector("#boat-stake-budget");
+            if (inp) inp.value = String(v);
+            if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
+          }
+          return;
+        }
+        const copyStakeBtn = target.closest("#boat-stake-copy-btn");
+        if (copyStakeBtn && lastBoatStakeState?.plan?.totalStake > 0) {
+          const st = lastBoatStakeState;
+          const venue = st.race ? (stadiumById.get(st.race.jcd)?.name ?? st.race.jcd) : (stadiumById.get(appState.raceJcd)?.name ?? appState.raceJcd);
+          const rnoStr = st.race?.race?.rno != null ? `${st.race.race.rno}R` : "シミュレーション";
+          const dateStr = st.race?.date || getJstDate();
+          const modeLabel = st.plan.mode === "equal" ? "均等買い" : "払戻均等";
+          const title = `${dateStr} ${venue}${rnoStr} ${st.label}（${modeLabel}）`;
+          const text = formatBoatStakeMemo(st.plan, { title });
+          try {
+            await navigator.clipboard.writeText(text);
+            showToast(`金額入り投票メモ（${st.plan.totalStake.toLocaleString()}円）をコピーしました`);
+          } catch {
+            showToast("クリップボードへのコピーに失敗しました");
+          }
+        }
+      });
+    }
+    document.getElementById("race-table-wrap")?.addEventListener("click", async ({ target }) => {
+      const btn = target.closest(".racer-jump-btn");
+      if (!btn) return;
+      const reg = Number(btn.dataset.jumpRacer);
+      const course = Number(btn.dataset.jumpCourse);
+      if (!(reg > 0)) return;
+      if (!racerById.has(reg) && partialRoster) {
+        const ok = await ensureFullRoster?.();
+        if (!ok || !racerById.has(reg)) return;
+      }
+      if (!racerById.has(reg)) {
+        showToast("この選手は期別データ未収録のため勝率即時予測を開けません");
+        return;
+      }
+      if (stadiumById.has(appState.raceJcd)) {
+        appState.jcd = appState.raceJcd;
+        document.getElementById("stadium-select").value = appState.raceJcd;
+      }
+      if (course >= 1 && course <= 6) {
+        appState.course = course;
+        renderCourseButtons();
+      }
+      appState.racerId = reg;
+      document.getElementById("racer-input").value = racerLabel(racerById.get(reg));
+      renderQuickChips();
+      viewDirty.predict = true;
+      switchView("predict");
+      syncUrl();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
     document.getElementById("view-race").addEventListener("input", ({ target }) => {
       if (!target.dataset.evKey) return;
       const val = inputValue(target);

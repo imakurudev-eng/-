@@ -138,3 +138,34 @@ test("formatCoverage labels mode, filters, EV-filtered totals, and morning board
   assert.equal(evFiltered.size, 2);
   assert.match(evFiltered.caption, /EV≥1\.0 2点の合計確率 37\.5%（全120通り比）/);
 });
+
+test("analyzeProgramRows annotates T-4m odds status, course change, major race tag, c1Win, and imminent deadline", () => {
+  const trifecta = Array(120).fill(null);
+  trifecta[0] = 15.2;
+  const oddsFeed = {
+    date,
+    races: {
+      "01-1": { ids, lead_sec: 235, trifecta },
+    },
+  };
+  const liveRace = live({
+    gradeLabel: "SG",
+    preview: { exhCount: 6, hasCourseChange: true },
+  });
+  const [r] = programRows(program, scores, liveRace, now, oddsFeed);
+  assert.equal(r.oddsStatus, "captured");
+  assert.equal(r.majorTag, "SG");
+  assert.equal(r.isMajor, true);
+  assert.equal(r.hasCourseChange, true);
+  assert.equal(r.c1Win, 0.2);
+  assert.equal(r.imminent, true); // 1 second before deadline
+
+  // Provisional odds (>270s) and mismatched lineup rejection
+  const provFeed = { date, races: { "01-1": { ids, lead_sec: 500, trifecta } } };
+  assert.equal(programRows(program, scores, liveRace, now, provFeed)[0].oddsStatus, "provisional");
+  const badIdsFeed = { date, races: { "01-1": { ids: [...ids].reverse(), lead_sec: 235, trifecta } } };
+  assert.equal(programRows(program, scores, liveRace, now, badIdsFeed)[0].oddsStatus, null);
+  const wrongDateFeed = { date: "2026-12-19", races: { "01-1": { ids, lead_sec: 235, trifecta } } };
+  assert.equal(programRows(program, scores, liveRace, now, wrongDateFeed)[0].oddsStatus, null);
+});
+
