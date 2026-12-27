@@ -12,6 +12,7 @@ import {
   isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
+  rankWideEv,
 } from "../../jra/live-odds.mjs";
 import { COND_CODE, GRADE_ORD, SEX_CODE, SURF_CODE, logPrizeVal, predictRace } from "../../jra/race-model.mjs";
 
@@ -478,4 +479,31 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   assert.equal(raceRes.rid, "202606050611");
   // Path traversal rejected
   assert.equal(await fetchJraRaceOdds("../secrets.json", sha, mockFetch), null);
+});
+
+test("rankWideEv estimates pair odds from the trifecta pool, drops scratches and refuses thin quotes", () => {
+  const horses = [1, 2, 3, 4].map(u => ({ u }));
+  const tri = [], odds = new Map();
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) {
+    if (i === j || i === k || j === k) continue;
+    tri.push([i, j, k, 1 / 24]);
+    odds.set(`${i + 1}-${j + 1}-${k + 1}`, 24 * 0.725); // A flat pool: every pair is in half of the orders.
+  }
+  const flat = rankWideEv(horses, tri, { autoOdds: odds });
+  assert.equal(flat.items.length, 6);
+  for (const x of flat.items) {
+    assert.ok(Math.abs(x.prob - 0.5) < 1e-12);
+    assert.ok(Math.abs(x.odds - 1.55) < 1e-9);
+    assert.ok(Math.abs(x.ev - 0.775) < 1e-9);
+  }
+  assert.equal(rankWideEv(horses, tri, { autoOdds: odds, onlyPlusEv: true }).items.length, 0);
+
+  // Horse 4 withdrawn: only three runners are left, so every pair is certain.
+  const three = new Map([...odds].filter(([c]) => !c.includes("4")));
+  const left = rankWideEv(horses, tri, { autoOdds: three, scratched: [4] });
+  assert.deepEqual(left.items.map(x => x.code), ["1-2", "1-3", "2-3"]);
+  assert.ok(left.items.every(x => Math.abs(x.prob - 1) < 1e-12 && x.odds === 1));
+
+  assert.equal(rankWideEv(horses, tri, { autoOdds: three }).items.length, 0);
+  assert.equal(rankWideEv(horses, tri, {}).items.length, 0);
 });

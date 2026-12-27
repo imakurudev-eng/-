@@ -7,7 +7,7 @@
   <link rel="modulepreload" href="./live-weights.mjs?v=20261227-1" />
   <link rel="modulepreload" href="./market-blend.mjs?v=20261227-1" />
   <link rel="modulepreload" href="./public-version.mjs?v=1" />
-  <link rel="modulepreload" href="./live-odds.mjs?v=20261223-3" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261227-2" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
   <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
   <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
@@ -385,8 +385,9 @@
 
             <div class="ev-form-control-group">
               <div class="seg-tabs" role="tablist" aria-label="期待値表示形式">
-                <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" aria-controls="jra-ev-body" data-ev-mode="formation">フォーメーション</button>
-                <button type="button" id="jra-ev-list-tab" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="list">EV順リスト（1〜60位）</button>
+                <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" aria-controls="jra-ev-body" data-ev-mode="formation" style="white-space:nowrap">フォーメーション</button>
+                <button type="button" id="jra-ev-list-tab" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="list" style="white-space:nowrap">EV順 60位</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="wide" style="white-space:nowrap">ワイド</button>
               </div>
               <button type="button" id="jra-ev-copy-btn" class="ev-copy-btn" disabled>投票メモコピー</button>
             </div>
@@ -394,7 +395,7 @@
 
           <div id="jra-ev-summary-bar" class="ev-form-summary-bar num" hidden></div>
           <div id="jra-ev-body" class="ev-form-body num"></div>
-          <p class="ev-formation-note">※ モデル予測確率 × 締切約4分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得オッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。</p>
+          <p class="ev-formation-note">※ モデル予測確率 × 締切約4分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得オッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。「ワイド」のオッズは公式の値ではなく、3連単オッズからの推定です。買う前に実際のオッズを確認してください。</p>
         </section>
 
         <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・ペース・波乱警戒ポイント" hidden></section>
@@ -570,6 +571,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261227-2"></script>
+  <script type="module" src="./app.js?v=20261227-3"></script>
 </body>
 </html>
