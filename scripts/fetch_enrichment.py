@@ -62,10 +62,12 @@ def _fetch_json_with_meta(url, timeout=15, retries=3):
             if exc.code in (404, 410):
                 return None, ""
             if attempt == retries - 1:
+                print(f"::warning::Enrichment fetch failed ({exc.code}): {url}", flush=True)
                 return None, ""
             time.sleep(0.5 * (2 ** attempt))
-        except Exception:
+        except Exception as exc:
             if attempt == retries - 1:
+                print(f"::warning::Enrichment fetch failed ({type(exc).__name__}: {exc}): {url}", flush=True)
                 return None, ""
             time.sleep(0.5 * (2 ** attempt))
     return None, ""
@@ -204,6 +206,7 @@ def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
     if not todo:
         print("Enrichment P: up to date.", flush=True)
         return 0
+    cutoff_empty_mark = (date.fromisoformat(k_dates[-1]) - timedelta(days=7)).isoformat()
     t0 = time.time()
     total_races = 0
     done_days = 0
@@ -224,7 +227,9 @@ def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
                             db.executemany("INSERT OR REPLACE INTO archive VALUES (?,?,?,?,?)", d_rows)
                             if d_iso >= cutoff_refresh:
                                 snap_rows.extend(_snapshot_rows_from_p(d_rows, d_at, d_ver))
-                        db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
+                            db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
+                        elif d_iso < cutoff_empty_mark:
+                            db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
                 record_snapshots(db, snap_rows)
                 batch.clear()
             if done_days % 100 == 0 or done_days == len(todo):
@@ -237,7 +242,9 @@ def ingest_previews(db, max_days=None, refresh_recent=2, workers=8):
                         db.executemany("INSERT OR REPLACE INTO archive VALUES (?,?,?,?,?)", d_rows)
                         if d_iso >= cutoff_refresh:
                             snap_rows.extend(_snapshot_rows_from_p(d_rows, d_at, d_ver))
-                    db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
+                        db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
+                    elif d_iso < cutoff_empty_mark:
+                        db.execute("INSERT OR REPLACE INTO ingested VALUES ('P',?,(SELECT COUNT(*) FROM archive WHERE kind='P' AND race_date=?))", (d_iso, d_iso))
             record_snapshots(db, snap_rows)
     return total_races
 

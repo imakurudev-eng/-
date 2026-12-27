@@ -115,6 +115,8 @@ class NameTests(unittest.TestCase):
                  '<p class="trainer">笹野　博司<span class="division">(本会外)</span></p>': ("", "笹野 博司", "本会外"),
                  '<p><span>Ａ．オブライエン</span> <span class="division">(本会外)</span></p>': ("", "A.オブライエン", "本会外"),
                  '<p>J&amp;T ゴスデン <span class="division">(本会外)</span></p>': ("", "J&T ゴスデン", "本会外"),
+                 '<p>J&amp;T.ゴスデン <span class="division">(本会外)</span></p>': ("", "J&T.ゴスデン", "本会外"),
+                 '<p>C.デ・スーザ <span class="division">(本会外)</span></p>': ("", "C.デ・スーザ", "本会外"),
                  '<p class="owner">吉田 勝己</p><p><span class="division">(本会外)</span></p>': ("", "", "本会外")}
         rows = "".join(f'<tr><td class="num">{u}</td>{Official().horse(u, cell)}<td class="jockey"></td></tr>'
                        for u, cell in enumerate(cells, 1))
@@ -277,6 +279,11 @@ class RacecardPublicationTests(unittest.TestCase):
         self.site.cards[SUN, "06", 1].update(weather="", going="")
         race = self.race(self.run_at("2026-12-26T09:17:00"), SUN, "06", 1)
         self.assertEqual((race["wth"], race["cond"]), ("", "良"))
+
+    def test_per_date_causal_snapshots(self):
+        data = self.run_at("2026-12-26T08:07:00")
+        self.assertEqual(self.race(data, SAT, "06", 1)["history_before"], SAT)
+        self.assertEqual(self.race(data, SUN, "06", 1)["history_before"], SUN)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,8 @@ const reason = key => reasons[key] || reasons.unknown;
 const byId = id => document.getElementById("records-" + id);
 const count = n => n.toLocaleString("ja-JP") + "R";
 const yen = n => n.toLocaleString("ja-JP") + "円";
+const signedYen = n => (n > 0 ? "+" : "") + n.toLocaleString("ja-JP") + "円";
+const netClass = n => n > 0 ? "is-up" : (n < 0 ? "is-down" : "");
 const rate = (n, total) => total > 0 ? (100 * n / total).toFixed(2) + "%" : "集計待ち";
 const formatter = new Intl.DateTimeFormat("ja-JP", {
   timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -44,6 +46,14 @@ function add(parent, tag, text, cls) {
   if (cls) el.className = cls;
   parent.append(el);
   return el;
+}
+
+function addExternalLink(parent, text, href) {
+  const a = add(parent, "a", text);
+  a.href = href;
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
+  return a;
 }
 
 function valueRow(parent, label, value, cls = "") {
@@ -140,8 +150,46 @@ export function settledAggregate(selected) {
   };
 }
 
+export function filterDayRaces(races, { venue = "", state = "" } = {}) {
+  return (races || []).filter(row => {
+    if (venue && row.forecast?.venue !== venue) return false;
+    if (!state) return true;
+    if (state === "hit") return row.result?.status === "graded" && Boolean(row.result?.rank);
+    return row.result?.status === state;
+  });
+}
+
+export function summarizeDayRaces(races) {
+  const out = { recorded: 0, graded: 0, top15: 0, win: 0, pending: 0, missingPay: 0, stake: 0, confirmedReturn: 0 };
+  for (const row of races || []) {
+    out.recorded++;
+    const r = row.result || {};
+    if (r.status === "pending") {
+      out.pending++;
+      continue;
+    }
+    if (r.status !== "graded") continue;
+    out.graded++;
+    if (r.rank) out.top15++;
+    const winner = String(r.actual || "").split("-")[0];
+    if (r.win === true || (r.win == null && winner && String(row.forecast?.top1?.[0]) === winner)) out.win++;
+    out.stake += 1500;
+    const ret = typeof r.return === "number" && Number.isFinite(r.return)
+      ? r.return
+      : (r.rank
+          ? (typeof r.official_pay === "number" && Number.isFinite(r.official_pay) ? r.official_pay : null)
+          : (r.return === null ? null : 0));
+    if (ret === null) {
+      out.missingPay++;
+    } else {
+      out.confirmedReturn += ret;
+    }
+  }
+  return out;
+}
+
 export function coverageHeadline(overall, isJra = false) {
-  return (isJra ? "締切前の記録 " : "全記録 ") + overall.recorded + " / " + count(overall.target)
+  return (isJra ? "締切前の記録 " : "全記録 ") + overall.recorded.toLocaleString("ja-JP") + " / " + count(overall.target)
     + (overall.target ? "（" + rate(overall.recorded, overall.target) + "）" : "");
 }
 
@@ -180,7 +228,7 @@ function renderAccuracy(total) {
     const item = add(rates, "div", "");
     add(item, "span", label);
     add(item, "strong", rate(hits, total.graded));
-    if (total.graded) add(item, "span", hits + " / " + count(total.graded) + " 的中");
+    if (total.graded) add(item, "span", hits.toLocaleString("ja-JP") + " / " + count(total.graded) + " 的中");
   }
   const panel = byId("calibration");
   panel.replaceChildren();
@@ -204,12 +252,13 @@ function renderMoney(total, settled) {
   panel.replaceChildren();
   const pending = total.pending > 0 || total.missing_pay > 0;
   if (pending && settled && settled.stake > 0) {
+    const net = settled.confirmed_return - settled.stake;
     const span = settled.from === settled.to ? settled.to : settled.from + " 〜 " + settled.to;
     add(panel, "p", "確定日集計（" + span + "・" + settled.days + "開催日 " + count(settled.graded) + "）", "settled-scope");
     valueRow(panel, "回収率（確定日分）", rate(settled.confirmed_return, settled.stake), "roi");
     valueRow(panel, "購入想定額（確定日分）", yen(settled.stake));
     valueRow(panel, "払戻総額（確定日分）", yen(settled.confirmed_return));
-    valueRow(panel, "差引収支（確定日分）", yen(settled.confirmed_return - settled.stake));
+    valueRow(panel, "差引収支（確定日分）", signedYen(net), netClass(net));
     const unresolved = [];
     if (total.pending) unresolved.push("結果待ち " + count(total.pending));
     if (total.missing_pay) unresolved.push("払戻未確認 " + count(total.missing_pay));
@@ -217,10 +266,11 @@ function renderMoney(total, settled) {
     return;
   }
   const hold = pending ? "未確定" : !total.stake ? "集計待ち" : "";
+  const net = total.confirmed_return - total.stake;
   valueRow(panel, "回収率", hold || rate(total.confirmed_return, total.stake), "roi");
   valueRow(panel, "照合済みの購入想定額", total.stake ? yen(total.stake) : "集計待ち");
   valueRow(panel, "払戻総額", hold || yen(total.confirmed_return));
-  valueRow(panel, "差引収支", hold || yen(total.confirmed_return - total.stake));
+  valueRow(panel, "差引収支", hold || signedYen(net), hold ? "" : netClass(net));
   if (pending) add(panel, "p", "結果と払戻の確認がすべて済むと収支が確定します。");
 }
 
@@ -307,11 +357,11 @@ function renderTickets(details, row) {
   }
   add(info, "p", "モデル " + row.model.slice(0, 12) + " ／ 履歴最終日 " + row.history);
   const links = add(info, "div", "", "evidence");
-  add(links, "a", "記録時の実行ログ").href = repository + "/actions/runs/" + row.run + "/attempts/" + row.attempt;
+  addExternalLink(links, "記録時の実行ログ", repository + "/actions/runs/" + row.run + "/attempts/" + row.attempt);
   if (r.source && !jra && r.source.startsWith("https://www1.mbrace.or.jp/od2/K/")) {
-    add(links, "a", "公式結果ファイル").href = r.source;
+    addExternalLink(links, "公式結果ファイル", r.source);
   } else if (r.source && jra) {
-    add(links, "a", "JRA公式結果").href = "https://www.jra.go.jp/JRADB/accessS.html?CNAME=" + encodeURIComponent(r.source);
+    addExternalLink(links, "JRA公式結果", "https://www.jra.go.jp/JRADB/accessS.html?CNAME=" + encodeURIComponent(r.source));
   }
 }
 
@@ -327,15 +377,45 @@ function renderRace(parent, row) {
   add(summary, "span", label || "未確認", r.rank ? "hit" : "");
   // Keep the summary and immutable forecast, not hidden ticket DOM.
   details.addEventListener("toggle", () => {
-    if (!details.open) details.querySelector('.race-info')?.remove();
+    if (!details.open) details.querySelector(".race-info")?.remove();
     else if (details.childElementCount === 1) renderTickets(details, row);
   });
+}
+
+function renderDaySummary(venueRows) {
+  const bar = byId("day-summary");
+  if (!bar) return;
+  bar.replaceChildren();
+  const s = summarizeDayRaces(venueRows);
+  if (!s.recorded) {
+    bar.hidden = true;
+    return;
+  }
+  const addChip = (label, val, cls = "") => {
+    const chip = add(bar, "span", "", "day-summary-chip " + cls);
+    add(chip, "span", label + " ");
+    add(chip, "strong", val);
+  };
+  addChip("照合", count(s.graded) + (s.pending ? "（待" + s.pending + "）" : ""));
+  if (s.graded > 0) {
+    addChip("TOP15的中", s.top15 + "/" + s.graded + " (" + rate(s.top15, s.graded) + ")");
+    addChip("単勝1位", s.win + "/" + s.graded + " (" + rate(s.win, s.graded) + ")");
+    if (s.pending === 0 && s.missingPay === 0 && s.stake > 0) {
+      const net = s.confirmedReturn - s.stake;
+      addChip("確定収支", signedYen(net) + "（回収 " + rate(s.confirmedReturn, s.stake) + "）", netClass(net));
+    } else {
+      addChip("収支", "確定待ち");
+    }
+  }
+  bar.hidden = false;
 }
 
 async function renderDay() {
   const seq = ++detailRequest, day = byId("day").value;
   const out = byId("detail"), status = byId("detail-status");
+  const summaryBar = byId("day-summary");
   out.replaceChildren();
+  if (summaryBar) { summaryBar.replaceChildren(); summaryBar.hidden = true; }
   byId("day-retry").hidden = true;
   status.textContent = day ? "開催日の記録を読み込んでいます。" : "";
   if (!day) return;
@@ -352,13 +432,14 @@ async function renderDay() {
     const filter = byId("venue");
     const previous = filter.value;
     const codes = [...new Set([...all.map(r => r.forecast.venue), ...(results.missing || []).map(r => r.venue)])].sort();
-    filter.replaceChildren(new Option("全場", ""), ...codes.map(code => new Option(venues[Number(code) - 1], code)));
+    filter.replaceChildren(new Option("全場", ""), ...codes.map(code => new Option(venues[Number(code) - 1] || code, code)));
     filter.value = codes.includes(previous) ? previous : "";
+    const venueScoped = filterDayRaces(all, { venue: filter.value });
+    renderDaySummary(venueScoped);
     const state = byId("state").value;
-    const rows = all.filter(row => (!filter.value || row.forecast.venue === filter.value) &&
-      (!state || row.result.status === state));
-    rows.sort((a,b) => Number(a.forecast.venue) - Number(b.forecast.venue) || a.forecast.number - b.forecast.number);
-    status.textContent = rows.length ? count(rows.length) + "を記録" : "この条件の予想記録はありません。";
+    const rows = filterDayRaces(all, { venue: filter.value, state });
+    rows.sort((a, b) => Number(a.forecast.venue) - Number(b.forecast.venue) || a.forecast.number - b.forecast.number);
+    status.textContent = rows.length ? count(rows.length) + "を表示" : "この条件の予想記録はありません。";
     if (results.latest_observation) status.textContent += "　最終観測 " + jst(results.latest_observation) + " JST";
     for (const row of rows) renderRace(out, row);
     const missing = (results.missing || []).filter(row => (!state || state === "unrecorded") &&
@@ -371,6 +452,7 @@ async function renderDay() {
   } catch {
     if (seq !== detailRequest) return;
     out.replaceChildren();
+    if (summaryBar) { summaryBar.replaceChildren(); summaryBar.hidden = true; }
     status.textContent = "開催日の記録を取得できませんでした。";
     byId("day-retry").hidden = false;
   }
@@ -396,10 +478,22 @@ async function load() {
   }
 }
 
+function applyRecordsTheme(dark) {
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const ico = byId("theme-icon");
+  if (ico) {
+    ico.innerHTML = dark
+      ? `<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>`
+      : `<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>`;
+  }
+}
+
 if (typeof document !== "undefined") {
   const name = jra ? "TURFRATE" : "BOATRATE";
   document.title = "予想実績 | " + name;
-  byId("filters").hidden = jra;
+  byId("filters").hidden = false;
+  const venueLabel = byId("venue-label");
+  if (venueLabel) venueLabel.textContent = jra ? "競馬場" : "開催場";
   byId("boat-timing").hidden = jra;
   byId("venue").onchange = byId("state").onchange = renderDay;
   document.body.dataset.app = app;
@@ -410,11 +504,17 @@ if (typeof document !== "undefined") {
     byId("back").textContent = "競馬予想に戻る";
   }
   byId(jra ? "jra" : "boat").setAttribute("aria-current", "page");
-  try {
-    const theme = localStorage.getItem(jra ? "turfrate_theme" : "boatrate_theme");
-    document.documentElement.dataset.theme = theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  } catch {
-    // Theme persistence may be disabled by the browser.
+  const themeKey = jra ? "turfrate_theme" : "boatrate_theme";
+  let savedTheme = null;
+  try { savedTheme = localStorage.getItem(themeKey); } catch { /* Theme persistence may be disabled. */ }
+  applyRecordsTheme(savedTheme ? savedTheme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches);
+  const themeBtn = byId("theme-toggle");
+  if (themeBtn) {
+    themeBtn.onclick = () => {
+      const nextDark = document.documentElement.dataset.theme !== "dark";
+      applyRecordsTheme(nextDark);
+      try { localStorage.setItem(themeKey, nextDark ? "dark" : "light"); } catch { /* Ignore. */ }
+    };
   }
   byId("period").onchange = renderPeriod;
   byId("day").onchange = renderDay;

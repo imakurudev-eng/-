@@ -99,41 +99,84 @@ class TestRecordDispatch(unittest.TestCase):
         feed = {"date": DAY, "races": {"one": self.row, "two": self.row}}
         with patch("live_weights.datetime", wraps=datetime) as clock, patch("live_weights.write_json"):
             clock.now.return_value = self.now
-            publish(Path("unused/weights.json"), feed, {}, notify)
-        return [call.args[0] for call in run.call_args_list]
+            pushed = publish(Path("unused/weights.json"), feed, {}, notify)
+        return pushed, [call.args[0] for call in run.call_args_list]
+
+    @staticmethod
+    def _proc(rc=0):
+        return subprocess.CompletedProcess(["git"], rc, b"", b"")
 
     @patch("live_weights.subprocess.run")
     def test_dispatch_once_after_successful_push_only(self, run):
+        run.side_effect = [self._proc(0), self._proc(1), self._proc(0), self._proc(0), self._proc(0)]
         with patch("builtins.print"):
-            commands = self.publish_mock(run)
-        self.assertEqual([cmd[3] for cmd in commands[:-1]], ["add", "commit", "push"])
+            pushed, commands = self.publish_mock(run)
+        self.assertTrue(pushed)
+        self.assertEqual([cmd[3] for cmd in commands[:-1]], ["add", "diff", "commit", "push"])
         self.assertEqual(commands[-1], ["gh", "workflow", "run", "race-records.yml", "--ref", "main",
                                         "-f", "trigger=weights"])
         run.reset_mock()
-        self.assertEqual(len(self.publish_mock(run, notify=False)), 3)
+        run.side_effect = [self._proc(0), self._proc(1), self._proc(0), self._proc(0)]
+        pushed, commands = self.publish_mock(run, notify=False)
+        self.assertTrue(pushed)
+        self.assertEqual(len(commands), 4)
         run.reset_mock()
-        # Three refused pushes: no dispatch.
-        run.side_effect = [None, None, *[subprocess.CalledProcessError(1, "git push")] * 3]
-        with patch("time.sleep"), patch("builtins.print"), self.assertRaises(subprocess.CalledProcessError):
-            self.publish_mock(run)
-        self.assertEqual(run.call_count, 5)
-        self.assertTrue(all(call.args[0][0] == "git" for call in run.call_args_list))
+        # Refused push + fetch failure: returns False and never dispatches race-records.
+        run.side_effect = [self._proc(0), self._proc(1), self._proc(0), self._proc(1), self._proc(1)]
+        with patch("time.sleep"), patch("builtins.print"):
+            pushed, commands = self.publish_mock(run)
+        self.assertFalse(pushed)
+        self.assertTrue(all(cmd[0] == "git" for cmd in commands))
 
     @patch("live_weights.subprocess.run")
     def test_one_refused_push_does_not_stop_collection(self, run):
-        run.side_effect = [None, None, subprocess.CalledProcessError(1, "git push"), None, None]
+        # add, diff(1), commit, push(fail), fetch(0), merge-base(0=not moved), push(0), gh workflow run
+        run.side_effect = [
+            self._proc(0), self._proc(1), self._proc(0), self._proc(1),
+            self._proc(0), self._proc(0), self._proc(0), self._proc(0),
+        ]
         with patch("time.sleep"), patch("builtins.print"):
-            commands = self.publish_mock(run)
-        self.assertEqual([cmd[3] for cmd in commands[:-1]], ["add", "commit", "push", "push"])
+            pushed, commands = self.publish_mock(run)
+        self.assertTrue(pushed)
+        self.assertEqual([cmd[3] for cmd in commands[:-1]], ["add", "diff", "commit", "push", "fetch", "merge-base", "push"])
         self.assertEqual(commands[-1][:3], ["gh", "workflow", "run"])
 
     @patch("live_weights.subprocess.run")
     def test_dispatch_error_does_not_stop_collection(self, run):
         for exc in (subprocess.CalledProcessError(1, "gh"), FileNotFoundError(), subprocess.TimeoutExpired("gh", 20)):
-            run.side_effect = [None, None, None, exc]
+            run.side_effect = [self._proc(0), self._proc(1), self._proc(0), self._proc(0), exc]
             with patch("builtins.print") as log:
-                self.publish_mock(run)
+                pushed, _ = self.publish_mock(run)
+            self.assertTrue(pushed)
             self.assertIn("::warning::", log.call_args.args[0])
+
+    def test_concurrent_weight_pushes_merge_cleanly(self):
+        import json
+        import tempfile
+
+        def git(folder, *args):
+            return subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True, text=True).stdout
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp)
+            remote = root / "remote.git"
+            git(root, "init", "-q", "--bare", "-b", "jra-weights", str(remote))
+            a, b = root / "a", root / "b"
+            for i, folder in enumerate((a, b)):
+                git(root, "clone", "-q", str(remote), str(folder))
+                for k, v in (("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")):
+                    git(folder, "config", k, v)
+                if i == 0:
+                    git(folder, "checkout", "-qB", "jra-weights")
+                    git(folder, "commit", "-q", "--allow-empty", "-m", "seed")
+                    git(folder, "push", "-q", "origin", "jra-weights")
+            feed_a = {"date": DAY, "races": {"r1": dict(self.row, fetched_at="2026-12-20T05:27:00Z")}}
+            feed_b = {"date": DAY, "races": {"r2": dict(self.row, fetched_at="2026-12-20T05:28:00Z")}}
+            with patch("time.sleep"), patch("builtins.print"):
+                self.assertTrue(publish(a / "weights.json", feed_a, {}, False))
+                self.assertTrue(publish(b / "weights.json", feed_b, {}, False))
+            merged = json.loads(git(remote, "show", "jra-weights:weights.json"))
+            self.assertEqual(sorted(merged["races"]), ["r1", "r2"])
 
 
 class TestCardRecovery(unittest.TestCase):
@@ -147,6 +190,14 @@ class TestCardRecovery(unittest.TestCase):
         for status, start in [("in_progress", "01:20"), ("queued", "01:20"), ("completed", "03:20")]:
             job = {"status": status, "createdAt": DAY + "T" + start + ":00Z"}
             self.assertFalse(recovery_needed(old, [job], self.now))
+        # A recent no-op success within 90m must NOT re-trigger recovery even if updated_at stayed old.
+        recent_ok = {"status": "completed", "conclusion": "success",
+                     "createdAt": DAY + "T02:20:00Z", "updatedAt": DAY + "T02:25:00Z"}
+        self.assertFalse(recovery_needed(old, [recent_ok], self.now))
+        # A failed run > 30m ago SHOULD still trigger recovery.
+        recent_fail = {"status": "completed", "conclusion": "failure",
+                       "createdAt": DAY + "T02:20:00Z", "updatedAt": DAY + "T02:25:00Z"}
+        self.assertTrue(recovery_needed(old, [recent_fail], self.now))
 
     @patch("live_weights.subprocess.run")
     @patch("live_weights.subprocess.check_output")

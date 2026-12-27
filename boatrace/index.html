@@ -6,7 +6,7 @@
   <link rel="modulepreload" href="./race-model.mjs?v=7-support1" />
   <link rel="modulepreload" href="./program-board.mjs?v=20261225-2" />
   <link rel="modulepreload" href="./live-race.mjs?v=20261221-1" />
-  <link rel="modulepreload" href="./live-odds.mjs?v=20261225-1" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261227-1" />
   <link rel="modulepreload" href="./venue-data.mjs?v=20261221-1" />
   <link rel="preload" href="./data/boatrace_data.json" as="fetch" crossorigin />
   <meta name="venue-files" content="" />
@@ -18,7 +18,7 @@
   <meta property="og:description" content="全国24場の公式番組表・競走成績で、6艇の勝率・3連単理論オッズ・発売オッズでの期待値を比較。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="./style.css?v=20261225-1" />
+  <link rel="stylesheet" href="./style.css?v=20261227-1" />
 </head>
 <body>
   <header class="site-header">
@@ -32,10 +32,10 @@
       </a>
 
       <nav class="main-nav" role="tablist" aria-label="メインナビゲーション">
-        <button id="nav-predict" class="nav-btn is-active" role="tab" aria-selected="true" data-view="predict">勝率即時<wbr>予測</button>
+        <button id="nav-predict" aria-controls="view-predict" class="nav-btn is-active" role="tab" aria-selected="true" data-view="predict">勝率即時<wbr>予測</button>
         <button id="nav-race" aria-controls="view-race" class="nav-btn" role="tab" aria-selected="false" data-view="race">6艇<wbr>レース予想</button>
-        <button id="nav-stadiums" class="nav-btn" role="tab" aria-selected="false" data-view="stadiums">全国24場<wbr>比較</button>
-        <button id="nav-analytics" class="nav-btn" role="tab" aria-selected="false" data-view="analytics">データ解説・<wbr>ランキング</button>
+        <button id="nav-stadiums" aria-controls="view-stadiums" class="nav-btn" role="tab" aria-selected="false" data-view="stadiums">全国24場<wbr>比較</button>
+        <button id="nav-analytics" aria-controls="view-analytics" class="nav-btn" role="tab" aria-selected="false" data-view="analytics">データ解説・<wbr>ランキング</button>
       </nav>
 
       <div class="header-actions">
@@ -62,7 +62,7 @@
     <div id="app-root" hidden>
       <p id="data-reload-warning" class="scratch-banner" role="alert" style="margin-bottom:12px;" hidden>配信データの版が一致しません。ページを再読み込みしてください。</p>
       <!-- VIEW 1: INSTANT WIN-RATE PREDICTOR -->
-      <section id="view-predict" class="view-panel is-active" aria-labelledby="main-heading">
+      <section id="view-predict" class="view-panel is-active" role="tabpanel" aria-labelledby="nav-predict">
         <div class="hero-intro">
           <div>
             <h1 id="main-heading">選手・競艇場・コースを選ぶだけで勝率を即算出</h1>
@@ -140,7 +140,7 @@
               </select>
 
               <label class="sr-only" for="exh-select">展示タイム順位</label>
-              <select id="exh-select" class="mini-select" title="展示タイム順位">
+              <select id="exh-select" class="mini-select" title="展示タイム順位" hidden>
                 <option value="">展示：指定なし</option>
                 <option value="best">展示 1位（一番時計）</option>
                 <option value="close">展示 僅差（+0.01〜0.03）</option>
@@ -149,7 +149,7 @@
 
               <label class="toggle-pill" title="当日モーター2連対率（基準35.0%からの機力補正）">
                 モーター2連
-                <input id="motor-input" type="number" min="0" max="100" step="0.1" placeholder="35.0" style="width:58px;border:none;background:transparent;text-align:right;font-weight:700;outline:none;" class="num" />%
+                <input id="motor-input" type="number" inputmode="decimal" min="0" max="100" step="0.1" placeholder="35.0" class="num motor-pill-input" />%
               </label>
             </div>
 
@@ -224,9 +224,9 @@
                 <div id="racer-detail-sub" class="section-sub num"></div>
               </div>
               <div class="seg-tabs" role="group" aria-label="集計期間切替">
-                <button class="seg-btn" data-term="6m">6ヶ月</button>
-                <button class="seg-btn is-active" data-term="1y">1年間</button>
-                <button class="seg-btn" data-term="3y">3年間</button>
+                <button type="button" class="seg-btn" data-term="6m" aria-pressed="false">6ヶ月</button>
+                <button type="button" class="seg-btn is-active" data-term="1y" aria-pressed="true">1年間</button>
+                <button type="button" class="seg-btn" data-term="3y" aria-pressed="false">3年間</button>
               </div>
             </div>
             <div id="racer-courses-list" class="course-list"></div>
@@ -334,6 +334,13 @@
               <button type="button" id="refresh-odds-btn" class="chip-btn">オッズ確認</button>
             </div>
           </div>
+          <div class="ev-top10-toolbar">
+            <div class="seg-tabs" role="tablist" aria-label="期待値表示形式">
+              <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" aria-controls="ev-top10-grid" data-boat-ev-mode="list">TOP10リスト</button>
+              <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="ev-top10-grid" data-boat-ev-mode="formation">フォーメーション</button>
+            </div>
+            <button type="button" id="boat-ev-copy-btn" class="chip-btn ev-copy-btn" disabled>投票メモコピー</button>
+          </div>
           <div id="ev-top10-grid" class="ev-top10-grid num"></div>
           <div id="ev-quinella-section" class="ev-quinella-section">
             <div class="ev-quinella-head">
@@ -357,7 +364,7 @@
               <h2>6艇 相対1着確率 &amp; 理論単勝オッズ</h2>
               <span class="section-sub">1着率の6艇合計は100% · 理論オッズ = 1 ÷ 予測確率</span>
             </div>
-            <div id="race-table-wrap" class="table-wrap"></div>
+            <div id="race-table-wrap" class="table-wrap" role="region" aria-label="6艇の相対1着確率と理論単勝オッズ" tabindex="0"></div>
           </div>
 
           <div class="card card-pad">
@@ -365,9 +372,9 @@
               <h2 id="trifecta-title">3連単 理論確率 TOP15</h2>
               <div class="combo-toolbar">
                 <div class="ev-filter-bar" role="group" aria-label="EV絞り込み">
-                  <button type="button" class="ev-filter-btn is-active" data-ev-filter="all">すべて</button>
-                  <button type="button" class="ev-filter-btn" data-ev-filter="entered">入力済</button>
-                  <button type="button" class="ev-filter-btn" data-ev-filter="plus">EV≥1.0</button>
+                  <button type="button" class="ev-filter-btn is-active" data-ev-filter="all" aria-pressed="true">すべて</button>
+                  <button type="button" class="ev-filter-btn" data-ev-filter="entered" aria-pressed="false">入力済</button>
+                  <button type="button" class="ev-filter-btn" data-ev-filter="plus" aria-pressed="false">EV≥1.0</button>
                 </div>
                 <button type="button" id="all-tickets-btn" class="chip-btn" aria-pressed="false">全120通り</button>
                 <button type="button" id="clear-ev-odds-btn" class="ev-clear-btn" hidden>クリア</button>
@@ -432,11 +439,11 @@
             <p class="hero-lead">自動取得した出走表に展示タイムや進入変更を加えて、1着率・3連単理論オッズ・EVを即算出。</p>
           </div>
           <div class="quick-chips" style="margin-top:0;">
-            <button class="chip-btn race-preset-btn" data-preset="sg">SG頂上決戦（大村）</button>
-            <button class="chip-btn race-preset-btn" data-preset="toda">波乱水面（戸田）</button>
-            <button class="chip-btn race-preset-btn" data-preset="women">女子王座（福岡）</button>
-            <button class="chip-btn race-preset-btn" data-preset="tilt">チルト強襲（児島）</button>
-            <button class="chip-btn race-preset-btn" data-preset="rand">ランダムA1戦</button>
+            <button type="button" class="chip-btn race-preset-btn" data-preset="sg">SG頂上決戦（大村）</button>
+            <button type="button" class="chip-btn race-preset-btn" data-preset="toda">波乱水面（戸田）</button>
+            <button type="button" class="chip-btn race-preset-btn" data-preset="women">女子王座（福岡）</button>
+            <button type="button" class="chip-btn race-preset-btn" data-preset="tilt">チルト強襲（児島）</button>
+            <button type="button" class="chip-btn race-preset-btn" data-preset="rand">ランダムA1戦</button>
           </div>
         </div>
 
@@ -494,7 +501,7 @@
       </section>
 
       <!-- VIEW 3: 24 STADIUMS HEATMAP -->
-      <section id="view-stadiums" class="view-panel" aria-labelledby="stadiums-heading">
+      <section id="view-stadiums" class="view-panel" role="tabpanel" aria-labelledby="nav-stadiums">
         <div class="hero-intro">
           <div>
             <h2 id="stadiums-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">全国24競艇場 コース別完全データ比較</h2>
@@ -535,7 +542,7 @@
       </section>
 
       <!-- VIEW 4: ANALYTICS, RANKINGS & VALIDATION -->
-      <section id="view-analytics" class="view-panel" aria-labelledby="analytics-heading">
+      <section id="view-analytics" class="view-panel" role="tabpanel" aria-labelledby="nav-analytics">
         <div class="hero-intro">
           <div>
             <h2 id="analytics-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">公式競走成績の分析・ランキング・検証結果</h2>
@@ -621,6 +628,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261225-3"></script>
+  <script type="module" src="./app.js?v=20261227-1"></script>
 </body>
 </html>

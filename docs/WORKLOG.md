@@ -2,13 +2,14 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-27 12:30 JST 時点）
+## 現在の本番状態（2026-12-27 13:30 JST 時点）
 
-- **最新 `main` ベース**: `f0dcbab`（コードは `4c6f64c`、競馬オッズ収集の修正まで）＋ 競馬の勝率の計算「オッズ込み」。モデルと v7 の固定ファイルは無変更
+- **最新 `main` ベース**: `c029c0d` ベース＋TURFRATE・BOATRATE・予想実績・配信パイプライン／ワークフロー包括品質改善（モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **配信専用ブランチ**:
-  - `race-records`（過去予想実績）
+  - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
   - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB。12/26 は不具合で0R、同日夜に修正し、12/27 の最初のレースから取得できている）
+  - `jra-weights` / `jra-results`（マージ安全な `push_json_feed` 化＋2枠リレー運用）
 - **稼働モデル**:
   - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-26` / `rated_day: 2026-12-27`、gzip 302,063 B、`today_races.json`: `2026-12-27` 16場）
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-26` 4,579R、`today_races.json`: `2026-12-27 12:12 JST`（12/26・12/27 の全48R））。レース画面に初めに出る勝率は「オッズ込み」（過去の市場の評価から学んだ点数と発走前の単勝オッズ。`docs/turfrate-market.md`）で、v3は「AIだけ」を押すと出る。予想実績の集計はv3のまま
@@ -16,7 +17,8 @@
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**実施中**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
   - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー。3枠で最終レースまで終わらなければ `handover` が次の収集を起動、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得。失敗時は45秒おきに5回まで試す）。2027-01-20 までは、同じジョブの中の `scripts/shadow/pace.py` が v7 の記録（`race-shadow.yml`）も20分おきに起動する。
   - **競艇の当日番組表の公開**: 夜の処理（`daily-pipeline.yml` の evening）の最後に `scripts/today_card.py` が、当日分が未公開なら番組表と予想を公開する。番組表が先に公開済みなら、その夜に取り込んだ成績で一覧の予想だけを作り直す。23時台に終わった場合は翌日 00:45 JST まで待つ。朝の予約（07:13 JST）と snapshot の復旧は今までどおり残す。12/25 分は、日付が変わった直後の 0:03 に `scripts/shadow/pace.py` が朝の更新を起動し、0:04 に公開された（run 51610604937、`461a6ad`）。
-  - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜16:07 JST＋`window1→window2→window3` 最大15.6h連続リレー、目標リード240秒・ウィンドウ270〜15秒）。開催日の未明（おおむね 00:45 以降）に起動した分は、最初の取得の70分前まで待ってから収集と馬体重の監視を始める。**開催日の実運用は 2026-12-26 が初回**。発走・締切の変更は、取得が済むまで `odds.json` の `shifted_deadlines` に残し、次の枠へ引き継ぐ。画面も、取得前はこの締切に従う。
+  - **TURFRATE (JRA) 締切4分前3連単オッズ収集**: `.github/workflows/jra-odds.yml`（`JRA autonomous pipeline and Pages`・`JRA race-day weights` 完了時の `workflow_run` 起動＋毎時バックアップ cron 08:07〜18:07 JST＋`window1→window2→window3` 最大15.6h連続リレー＋`handover` 自動引き継ぎ、目標リード240秒・ウィンドウ270〜15秒）。開催日の未明（おおむね 00:45 以降）に起動した分は、最初の取得の70分前まで待ってから収集と馬体重の監視を始める（`window2`/`window3` は `--no-weight-kick`）。**開催日の実運用は 2026-12-26 が初回**。発走・締切の変更は、取得が済むまで `odds.json` の `shifted_deadlines` に残し、次の枠へ引き継ぐ。画面も、取得前はこの締切に従う。
+  - **競馬の馬体重・確定結果のリアルタイム監視**: `.github/workflows/jra-weights.yml`（2枠×5.2hリレー、03:23〜18:23 JST cron）・`.github/workflows/jra-results.yml`（2枠×3.5hリレー、08:11〜19:11 JST cron）。いずれも `scripts/data_branch.py:push_json_feed` でリモートとマージしながら安全に配信する。
   - **画面のオッズ再確認（競艇・競馬共通）**: 締切235秒前に最初の確認、180秒前まで20秒ごと、締切90秒後まで45秒ごと（GitHub API の未認証上限は1時間60回）。
   - **競馬の予想実績の数え方**: 2026-12-25 に利用者の指示で変更。発走予定15分前までに終わった記録を、すべて「締切前の記録」として数える（JRAの発売締切は発走の1〜2分前。出馬表に締切は載らず、保存済みの 1,087 件すべてで空だった）。`race-records` の `official` / `reference` の印と過去の記録は変えていない。
   - **競馬モデルの自動昇格（利用者の判断待ち）**: 昇格の判定（`scripts/jra/train_jra.py` の `observed_before`）も出馬表の締切を使う。締切が空のままでは比較に使えるレースが0Rで、昇格は一度も起きない（12/13・12/20 の判定も `0R < 150R` で保留）。保存した出馬表が判定の期間に入る 2027年2月末ごろから効いてくる。昇格の条件なので変えていない。発走時刻は履歴DBにあり、後からでもそろえられる。
@@ -26,7 +28,7 @@
   - **v7 の LIVE の件数不足（対策を `main` へ反映済み、効果は未確認）**: 以前のペースだと約330R で、500R に届かない見込みだった。利用者の承認を得て、記録を20分おきにする変更を 2026-12-23 に反映した（下の作業履歴）。12/24 は時刻どおり20分おきに動いたが、番組表が未公開だったため 08:12〜08:52 の3回は記録が0件だった（同日に対策。下の作業履歴）。LIVE の1日の件数は引き続き確認する。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
-  - `a2070ba` 初回転送量削減（通常起動 443.6 KiB / `#compare` 500 KiB 前後、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
+  - `a2070ba` 初回転送量削減（通常起動 517.1 KiB / `#compare` 604.2 KiB、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
 
 ---
 
@@ -43,6 +45,38 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-27 14:35 JST | Claude Code | 競馬の期待値リストに「ワイド」を追加
+- 公式のワイドオッズは集めていないので、締切4分前の3連単オッズから推定する（払戻率 0.775 ÷ その2頭を含む並びの票の割合）。`jra/live-odds.mjs` の `rankWideEv`。的中確率2%以上だけを期待値順に並べ、画面に「推定」と明記した。3連単の9割以上にオッズがないと出さない。
+- 今日の18レース・54点の実際の払戻と比べ、実際÷推定の中央値 1.02、対数の標準偏差 0.35。期待値順に買った場合の成績は未検証。
+- オッズの収集・予測計算・モデルは無変更。試験は `scripts/jra/test_live_odds.mjs` に1件追加。次は公式ワイドオッズの取得。
+
+### 2026-12-27 13:30 JST | Gemini | TURFRATE / BOATRATE / 予想実績 / 配信パイプライン包括品質改善（ベース `c029c0d`）
+- **担当範囲**: TURFRATE（`jra/`）・BOATRATE（`boatrace/`）・公開予想実績（`boatrace/forecast-records.*`）・ライブ収集スクリプト／GitHub Actions ワークフロー・TURFRATE EV校正ツールの包括品質改善（利用者の指示）。現行本番モデル（BOATRATE v6 / TURFRATE v3）・v7固定ファイル・ルート `index.html`・`eva/`・`race-records` 過去記録は一切無変更。
+- **主な変更ファイル**:
+  - TURFRATE UI/UX・a11y: `jra/index.html`・`jra/style.css`・`jra/app.js`（`?v=20261227-2`、`live-weights.mjs?v=20261227-1` / `market-blend.mjs?v=20261227-1` preload 整合）
+  - BOATRATE UI/UX・フォーメーション・a11y: `boatrace/live-odds.mjs`・`boatrace/index.html`・`boatrace/style.css`・`boatrace/app.js`（`?v=20261227-1`）
+  - 公開予想実績: `boatrace/forecast-records.html`・`forecast-records.mjs`・`forecast-records.css`（`?v=20261227-1`）
+  - データ収集・検証・サイズ制限: `scripts/data_branch.py`、`scripts/jra/live_weights.py`、`scripts/jra/live_results.py`、`scripts/jra/live_odds.py`、`scripts/jra/fetch_jra.py`、`scripts/jra/jra_history_cache.sh`、`scripts/race_records.py`、`scripts/fetch_enrichment.py`、`scripts/fetch_results_and_programs.py`、`scripts/today_card.py`、`scripts/check_web_size.py`、`scripts/stage_venues.py`
+  - ワークフロー: `.github/workflows/{boat-odds,daily-pipeline,jra-odds,jra-pipeline,jra-results,jra-weights,race-records,race-shadow}.yml`
+  - TURFRATE オフラインEV校正ツール・遅延import: `scripts/jra/fit_jra_odds_ev.py`（新規）、`scripts/jra/train_jra.py`、`scripts/jra/rank_jra.py`
+  - テスト: `scripts/test_boat_live_odds.mjs`、`scripts/test_forecast_records.mjs`、`scripts/test_check_web_size.py`、`scripts/jra/test_fit_jra_odds_ev.py`（新規）、`scripts/jra/test_live_{weights,results,odds}.py`、`scripts/jra/test_racecards.py`
+- **主な変更内容**:
+  - **TURFRATE UI/UX・a11y**: 全レース比較ボード `<details id="compare">`（`オッズ込み`/`AIだけ` 切替と O(N) `blendWin` で同期・閉鎖時DOM解放）、`sessionStorage` 手入力保持＆リセット、EV表示を倍率表記（`EV 1.45` / `EV≥1.0` / `EVが1.00を超える`）へ統一、取消馬除外＋確率再正規化・5/10/15/30点カバレッジ帯 `#jra-ticket-coverage`・馬連/馬単/3連複グリッドの3連単EVフィルタ分離・手動＋自動オッズ統合、当日因果バイアス `computeLiveDayBias`、レース直リンクURL共有（`?view=race&date=...&v=...&r=...#race`）、ARIA tab/keyboard 操作・`:focus-visible`・`prefers-reduced-motion`・44pxタップ領域・未使用CSS削減・stale preload 修正。
+  - **BOATRATE UI/UX・フォーメーション・a11y**: 3連単EVの完全無損失テレボートフォーメーション圧縮（`buildBoatFormations` / `expandBoatFormation` / `formatBoatCopyMemo`、余剰・重複ゼロ検証済み）＋ `TOP10リスト` / `フォーメーション` 切替＋ `投票メモコピー`、レース切替・点数変更時の `fullTickets` 状態リセット、展示入力時の自動直前モード有効化（`enablePreviewIfDisabled`）、数値風速入力時のプルダウン排他制御（`syncWindSelectState`）、会場切替時の `ACTIVE_RACE` クリア、`#exh-select` 初期 `hidden` によるCLS解消、HTMLエスケープ強化・ゼロ割ガード・`[data-term]` セレクタ修正、レース直リンクURL共有（`?view=race&date=...&v=JCD&rno=RNO#race`）、ARIA tab/keyboard・`:focus-visible`・`prefers-reduced-motion`。
+  - **公開予想実績**: JRAでも競馬場・状態フィルタを有効化、「的中のみ」フィルタ追加、日別KPIサマリーバー `#records-day-summary`（`filterDayRaces` / `summarizeDayRaces`、追加fetchゼロ・閉鎖DOM解放と3日LRU維持）、明暗テーマ切替 `#records-theme-toggle`、符号付き色分け収支・外部リンク `rel="noopener noreferrer"`。
+  - **配信スクリプト・ワークフロー強化**: `jra-weights` / `jra-results` をマージ安全な `push_json_feed`＋2枠リレー化、`jra-weights.py` の90分誤検知リカバリ修正と30分周期出馬表再読込、`jra-results.py` の発走遅延時払戻再確認補正、`jra-odds.yml` に `handover` ジョブ追加・`window2`/`window3` へ `--no-weight-kick`・レート制限時の継続出力、`fetch_jra.py` のソケット解放・14日分3連単払戻欠損自己修復・日付別因果ウォークフォワードスナップショット化、`jra_history_cache.sh` の `PRAGMA quick_check` 前後検証、`race_records.py` の `proof_time()` 3回リトライ＋ページング、`fetch_enrichment.py` の直近7日0行プレビュー誤固定防止、`fetch_results_and_programs.py` の30日B/K未ペア自己修復、`today_card.py` の exit 75 調停、`check_web_size.py`/`stage_venues.py` のサイズ上限統一（`racer_features.json` < 320 KiB / `venues/*.json` < 300 KiB / 他 < 500 KiB）、`race-records.yml` push 3回リトライ、各ワークフローの `pip`/`npm` キャッシュ・全JS/Python/Nodeテスト網羅・no-op 夜間実行の冗長ステップ省略。
+  - **TURFRATE モデル検証・EV校正ツール**: `train_jra.py` / `rank_jra.py` の `lightgbm`/`scipy` 遅延 import 化、可変頭数（5〜18頭・控除率反映 `0.725`）対応の `scripts/jra/fit_jra_odds_ev.py` 追加。オフラインアブレーション（`tr=2518 / ca=467 / pr=320 / te=558`）の結果、`max_alpha=2.00` は cal 過適合で promo/test とも悪化（`2.17365→2.17504`, `2.15899→2.15949`）、`mask_hw=15%` 除去も live GBDT の cal/promo/test/AUC すべて悪化（`2.17404→2.17472`, `2.16399→2.16427`）と判明したため、現行 `train_jra.py` のハイパーパラメータは維持した。
+- **検証結果**:
+  - 構文・YAML: `node --check` 全 `boatrace/*.{js,mjs}` / `jra/*.{js,mjs}`、`bash -n scripts/jra/jra_history_cache.sh`、全9ワークフロー YAML パース合格。
+  - 配信サイズ: `check_web_size.py`（リポジトリ＆`.work/pages-check`）合格（`racer_features.json` 302,063 B / 295.0 KiB、`local_affinity.json` 458,717 B / 448.0 KiB）。
+  - 単体テスト: Node **63/63** 合格、Python `scripts/` **70/70**・`scripts/jra/` **80/80**・`scripts/shadow/` **46/46**（計 196/196）合格。
+  - 数値一致（`< 1e-9`）: BOATRATE v6 実データ最大差 `4.44e-15`、BOATRATE v7 実データ最大差 `4.44e-15`、TURFRATE v3 12フィールド 30,270 比較最大差 `4.99e-13`。
+  - 実ブラウザ回帰: `check_boat_browser.py` 390px・320px 合格（ヘッダ105px、通常起動 517.1 KiB gzip、`#compare` 604.2 KiB gzip、全障害注入・フォールバック合格）、`check_refresh_browser.py` **31/31** 合格、`check_mobile_memory.py` 全5系統合格（`venues` 4.20→6.33 MiB / `boatrace` 閉鎖時2881ノード復帰 / `jra` 閉鎖時975ノード復帰 / `turfrate` 18頭定常 6.38〜6.61 MiB / `boat_odds` 192R定常 8.59〜8.81 MiB）、320/390/1280px × 明暗テーマ UIスモーク全6パターン＋直リンク復元合格（横はみ出し・コンソールエラー0件）。
+  - 固定11ファイル（`boatrace/frozen/*`, `jra/frozen/*`, `model_params.json`, `v7-model.json`, `v7-protocol.json`, `capture.py`, `index.html`, `eva/` 等）の差分ゼロを確認。
+- **次担当への引き継ぎ・注意点**:
+  - `scripts/jra/train_jra.py` の遅延 import 変更によりハッシュが変わるため、次回 JRA パイプライン実行時に `market_model` が1回だけ自動再学習される（約1〜1.5分、仕様どおりで安全）。
+  - `scripts/jra/fit_jra_odds_ev.py` は `jra-odds` ブランチに 2〜4 開催週末分の実測オッズが蓄積してから係数校正と画面適用の要否を判断する。
 
 ### 2026-12-27 12:30 JST | Claude Code | 競馬の勝率の計算「オッズ込み」を公開
 - **担当範囲**: 競馬の的中率を上げる方法の調査と検証、効果を確かめられたものの組み込みと公開（利用者の指示。有馬記念の発走前に公開することも利用者が決めた）。競艇は触っていない。

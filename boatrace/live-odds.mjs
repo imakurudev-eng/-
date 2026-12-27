@@ -369,3 +369,135 @@ export function oddsScheduleInfo(activeRace, autoMeta, nowMs = Date.now()) {
     nextPollMs: null,
   };
 }
+
+/**
+ * Expand a boatrace formation block (A - B - C) excluding duplicate boat numbers.
+ */
+export function expandBoatFormation(first, second, third) {
+  const out = [];
+  for (const a of first) {
+    for (const b of second) {
+      if (b === a) continue;
+      for (const c of third) {
+        if (c === a || c === b) continue;
+        out.push(`${a}-${b}-${c}`);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Losslessly compress 3連単 EV items into exact Teleboat formations (zero surplus/duplicate combos).
+ */
+export function buildBoatFormations(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const byCode = new Map();
+  for (const item of items) {
+    const parts = String(item?.code || "").split("-").map(Number);
+    if (parts.length !== 3) continue;
+    const [f1, f2, f3] = parts;
+    if (!(f1 >= 1 && f1 <= 6 && f2 >= 1 && f2 <= 6 && f3 >= 1 && f3 <= 6)) continue;
+    if (f1 === f2 || f2 === f3 || f1 === f3) continue;
+    if (!byCode.has(item.code)) {
+      byCode.set(item.code, { ...item, f1, f2, f3 });
+    }
+  }
+  if (byCode.size === 0) return [];
+
+  // Step 1: Group by (f1, f2) -> sorted third leg list.
+  const pairGroups = new Map();
+  for (const t of byCode.values()) {
+    const pk = `${t.f1}-${t.f2}`;
+    let g = pairGroups.get(pk);
+    if (!g) {
+      g = { first: [t.f1], second: [t.f2], third: [], tickets: [] };
+      pairGroups.set(pk, g);
+    }
+    g.third.push(t.f3);
+    g.tickets.push(t);
+  }
+  for (const g of pairGroups.values()) g.third.sort((a, b) => a - b);
+
+  // Step 2: Merge same-first groups whenever unioned (second, third) expands to the EXACT ticket set (e.g. 1-2,3-2,3,4,5).
+  const mergedByFirst = [];
+  for (const g of pairGroups.values()) {
+    const target = mergedByFirst.find(b => {
+      if (b.first[0] !== g.first[0]) return false;
+      const mergedSecond = [...new Set([...b.second, ...g.second])].sort((a, b2) => a - b2);
+      const mergedThird = [...new Set([...b.third, ...g.third])].sort((a, b2) => a - b2);
+      const exp = expandBoatFormation(b.first, mergedSecond, mergedThird);
+      if (exp.length !== b.tickets.length + g.tickets.length) return false;
+      const codeSet = new Set([...b.tickets, ...g.tickets].map(t => t.code));
+      return exp.every(c => codeSet.has(c));
+    });
+    if (target) {
+      target.second = [...new Set([...target.second, ...g.second])].sort((a, b) => a - b);
+      target.third = [...new Set([...target.third, ...g.third])].sort((a, b) => a - b);
+      target.tickets = [...target.tickets, ...g.tickets];
+    } else {
+      mergedByFirst.push({ first: g.first.slice(), second: g.second.slice(), third: g.third.slice(), tickets: g.tickets.slice() });
+    }
+  }
+
+  // Step 3: Merge across different first boats when unioned (first, second, third) expands to the EXACT ticket set.
+  const blocks = [];
+  for (const g of mergedByFirst) {
+    const target = blocks.find(b => {
+      const mergedFirst = [...new Set([...b.first, ...g.first])].sort((a, b2) => a - b2);
+      const mergedSecond = [...new Set([...b.second, ...g.second])].sort((a, b2) => a - b2);
+      const mergedThird = [...new Set([...b.third, ...g.third])].sort((a, b2) => a - b2);
+      const exp = expandBoatFormation(mergedFirst, mergedSecond, mergedThird);
+      if (exp.length !== b.tickets.length + g.tickets.length) return false;
+      const codeSet = new Set([...b.tickets, ...g.tickets].map(t => t.code));
+      return exp.every(c => codeSet.has(c));
+    });
+    if (target) {
+      target.first = [...new Set([...target.first, ...g.first])].sort((a, b) => a - b);
+      target.second = [...new Set([...target.second, ...g.second])].sort((a, b) => a - b);
+      target.third = [...new Set([...target.third, ...g.third])].sort((a, b) => a - b);
+      target.tickets = [...target.tickets, ...g.tickets];
+    } else {
+      blocks.push({ first: g.first.slice(), second: g.second.slice(), third: g.third.slice(), tickets: g.tickets.slice() });
+    }
+  }
+
+  return blocks.map(blk => {
+    blk.tickets.sort((a, b) => (b.ev - a.ev) || (b.prob - a.prob) || a.code.localeCompare(b.code));
+    const count = blk.tickets.length;
+    const maxEv = blk.tickets[0].ev;
+    const avgEv = blk.tickets.reduce((s, t) => s + t.ev, 0) / count;
+    const totalProb = blk.tickets.reduce((s, t) => s + t.prob, 0);
+    const oddsList = blk.tickets.map(t => t.odds);
+    return {
+      first: blk.first,
+      second: blk.second,
+      third: blk.third,
+      display: `${blk.first.join(",")}-${blk.second.join(",")}-${blk.third.join(",")}`,
+      count,
+      maxEv,
+      avgEv,
+      totalProb,
+      minOdds: Math.min(...oddsList),
+      maxOdds: Math.max(...oddsList),
+      tickets: blk.tickets,
+    };
+  }).sort((a, b) => (b.maxEv - a.maxEv) || (b.count - a.count) || a.display.localeCompare(b.display));
+}
+
+export function formatBoatCopyMemo(blocks, { title = "", totalTickets = 0, quinellas = [] } = {}) {
+  const lines = [];
+  if (title) lines.push(`【${title}】`);
+  (blocks || []).forEach((blk, i) => {
+    lines.push(`${i + 1}. ${blk.display}（${blk.count}点 / 最大EV ${blk.maxEv.toFixed(2)}）`);
+  });
+  const count = totalTickets || (blocks || []).reduce((s, b) => s + b.count, 0);
+  if (blocks?.length) {
+    lines.push(`合計 ${count}点（${blocks.length}組・余剰0点）`);
+  }
+  const qPlus = (quinellas || []).filter(q => q.ev >= 1.0);
+  if (qPlus.length > 0) {
+    lines.push(`【2連複 EV≥1.0】 ${qPlus.map(q => `${q.code}(EV ${q.ev.toFixed(2)} / ${q.odds.toFixed(1)}倍)`).join("・")}`);
+  }
+  return lines.join("\n");
+}

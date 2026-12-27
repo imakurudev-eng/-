@@ -21,10 +21,7 @@ from datetime import date, timedelta
 from itertools import groupby
 from pathlib import Path
 
-import lightgbm as lgb
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
-from scipy.special import expit, logsumexp
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -1358,6 +1355,9 @@ def fit_cond_logit(
     gamma_grid: tuple[float, ...] = (0.0,),
 ) -> tuple[np.ndarray, float]:
     """Fit variable-N Softmax / Plackett-Luce Top-3 CondLogit with strict CAL selection & calibration."""
+    from scipy.optimize import minimize, minimize_scalar
+    from scipy.special import logsumexp
+
     if feat_idx is not None:
         tr_sub = tr_X[:, :, feat_idx]
         cal_sub = cal_X[:, :, feat_idx]
@@ -1437,6 +1437,9 @@ def fit_binary_logit(
     l2: float = 0.003,
 ) -> tuple[float, np.ndarray]:
     """Fit binary logistic head for auxiliary Top-2 / Top-3 scoring."""
+    from scipy.optimize import minimize, minimize_scalar
+    from scipy.special import expit
+
     n, f = X_flat.shape
 
     def obj(params):
@@ -1473,6 +1476,9 @@ def fit_residual_softmax_gbdt(
     for residual weight `alpha` & temperature `temp` calibration and Challenger selection.
     Also guards against partial-pedigree missingness splits when sire coverage < 85%.
     """
+    import lightgbm as lgb
+    from scipy.optimize import minimize_scalar
+
     n_tr = len(tr_X_list)
     es_cut = max(int(n_tr * 0.82), n_tr - max(120, int(n_tr * 0.18)))
     if es_cut >= n_tr - 30:
@@ -2106,6 +2112,8 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
     ]
 
     def pick_best_engine(mode_name: str, w_lin: np.ndarray, use_live: bool):
+        from scipy.optimize import minimize_scalar
+
         tr_X_list = [d["X_live"] if use_live else d["X_pre"] for d in tr_races]
         ca_X_list = [d["X_live"] if use_live else d["X_pre"] for d in cal_races]
         te_X_list = [d["X_live"] if use_live else d["X_pre"] for d in te_races]

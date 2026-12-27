@@ -1,4 +1,5 @@
 """Publish today's official program from the evening run, because the morning crons run hours late."""
+import json
 import subprocess
 import sys
 import time
@@ -46,8 +47,35 @@ def publish(day):
     run(sys.executable, "scripts/shadow/export_board.py", "--directory", "boatrace/data")
     run(sys.executable, "scripts/check_web_size.py")
     run("git", "add", "boatrace/data/today_races.json", "boatrace/data/program_scores.json")
+    if run("git", "diff", "--cached", "--quiet", check=False) == 0:
+        return False
     run("git", "commit", "-m", "Update BOAT RACE morning data [skip ci]")
-    run("bash", "scripts/push_data.sh", "jra/data", "morning")
+    push_status = run("bash", "scripts/push_data.sh", "jra/data", "morning", check=False)
+    if push_status == PENDING:
+        local_card = (ROOT / "boatrace/data/today_races.json").read_bytes()
+        for _ in range(3):
+            run("git", "reset", "--hard", "origin/main")
+            remote_path = ROOT / "boatrace/data/today_races.json"
+            try:
+                remote_obj = json.loads(remote_path.read_bytes())
+                local_obj = json.loads(local_card)
+                remote_rev = (remote_obj.get("date", ""), remote_obj.get("fetched_at", ""))
+                local_rev = (local_obj.get("date", ""), local_obj.get("fetched_at", ""))
+                if local_rev > remote_rev:
+                    remote_path.write_bytes(local_card)
+            except (OSError, ValueError):
+                remote_path.write_bytes(local_card)
+            run(sys.executable, "scripts/shadow/export_board.py", "--directory", "boatrace/data")
+            run(sys.executable, "scripts/check_web_size.py")
+            run("git", "add", "boatrace/data/today_races.json", "boatrace/data/program_scores.json")
+            if run("git", "diff", "--cached", "--quiet", check=False) == 0:
+                return False
+            run("git", "commit", "-m", "Update BOAT RACE morning data [skip ci]")
+            push_status = run("bash", "scripts/push_data.sh", "jra/data", "morning", check=False)
+            if push_status != PENDING:
+                break
+    if push_status != 0:
+        raise subprocess.CalledProcessError(push_status, ["bash", "scripts/push_data.sh", "jra/data", "morning"])
     return True
 
 

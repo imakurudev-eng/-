@@ -23,8 +23,21 @@ PYTHON
     ;;
   pack)
     if [ -f "$db" ]; then
-      python3 -c "import sqlite3; c=sqlite3.connect('$db'); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.execute('VACUUM'); c.close()"
-      gzip -9c "$db" > "$archive.tmp"
+      python3 - "$db" <<'PYTHON'
+import sqlite3
+import sys
+con = sqlite3.connect(sys.argv[1])
+if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+    con.close()
+    raise SystemExit("JRA SQLite quick_check failed before pack")
+con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+con.execute("VACUUM")
+if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+    con.close()
+    raise SystemExit("JRA SQLite quick_check failed after VACUUM")
+con.close()
+PYTHON
+      gzip -9nc "$db" > "$archive.tmp"
       mv "$archive.tmp" "$archive"
       ls -lh "$archive"
     fi

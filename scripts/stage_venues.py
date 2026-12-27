@@ -42,8 +42,8 @@ def stage(root):
     ids = []
     for jcd, payload in sorted(by_venue.items()):
         raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()
-        if len(gzip.compress(raw, mtime=0)) >= 500 * 1024:
-            raise ValueError(f"Venue {jcd} exceeds the JSON budget")
+        if len(gzip.compress(raw, mtime=0)) >= 300 * 1024:
+            raise ValueError(f"Venue {jcd} exceeds the 300 KiB JSON budget")
         tag = hashlib.sha256(raw).hexdigest()[:16]
         ids.append(f"{jcd}-{tag}")
         (output / f"{ids[-1]}.json").write_bytes(raw)
