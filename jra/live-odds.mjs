@@ -177,6 +177,7 @@ export function decodeRaceAutoOdds(detail, activeRace) {
 
   return {
     map,
+    wide: decodeWide(detail.wide, horses, scale),
     meta: {
       rid: detail.rid,
       date: detail.date,
@@ -193,6 +194,23 @@ export function decodeRaceAutoOdds(detail, activeRace) {
       totalCount: expectedLen,
     },
   };
+}
+
+// Official ワイド odds: lowest and highest payout of each pair, in the order of `horses`. Null unless every pair is sound.
+function decodeWide(wide, horses, scale) {
+  const t = wide?.t;
+  if (!Array.isArray(t) || t.length !== horses.length * (horses.length - 1)) return null;
+  const map = new Map();
+  let pos = 0;
+  for (let i = 0; i < horses.length; i++) {
+    for (let j = i + 1; j < horses.length; j++) {
+      const low = t[pos++], high = t[pos++];
+      if (low === 0 && high === 0) continue; // no votes yet
+      if (!Number.isInteger(low) || !Number.isInteger(high) || low < scale || high < low) return null;
+      map.set(horses[i] < horses[j] ? `${horses[i]}-${horses[j]}` : `${horses[j]}-${horses[i]}`, [low / scale, high / scale]);
+    }
+  }
+  return map.size ? { map, oddsUpdated: wide.odds_updated || null } : null;
 }
 
 /**
@@ -290,8 +308,8 @@ export function rankTopEvTrifectas(
 }
 
 /**
- * Rank ワイド pairs by EV. Official ワイド odds are not collected, so the odds are estimated from the
- * official 3連単 odds: payout rate / share of the pool on the orders that hold both horses.
+ * Rank ワイド pairs by EV. With the official odds the EV uses the lowest payout. Without them the odds are estimated
+ * from the official 3連単 odds: payout rate / share of the pool on the orders that hold both horses.
  */
 export const WIDE_PAYOUT_RATE = 0.775;
 export const WIDE_MIN_PROB = 0.02;
@@ -299,10 +317,10 @@ export const WIDE_MIN_PROB = 0.02;
 export function rankWideEv(
   horses,
   trifecta,
-  { autoOdds = null, scratched = [], limit = 60, onlyPlusEv = false, minProb = WIDE_MIN_PROB } = {},
+  { autoOdds = null, wideOdds = null, scratched = [], limit = 60, onlyPlusEv = false, minProb = WIDE_MIN_PROB } = {},
 ) {
   const none = { items: [], totalWithOdds: 0, plusCount: 0 };
-  if (!Array.isArray(horses) || !Array.isArray(trifecta) || !autoOdds?.size) return none;
+  if (!Array.isArray(horses) || !Array.isArray(trifecta) || !(wideOdds?.size || autoOdds?.size)) return none;
   const out = new Set(scratched || []);
   const pairs = new Map();
   let modelMass = 0;
@@ -312,7 +330,7 @@ export function rankWideEv(
   for (const [i, j, k, p] of trifecta) {
     const u = [horses[i]?.u, horses[j]?.u, horses[k]?.u];
     if (u.some(x => x == null || out.has(x)) || !(p > 0)) continue;
-    const odds = autoOdds.get(u.join("-"));
+    const odds = autoOdds?.get(u.join("-"));
     const share = odds >= 1 ? 1 / odds : 0;
     orders++;
     if (share) quoted++;
@@ -328,11 +346,11 @@ export function rankWideEv(
     }
   }
   // With many orders unquoted the shares would be wrong.
-  if (!(modelMass > 0) || !(marketMass > 0) || quoted < orders * 0.9) return none;
-  const ranked = [...pairs.values()].filter(r => r.market > 0).map(r => {
+  if (!(modelMass > 0) || !wideOdds?.size && (!(marketMass > 0) || quoted < orders * 0.9)) return none;
+  const ranked = [...pairs.values()].filter(r => wideOdds?.size ? wideOdds.has(r.code) : r.market > 0).map(r => {
     const prob = r.model / modelMass;
-    const odds = Math.max(1, WIDE_PAYOUT_RATE * marketMass / r.market);
-    return { u1: r.u1, u2: r.u2, code: r.code, prob, odds, ev: prob * odds, fairOdds: 1 / prob };
+    const [odds, oddsMax] = wideOdds?.get(r.code) ?? [Math.max(1, WIDE_PAYOUT_RATE * marketMass / r.market), null];
+    return { u1: r.u1, u2: r.u2, code: r.code, prob, odds, oddsMax, ev: prob * odds, fairOdds: 1 / prob };
   }).sort((a, b) => (b.prob - a.prob) || (a.u1 - b.u1) || (a.u2 - b.u2));
   ranked.forEach((r, i) => { r.probRank = i + 1; });
   const kept = ranked.filter(r => r.prob >= minProb)

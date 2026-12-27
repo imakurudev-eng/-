@@ -11,7 +11,7 @@ import {
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
   rankWideEv,
-} from "./live-odds.mjs?v=20261227-2";
+} from "./live-odds.mjs?v=20261227-3";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261227-2";
@@ -1136,20 +1136,22 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   const wide = appState.evViewMode === "wide";
   const ranked = (wide ? rankWideEv : rankTopEvTrifectas)(sim.race.horses, sim.pred.trifecta, {
     autoOdds: autoMap,
+    wideOdds: auto?.wide?.map,
     manualOdds: appState.ticketOdds,
     scratched: autoMeta?.lateScratched || [],
     limit,
     onlyPlusEv: appState.evOnlyPlus,
   });
+  const official = Boolean(wide && auto?.wide);
   const blocks = wide ? [] : buildExactFormations(ranked.items);
   const wakuByU = new Map(sim.race.horses.map(h => [h.u, h.w || 1]));
   // An automatic check redraws the same race. Keep the blocks the user has opened.
   const opened = new Set(lastEvFormationState?.race === sim.race
     ? [...bodyEl.querySelectorAll("details[open] .ev-form-notation")].map(el => el.textContent) : []);
-  lastEvFormationState = { blocks, ranked, wide, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
+  lastEvFormationState = { blocks, ranked, wide, official, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
 
   if (headingEl) {
-    headingEl.textContent = wide ? "ワイド 期待値ランキング（推定オッズ）" : `締切4分前オッズ 期待値フォーメーション（TOP${limit}）`;
+    headingEl.textContent = wide ? `ワイド 期待値ランキング（${official ? "公式" : "推定"}オッズ）` : `締切4分前オッズ 期待値フォーメーション（TOP${limit}）`;
   }
   if (listTabEl) {
     listTabEl.textContent = `EV順 ${limit}位`;
@@ -1184,7 +1186,10 @@ function renderJraEvFormationCard(sim = lastJraSim) {
           ? `<span class="meta-chip">ワイド <strong>${ranked.items.length}点</strong>（的中確率2%以上）</span>`
           : `<span class="meta-chip">抽出 <strong>${ranked.items.length}点</strong> → 厳密 <strong>${blocks.length}組</strong>（余剰0点）</span>`}
         <span class="meta-chip">最高EV <strong>${topEv.toFixed(2)}</strong> / 平均EV <strong>${avgEv.toFixed(2)}</strong></span>
-        ${wide ? `<span class="meta-chip">オッズは3連単からの推定。実際とは3割ほどずれることがあります</span>` : `<span class="meta-chip">合計的中率 <strong>${(totalProb * 100).toFixed(2)}%</strong></span>`}`;
+        ${wide ? `<span class="meta-chip">${official
+          ? `公式オッズ${auto.wide.oddsUpdated ? ` ${esc(auto.wide.oddsUpdated)}現在` : ""}。EVは低いほうの倍率で計算`
+          : "オッズは3連単からの推定。実際とは3割ほどずれることがあります"}</span>
+        <span class="meta-chip">過去2,536レースでは、AIが人気より高く見た組を買っても回収率は約70%でした</span>` : `<span class="meta-chip">合計的中率 <strong>${(totalProb * 100).toFixed(2)}%</strong></span>`}`;
       summaryBarEl.hidden = false;
     } else {
       summaryBarEl.hidden = true;
@@ -1202,7 +1207,9 @@ function renderJraEvFormationCard(sim = lastJraSim) {
     bodyEl.innerHTML = `<div class="ev-rank-grid">${ranked.items.map((item, idx) => {
       const plus = item.ev >= 1.0;
       const src = wide
-        ? srcPill("manual", "推定", "締切4分前の3連単オッズから推定したワイドオッズ")
+        ? official
+          ? srcPill("api", "4分前", "締切4分前の公式ワイドオッズ")
+          : srcPill("manual", "推定", "締切4分前の3連単オッズから推定したワイドオッズ")
         : item.source === "manual"
           ? srcPill("manual", "手", "手入力オッズ")
           : srcPill("api", "4分前", "締切4分前公式オッズ");
@@ -1219,7 +1226,7 @@ function renderJraEvFormationCard(sim = lastJraSim) {
           </div>
           <div class="ev-ticket-right">
             <span class="ev-ticket-ev ${plus ? "is-plus" : ""}">EV ${item.ev.toFixed(2)}</span>
-            <span class="ev-ticket-odds">${wide ? "約" : ""}${formatDecimalOdds(item.odds)}倍</span>
+            <span class="ev-ticket-odds">${wide && !official ? "約" : ""}${formatDecimalOdds(item.odds)}${item.oddsMax > item.odds ? `〜${formatDecimalOdds(item.oddsMax)}` : ""}倍</span>
           </div>
         </div>`;
     }).join("")}</div>`;
@@ -3510,8 +3517,8 @@ async function init() {
       const jyoName = JYO_NAMES[st.jyo] || st.jyo;
       const title = `${st.date} ${jyoName}${st.race.rno}R 3連単EV TOP${appState.evLimit}${appState.evOnlyPlus ? " (EV≥1.0)" : ""}`;
       const text = st.wide
-        ? [`${st.date} ${jyoName}${st.race.rno}R ワイド 期待値順（オッズは3連単からの推定）`, ...st.ranked.items.map(t =>
-          `${t.code} 期待値${t.ev.toFixed(2)} 約${formatDecimalOdds(t.odds)}倍 確率${formatTriProb(t.prob)}`)].join("\n")
+        ? [`${st.date} ${jyoName}${st.race.rno}R ワイド 期待値順（${st.official ? "締切4分前の公式オッズ" : "オッズは3連単からの推定"}）`, ...st.ranked.items.map(t =>
+          `${t.code} 期待値${t.ev.toFixed(2)} ${st.official ? `${formatDecimalOdds(t.odds)}〜${formatDecimalOdds(t.oddsMax)}` : `約${formatDecimalOdds(t.odds)}`}倍 確率${formatTriProb(t.prob)}`)].join("\n")
         : formatFormationCopyMemo(st.blocks, { title, totalTickets: st.ranked.items.length });
       try {
         await navigator.clipboard.writeText(text);

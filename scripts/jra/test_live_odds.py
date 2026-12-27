@@ -132,6 +132,31 @@ def make_jra_odds_html(
     return html, cname
 
 
+def make_jra_wide_html(trifecta_cname: str, horses, scratched=(), *, updated="15:35", state="{}現在オッズ", odds_fn=None):
+    """The ワイド page as the official site had it on 2026-12-27: six tables to a list, then the table of votes."""
+    cname = trifecta_cname.replace("pw158", "pw155").rsplit("/", 1)[0] + "/86"
+    day = cname.split("Z/")[0][-8:]
+    hour, minute = updated.split(":")
+    tables = []
+    for i, a in enumerate(horses[:-1]):
+        rows = ""
+        for b in horses[i + 1:]:
+            low, high = odds_fn(a, b) if odds_fn else (a + b, a + b + 0.5)
+            cell = ('<td class="odds cancel"><span class="inner"><span>取消</span></span></td>' if {a, b} & set(scratched) else
+                    f'<td class="odds"><span class="inner"><span class="min">{low:,.1f}</span><span class="cap">-</span>'
+                    f'<span class="max">{high:,.1f}</span></span></td>')
+            rows += f'<tr>\n <th scope="row">{b}</th>\n {cell}</tr>\n'
+        tables.append(f'<li>\n<table class="basic narrow-xy wide">\n<caption>{a}</caption>\n<tbody>\n{rows}</tbody>\n</table>\n</li>')
+    lists = "".join(f'<ul class="wide_list mt15">{"".join(tables[k:k + 6])}</ul>' for k in range(0, len(tables), 6))
+    html = f"""<div class="race_header mt15"><div class="cell date">{day[:4]}年{int(day[4:6])}月{int(day[6:])}日（日曜） 5回中山6日</div>
+<div class="cell time">発走時刻：<strong>15時40分</strong></div>
+<div class="refresh_line"><div class="cell time"><strong>{state.format(f"{int(hour)}時{minute}分")}</strong></div></div></div>
+<div id="navigation_skip_odds"></div><div id="odds_list" class="mt25"><h3>ワイドオッズ（馬番順）</h3>{lists}
+<table class="basic"><caption class="simple title-s"><div class="main">発売票数</div></caption>
+<tbody><tr><th scope="row">ワイド</th><td>78,444,659</td></tr></tbody></table></div>"""
+    return html, cname
+
+
 def make_card(
     *,
     day: str = "2026-12-20",
@@ -325,6 +350,48 @@ class JraLiveOddsTests(unittest.TestCase):
             pause=0.0,
         )
         self.assertEqual(n_dup, 0)
+
+    def test_official_wide_odds_join_the_trifecta_odds_and_never_cost_them(self):
+        day, runners = "2026-12-20", [(u, f"ウマ{u}") for u in range(1, 10)]
+        numbers = [u for u, _ in runners]
+        card = make_card(day=day, horses=runners)
+        page, cname = make_jra_odds_html(day=day, horses=runners, scratched={4: "取消"}, odds_updated="15:35")
+        good, wide_name = make_jra_wide_html(cname, numbers, [4], odds_fn=lambda a, b: (1234.5, 1240.0) if (a, b) == (8, 9) else (a + b, a + b + .5))
+        link = '<a href="#" onclick="return doAction(\'/JRADB/accessO.html\', \'{}\');">ワイド</a><div id="odds_list">'
+        linked = page.replace('<div id="odds_list">', link.format(wide_name.replace("11202", "12202")) + link.format(wide_name)[:-20], 1)
+
+        def capture(wide_page, trifecta=linked):
+            asked, details = [], {}
+
+            def request(_path, name, **options):
+                asked.append((name[:7], options["retries"]))
+                if name.startswith("pw158"):
+                    return trifecta
+                if isinstance(wide_page, Exception):
+                    raise wide_page
+                return wide_page
+            feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+            self.assertEqual(lo.capture_due_races(
+                day, [make_card(day=day, horses=runners)], {card["rid"]: cname}, feed, details,
+                now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:05+09:00"), requester=request, pause=0.0), 1)
+            self.assertEqual(len(details[card["rid"]]["t"]), 8 * 7 * 6)
+            return asked, details[card["rid"]].get("wide")
+
+        asked, wide = capture(good)
+        self.assertEqual(asked, [("pw158ou", 2), ("pw155ou", 1)])  # Once, and only the page of this race.
+        self.assertEqual(wide["odds_updated"], "15:35")
+        self.assertEqual((len(wide["t"]), wide["t"][:4], wide["t"][-2:]), (8 * 7, [30, 35, 40, 45], [12345, 12400]))
+        self.assertEqual(capture(good, page), ([("pw158ou", 2)], None))  # No link, no request.
+
+        wrong = lambda **k: make_jra_wide_html(cname, numbers, [4], **k)[0]
+        for name, bad in {
+            "unread": None, "failed": OSError("timed out"), "another layout": good.replace('class="min"', 'class="low"', 1).replace("wide\">", "w\">", 1),
+            "a missing pair": good.replace("<caption>7</caption>", "<caption>x</caption>"), "old copy": wrong(updated="15:20"),
+            "final": wrong(state="最終オッズ"), "day before": wrong(state="前日最終オッズ"), "high below low": wrong(odds_fn=lambda a, b: (5, 4)),
+            "another scratch": make_jra_wide_html(cname, numbers, [5])[0], "another day": good.replace("12月20日", "12月19日"),
+        }.items():
+            with self.subTest(name):
+                self.assertIsNone(capture(bad)[1])
 
     def test_earlier_official_start_is_captured_once(self):
         day = "2026-12-20"
