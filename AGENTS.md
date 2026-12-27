@@ -38,6 +38,9 @@ python3 scripts/check_boat_browser.py --site .work/pages-check --race-json .work
 python3 scripts/check_mobile_memory.py --site .work/pages-check --records .work/race-records-check --day 2026-12-20
 ```
 
+- ブラウザ検証スクリプト（`check_boat_browser.py` / `check_refresh_browser.py` / `check_mobile_memory.py`）は既定で `/usr/bin/chromium` を参照するため、`/usr/bin/google-chrome` 環境では `BOAT_CHROMIUM=/usr/bin/google-chrome` を指定して実行する。
+- Playwright E2E で `.race-results-grid` 配下（`content-visibility: auto`）の画面外要素を検証する際は `innerText` が空文字を返すため `textContent`（またはスクロール後）で参照し、60秒間隔ポーリング検証では `Date.now()` が固定される `page.clock.set_fixed_time()` ではなく `page.clock.install()` を使う。
+
 ## 4. 主要ドキュメント
 - `docs/WORKLOG.md` — 最新の稼働状態・共同作業ログ・引き継ぎメモ
 - `docs/audit-fixes-2026-12-21.md` — P0-1〜P1-2監査修正の実測値と再現手順

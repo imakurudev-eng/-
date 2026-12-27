@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-28 00:21 JST 時点）
+## 現在の本番状態（2026-12-28 01:13 JST 時点）
 
-- **最新 `main` ベース**: `e35868f`＋TURFRATE 品質・実戦UX・予想実績並置比較改善（不具合3件修正、出走表AI/市場併記、理論確率ワイドタブ＋軸馬絞り込み＋公式ワイド自動オッズ統合、折りたたみダッチング資金配分シミュレーター、予想実績 `blend` vs `v3` 同一レース並置比較。モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
+- **最新 `main` ベース**: `31bf378`＋`AGENTS.md` 追記（ブラウザ検証の `BOAT_CHROMIUM` 指定と Playwright E2E の `content-visibility: auto`・`page.clock.install()` 注意事項を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -45,6 +45,12 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-28 01:13 JST | Gemini | ベース `31bf378` | ブラウザ回帰検証の注意事項を `AGENTS.md` に追記
+- **担当範囲**: 利用者の承認により、ブラウザ回帰・Playwright E2E 検証時のハマりどころ（`BOAT_CHROMIUM=/usr/bin/google-chrome` 指定、`.race-results-grid` の `content-visibility: auto` に伴う `textContent` 参照、定期ポーリング検証での `page.clock.install()` 使用）を `AGENTS.md` 第3節へ追記。コード・モデル・配信データは無変更。
+- **主な変更ファイル**: `AGENTS.md`（4,334 B）、`docs/WORKLOG.md`
+- **検証結果**: `AGENTS.md` サイズ確認（4,334 B < 24,000 B 上限）、`python3 scripts/check_web_size.py` 合格、`git diff` で対象外ファイルへの差分ゼロを確認。
+- **次担当への引き継ぎ・注意点**: なし。
 
 ### 2026-12-28 00:21 JST | Gemini | ベース `e35868f` | TURFRATE 不具合3件修正・実戦UX強化（出走表AI/市場併記・理論確率ワイド/軸フィルタ・ダッチング資金配分）・予想実績 `blend` vs `v3` 並置比較
 - **担当範囲**: 利用者の承認（A案）により、TURFRATE（`jra/`）の既知不具合3件修正・レース当日実戦UX強化3項目・公開予想実績（`forecast-records.html?app=jra`）での `blend`（オッズ込み）対 `v3` 同一レース並置比較を導入。現行本番モデル（TURFRATE v3 / BOATRATE v6）・予測計算式・v7固定ファイル・ルート `index.html`・`eva/`・`race-records` 過去観測および公式 `official`/`reference` 集計は一切無変更。
