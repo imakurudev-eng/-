@@ -10,7 +10,8 @@ import {
   isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
-} from "./live-odds.mjs?v=20261223-3";
+  rankWideEv,
+} from "./live-odds.mjs?v=20261227-2";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261227-1";
@@ -801,25 +802,26 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   const info = jraOddsScheduleInfo(ar, indexRow, autoMeta);
   const limit = appState.evLimit || 60;
 
-  const ranked = rankTopEvTrifectas(sim.race.horses, sim.pred.trifecta, {
+  const wide = appState.evViewMode === "wide";
+  const ranked = (wide ? rankWideEv : rankTopEvTrifectas)(sim.race.horses, sim.pred.trifecta, {
     autoOdds: autoMap,
     manualOdds: appState.ticketOdds,
     scratched: autoMeta?.lateScratched || [],
     limit,
     onlyPlusEv: appState.evOnlyPlus,
   });
-  const blocks = buildExactFormations(ranked.items);
+  const blocks = wide ? [] : buildExactFormations(ranked.items);
   const wakuByU = new Map(sim.race.horses.map(h => [h.u, h.w || 1]));
   // An automatic check redraws the same race. Keep the blocks the user has opened.
   const opened = new Set(lastEvFormationState?.race === sim.race
     ? [...bodyEl.querySelectorAll("details[open] .ev-form-notation")].map(el => el.textContent) : []);
-  lastEvFormationState = { blocks, ranked, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
+  lastEvFormationState = { blocks, ranked, wide, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
 
   if (headingEl) {
-    headingEl.textContent = `締切4分前オッズ 期待値フォーメーション（TOP${limit}）`;
+    headingEl.textContent = wide ? "ワイド 期待値ランキング（推定オッズ）" : `締切4分前オッズ 期待値フォーメーション（TOP${limit}）`;
   }
   if (listTabEl) {
-    listTabEl.textContent = `EV順リスト（1〜${limit}位）`;
+    listTabEl.textContent = `EV順 ${limit}位`;
   }
   if (badgeEl) {
     badgeEl.textContent = ranked.hasAuto && ranked.hasManual
@@ -839,7 +841,7 @@ function renderJraEvFormationCard(sim = lastJraSim) {
     statusEl.textContent = bits.join(" ｜ ");
   }
 
-  if (copyBtn) copyBtn.disabled = blocks.length === 0;
+  if (copyBtn) copyBtn.disabled = ranked.items.length === 0;
 
   if (summaryBarEl) {
     if (ranked.items.length > 0) {
@@ -847,9 +849,11 @@ function renderJraEvFormationCard(sim = lastJraSim) {
       const topEv = ranked.items[0].ev;
       const avgEv = ranked.items.reduce((s, it) => s + it.ev, 0) / ranked.items.length;
       summaryBarEl.innerHTML = `
-        <span class="meta-chip">抽出 <strong>${ranked.items.length}点</strong> → 厳密 <strong>${blocks.length}組</strong>（余剰0点）</span>
+        ${wide
+          ? `<span class="meta-chip">ワイド <strong>${ranked.items.length}点</strong>（的中確率2%以上）</span>`
+          : `<span class="meta-chip">抽出 <strong>${ranked.items.length}点</strong> → 厳密 <strong>${blocks.length}組</strong>（余剰0点）</span>`}
         <span class="meta-chip">最高EV <strong>${topEv.toFixed(2)}</strong> / 平均EV <strong>${avgEv.toFixed(2)}</strong></span>
-        <span class="meta-chip">合計的中率 <strong>${(totalProb * 100).toFixed(2)}%</strong></span>`;
+        ${wide ? `<span class="meta-chip">オッズは3連単からの推定。実際とは3割ほどずれることがあります</span>` : `<span class="meta-chip">合計的中率 <strong>${(totalProb * 100).toFixed(2)}%</strong></span>`}`;
       summaryBarEl.hidden = false;
     } else {
       summaryBarEl.hidden = true;
@@ -860,21 +864,23 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   if (ranked.items.length === 0) {
     const emptyMsg = ranked.totalWithOdds > 0 && appState.evOnlyPlus
       ? `オッズ取得済みの ${ranked.totalWithOdds.toLocaleString()}通りの中に EV ≥ 1.0 の買い目がありません（「EV ≥ 1.0のみ」を解除すると上位${limit}通りを確認できます）。`
-      : info.message;
+      : wide && autoMeta ? "3連単オッズがそろっていないため、ワイドの推定を出せません。" : info.message;
     bodyEl.innerHTML = `<div class="ev-form-empty">${esc(emptyMsg)}</div>`;
-  } else if (appState.evViewMode === "list") {
+  } else if (wide || appState.evViewMode === "list") {
     const pillFor = u => `<span class="waku-pill ev-form-pill w${wakuByU.get(u) || 1}">${u}</span>`;
     bodyEl.innerHTML = `<div class="ev-rank-grid">${ranked.items.map((item, idx) => {
       const plus = item.ev >= 1.0;
-      const src = item.source === "manual"
-        ? srcPill("manual", "手", "手入力オッズ")
-        : srcPill("api", "4分前", "締切4分前公式オッズ");
+      const src = wide
+        ? srcPill("manual", "推定", "締切4分前の3連単オッズから推定したワイドオッズ")
+        : item.source === "manual"
+          ? srcPill("manual", "手", "手入力オッズ")
+          : srcPill("api", "4分前", "締切4分前公式オッズ");
       return `
         <div class="ev-rank-card ${plus ? "is-plus" : ""}">
           <span class="ev-rank-num">${idx + 1}</span>
           <div class="ev-rank-main">
             <div class="ev-rank-pills">
-              ${pillFor(item.u1)}${pillFor(item.u2)}${pillFor(item.u3)}
+              ${pillFor(item.u1)}${pillFor(item.u2)}${wide ? "" : pillFor(item.u3)}
               <strong class="mono" style="font-size:12.5px;margin-left:2px;">${esc(item.code)}</strong>
               ${src}
             </div>
@@ -882,7 +888,7 @@ function renderJraEvFormationCard(sim = lastJraSim) {
           </div>
           <div class="ev-ticket-right">
             <span class="ev-ticket-ev ${plus ? "is-plus" : ""}">EV ${item.ev.toFixed(2)}</span>
-            <span class="ev-ticket-odds">${formatDecimalOdds(item.odds)}倍</span>
+            <span class="ev-ticket-odds">${wide ? "約" : ""}${formatDecimalOdds(item.odds)}倍</span>
           </div>
         </div>`;
     }).join("")}</div>`;
@@ -2929,7 +2935,7 @@ async function init() {
     });
     document.querySelectorAll("[data-ev-mode]").forEach(btn => {
       btn.onclick = () => {
-        appState.evViewMode = btn.dataset.evMode === "list" ? "list" : "formation";
+        appState.evViewMode = ["list", "wide"].includes(btn.dataset.evMode) ? btn.dataset.evMode : "formation";
         document.querySelectorAll("[data-ev-mode]").forEach(b => {
           const act = b === btn;
           b.classList.toggle("is-active", act);
@@ -2940,13 +2946,16 @@ async function init() {
     });
     document.getElementById("jra-ev-copy-btn")?.addEventListener("click", async () => {
       const st = lastEvFormationState;
-      if (!st?.blocks?.length) return;
+      if (!st?.ranked.items.length) return;
       const jyoName = JYO_NAMES[st.jyo] || st.jyo;
       const title = `${st.date} ${jyoName}${st.race.rno}R 3連単EV TOP${appState.evLimit}${appState.evOnlyPlus ? " (EV≥1.0)" : ""}`;
-      const text = formatFormationCopyMemo(st.blocks, { title, totalTickets: st.ranked.items.length });
+      const text = st.wide
+        ? [`${st.date} ${jyoName}${st.race.rno}R ワイド 期待値順（オッズは3連単からの推定）`, ...st.ranked.items.map(t =>
+          `${t.code} 期待値${t.ev.toFixed(2)} 約${formatDecimalOdds(t.odds)}倍 確率${formatTriProb(t.prob)}`)].join("\n")
+        : formatFormationCopyMemo(st.blocks, { title, totalTickets: st.ranked.items.length });
       try {
         await navigator.clipboard.writeText(text);
-        showToast(`投票フォーメーション（${st.blocks.length}組・${st.ranked.items.length}点）をコピーしました`);
+        showToast(st.wide ? `ワイド${st.ranked.items.length}点をコピーしました` : `投票フォーメーション（${st.blocks.length}組・${st.ranked.items.length}点）をコピーしました`);
       } catch {
         showToast("クリップボードへのコピーに失敗しました");
       }

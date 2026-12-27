@@ -290,6 +290,62 @@ export function rankTopEvTrifectas(
 }
 
 /**
+ * Rank ワイド pairs by EV. Official ワイド odds are not collected, so the odds are estimated from the
+ * official 3連単 odds: payout rate / share of the pool on the orders that hold both horses.
+ */
+export const WIDE_PAYOUT_RATE = 0.775;
+export const WIDE_MIN_PROB = 0.02;
+
+export function rankWideEv(
+  horses,
+  trifecta,
+  { autoOdds = null, scratched = [], limit = 60, onlyPlusEv = false, minProb = WIDE_MIN_PROB } = {},
+) {
+  const none = { items: [], totalWithOdds: 0, plusCount: 0 };
+  if (!Array.isArray(horses) || !Array.isArray(trifecta) || !autoOdds?.size) return none;
+  const out = new Set(scratched || []);
+  const pairs = new Map();
+  let modelMass = 0;
+  let marketMass = 0;
+  let orders = 0;
+  let quoted = 0;
+  for (const [i, j, k, p] of trifecta) {
+    const u = [horses[i]?.u, horses[j]?.u, horses[k]?.u];
+    if (u.some(x => x == null || out.has(x)) || !(p > 0)) continue;
+    const odds = autoOdds.get(u.join("-"));
+    const share = odds >= 1 ? 1 / odds : 0;
+    orders++;
+    if (share) quoted++;
+    modelMass += p;
+    marketMass += share;
+    u.sort((a, b) => a - b);
+    for (const [a, b] of [[u[0], u[1]], [u[0], u[2]], [u[1], u[2]]]) {
+      const code = `${a}-${b}`;
+      let row = pairs.get(code);
+      if (!row) pairs.set(code, row = { u1: a, u2: b, code, model: 0, market: 0 });
+      row.model += p;
+      row.market += share;
+    }
+  }
+  // With many orders unquoted the shares would be wrong.
+  if (!(modelMass > 0) || !(marketMass > 0) || quoted < orders * 0.9) return none;
+  const ranked = [...pairs.values()].filter(r => r.market > 0).map(r => {
+    const prob = r.model / modelMass;
+    const odds = Math.max(1, WIDE_PAYOUT_RATE * marketMass / r.market);
+    return { u1: r.u1, u2: r.u2, code: r.code, prob, odds, ev: prob * odds, fairOdds: 1 / prob };
+  }).sort((a, b) => (b.prob - a.prob) || (a.u1 - b.u1) || (a.u2 - b.u2));
+  ranked.forEach((r, i) => { r.probRank = i + 1; });
+  const kept = ranked.filter(r => r.prob >= minProb)
+    .sort((a, b) => (b.ev - a.ev) || (b.prob - a.prob) || (a.u1 - b.u1) || (a.u2 - b.u2));
+  const plus = kept.filter(r => r.ev >= 1);
+  return {
+    items: (onlyPlusEv ? plus : kept).slice(0, Math.max(0, Math.trunc(limit))),
+    totalWithOdds: kept.length,
+    plusCount: plus.length,
+  };
+}
+
+/**
  * Expand a JRA formation block (A - B - C) under official JRA duplicate-horse exclusion rules.
  */
 export function expandFormationBlock(first, second, third) {
