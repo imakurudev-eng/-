@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+  allocateStake,
   buildExactFormations,
+  computeWideProbs,
   decodeRaceAutoOdds,
   effectiveDeadlineClock,
   expandFormationBlock,
   fetchJraOddsIndex,
   fetchJraRaceOdds,
+  formatAllocationCopyMemo,
   formatFormationCopyMemo,
   isOlderFeed,
   jraOddsScheduleInfo,
@@ -528,4 +531,82 @@ test("rankWideEv estimates pair odds from the trifecta pool, drops scratches and
 
   assert.equal(rankWideEv(horses, tri, { autoOdds: three }).items.length, 0);
   assert.equal(rankWideEv(horses, tri, {}).items.length, 0);
+});
+
+test("computeWideProbs aggregates exact theoretical wide probabilities and renormalizes on late scratches", () => {
+  const horses = [8, 2, 5, 1].map(u => ({ u }));
+  const tri = [];
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 4; j++) {
+      for (let k = 0; k < 4; k++) {
+        if (i === j || i === k || j === k) continue;
+        tri.push([i, j, k, 1 / 24]);
+      }
+    }
+  }
+  const full = computeWideProbs(horses, tri);
+  assert.equal(full.renormalized, false);
+  assert.equal(full.rows.length, 6);
+  const sum = full.rows.reduce((s, r) => s + r[2], 0);
+  assert.ok(Math.abs(sum - 3.0) < 1e-12, "sum of all wide pair probabilities must equal 3.0");
+  for (const [a, b, p] of full.rows) {
+    assert.ok(horses[a].u < horses[b].u, "pair indices ordered by ascending horse number");
+    assert.ok(Math.abs(p - 0.5) < 1e-12);
+  }
+
+  // Scratch horse #8 -> only 3 runners left so every surviving pair hits with probability 1.0.
+  const scr = computeWideProbs(horses, tri, { scratched: [8] });
+  assert.equal(scr.renormalized, true);
+  assert.equal(scr.rows.length, 3);
+  assert.deepEqual(scr.rows.map(([a, b]) => `${horses[a].u}-${horses[b].u}`), ["1-2", "1-5", "2-5"]);
+  for (const [, , p] of scr.rows) {
+    assert.ok(Math.abs(p - 1.0) < 1e-12);
+  }
+
+  assert.deepEqual(computeWideProbs([], tri), { rows: [], renormalized: false });
+});
+
+test("allocateStake performs discrete 100-yen min-max dutching, equal sizing, and memo formatting", () => {
+  const items = [
+    { code: "1-2-3", prob: 0.25, odds: 5.0, ev: 1.25 },
+    { code: "1-3-2", prob: 0.12, odds: 10.0, ev: 1.20 },
+    { code: "2-1-3", prob: 0.05, odds: 25.0, ev: 1.25 },
+  ];
+  const dutch = allocateStake(items, 3000, { mode: "dutch", unit: 100, exclusive: true });
+  assert.equal(dutch.totalStake, 3000);
+  assert.equal(dutch.unallocated, 0);
+  assert.equal(dutch.selectedCount, 3);
+  assert.equal(dutch.skippedCount, 0);
+  assert.ok(Math.abs(dutch.syntheticOdds - 1 / (1 / 5 + 1 / 10 + 1 / 25)) < 1e-12);
+  assert.ok(Math.abs(dutch.hitProb - 0.42) < 1e-12);
+  // Lower odds receives larger stake so payouts are tightly equalized.
+  assert.ok(dutch.allocations[0].stake > dutch.allocations[1].stake);
+  assert.ok(dutch.allocations[1].stake > dutch.allocations[2].stake);
+  assert.ok(dutch.minPayout >= 8000);
+
+  // Equal mode distributes identical multiples of 100 yen and reports remainder.
+  const eq = allocateStake(items, 1000, { mode: "equal", unit: 100 });
+  assert.equal(eq.totalStake, 900);
+  assert.equal(eq.unallocated, 100);
+  assert.deepEqual(eq.allocations.map(a => a.stake), [300, 300, 300]);
+
+  // Budget smaller than N * 100 truncates cleanly to affordable top tickets.
+  const tiny = allocateStake(items, 200, { mode: "dutch", unit: 100, exclusive: false });
+  assert.equal(tiny.selectedCount, 2);
+  assert.equal(tiny.skippedCount, 1);
+  assert.equal(tiny.totalStake, 200);
+  assert.equal(tiny.hitProb, null);
+
+  // Large budget finishes with exact budget usage and no loop blowup.
+  const large = allocateStake(items, 500000, { mode: "dutch", unit: 100 });
+  assert.equal(large.totalStake, 500000);
+
+  // Memo formatting for both 3連単 and ワイド.
+  const memo = formatAllocationCopyMemo(dutch, { title: "2026-12-27 中山11R 3連単EV 資金配分" });
+  assert.match(memo, /払戻均等 計3,000円 \/ 3点 \/ 合成2\.94倍/);
+  assert.match(memo, /1-2-3/);
+
+  const wideAlloc = allocateStake([{ code: "1-2", prob: 0.4, odds: 2.5, oddsMax: 3.1, ev: 1.0 }], 1000, { exclusive: false });
+  const wideMemo = formatAllocationCopyMemo(wideAlloc, { title: "ワイド", wide: true });
+  assert.match(wideMemo, /2\.5〜3\.1倍 → 払戻下限2,500円/);
 });

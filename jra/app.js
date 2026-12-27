@@ -2,16 +2,19 @@ import { mergeResults, previousResults } from "./live-results.mjs?v=1";
 import { publicRevision } from "./public-version.mjs?v=1";
 import { quotedTickets } from "./ticket-index.mjs?v=20261219-3";
 import {
+  allocateStake,
   buildExactFormations,
+  computeWideProbs,
   decodeRaceAutoOdds,
   fetchJraOddsIndex,
   fetchJraRaceOdds,
+  formatAllocationCopyMemo,
   formatFormationCopyMemo,
   isOlderFeed,
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
   rankWideEv,
-} from "./live-odds.mjs?v=20261227-3";
+} from "./live-odds.mjs?v=20261227-4";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261227-2";
@@ -124,10 +127,14 @@ const appState = {
   ticketLimit: 15,
   ticketEvFilter: "all",
   secondaryTicket: "quinella",
+  secondaryAxis: "all",
   showWeightGrid: false,
   evLimit: 60,
   evOnlyPlus: false,
   evViewMode: "formation",
+  allocBudget: 3000,
+  allocMode: "dutch",
+  allocCount: "10",
 };
 
 function jraOverrideKey(ar = appState.activeRace) {
@@ -1038,9 +1045,13 @@ async function refreshJraOdds({ force = false, silent = true } = {}) {
     if (lastJraSim && appState.view === "race" && appState.activeRace?.race?.rid === targetRid) {
       renderJraEvFormationCard(lastJraSim);
       // Rebuilding the grid would remove the field being typed in. focusout flushes new odds.
-      if (!document.activeElement?.matches("#race-trifecta-grid input")) {
-        renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
-      } else if (jraOddsDetailCache.get(targetRid)?.detail !== shownDetail) {
+      const typingTri = Boolean(document.activeElement?.matches("#race-trifecta-grid input"));
+      const typingSec = Boolean(document.activeElement?.matches("#race-secondary-grid input"));
+      const wantSec = appState.secondaryTicket === "wide" && !typingSec;
+      if (!typingTri || wantSec) {
+        renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: !typingTri, secondary: wantSec });
+      }
+      if ((typingTri || (appState.secondaryTicket === "wide" && typingSec)) && jraOddsDetailCache.get(targetRid)?.detail !== shownDetail) {
         viewDirty.race = true;
       }
     }
@@ -1122,6 +1133,7 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   if (!sim?.race || !sim?.pred?.trifecta?.length || !ar) {
     card.hidden = true;
     lastEvFormationState = null;
+    renderJraAllocationPanel(null);
     clearJraOddsPoll();
     return;
   }
@@ -1200,7 +1212,11 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   if (ranked.items.length === 0) {
     const emptyMsg = ranked.totalWithOdds > 0 && appState.evOnlyPlus
       ? `オッズ取得済みの ${ranked.totalWithOdds.toLocaleString()}通りの中に EV ≥ 1.0 の買い目がありません（「EV ≥ 1.0のみ」を解除すると上位${limit}通りを確認できます）。`
-      : wide && autoMeta ? "3連単オッズがそろっていないため、ワイドの推定を出せません。" : info.message;
+      : wide && autoMeta
+        ? (official
+          ? "的中確率2%以上の公式ワイド対象組がありません。"
+          : "3連単オッズがそろっていないため、ワイドの推定を出せません。")
+        : info.message;
     bodyEl.innerHTML = `<div class="ev-form-empty">${esc(emptyMsg)}</div>`;
   } else if (wide || appState.evViewMode === "list") {
     const pillFor = u => `<span class="waku-pill ev-form-pill w${wakuByU.get(u) || 1}">${u}</span>`;
@@ -1268,8 +1284,94 @@ function renderJraEvFormationCard(sim = lastJraSim) {
     if (opened.size) bodyEl.querySelectorAll("details").forEach((d, i) => { d.open = opened.has(blocks[i].display); });
   }
 
+  renderJraAllocationPanel(lastEvFormationState);
   card.hidden = false;
   scheduleJraOddsPoll(autoMeta);
+}
+
+let lastAllocResult = null;
+
+function renderJraAllocationPanel(st = lastEvFormationState) {
+  const panel = document.getElementById("jra-alloc-panel");
+  const metaEl = document.getElementById("jra-alloc-summary-meta");
+  const statsEl = document.getElementById("jra-alloc-stats");
+  const rowsEl = document.getElementById("jra-alloc-rows");
+  const copyBtn = document.getElementById("jra-alloc-copy-btn");
+  if (!panel || !statsEl || !rowsEl) return;
+
+  const items = st?.ranked?.items || [];
+  if (!items.length) {
+    panel.hidden = true;
+    panel.open = false;
+    statsEl.replaceChildren();
+    rowsEl.replaceChildren();
+    lastAllocResult = null;
+    if (copyBtn) copyBtn.disabled = true;
+    return;
+  }
+
+  panel.hidden = false;
+  const maxN = appState.allocCount === "all" ? items.length : Math.min(items.length, Number(appState.allocCount) || 10);
+  const sliced = items.slice(0, maxN);
+  const alloc = allocateStake(sliced, appState.allocBudget, {
+    mode: appState.allocMode,
+    unit: 100,
+    exclusive: !st.wide,
+  });
+  lastAllocResult = { alloc, st };
+
+  if (metaEl) {
+    const syn = alloc.syntheticOdds != null ? `合成 ${alloc.syntheticOdds.toFixed(2)}倍` : "";
+    metaEl.textContent = alloc.selectedCount
+      ? `上位${alloc.selectedCount}点 · 予算${alloc.budget.toLocaleString("ja-JP")}円${syn ? " · " + syn : ""}`
+      : "予算100円以上で試算";
+  }
+
+  if (!panel.open) {
+    statsEl.replaceChildren();
+    rowsEl.replaceChildren();
+    if (copyBtn) copyBtn.disabled = true;
+    return;
+  }
+
+  if (copyBtn) copyBtn.disabled = alloc.allocations.length === 0;
+  if (!alloc.allocations.length) {
+    statsEl.innerHTML = "";
+    rowsEl.innerHTML = `<div class="ev-form-empty">予算を100円以上に設定すると配分を試算します。</div>`;
+    return;
+  }
+
+  const payRange = alloc.minPayout === alloc.maxPayout
+    ? `${alloc.minPayout.toLocaleString("ja-JP")}円`
+    : `${alloc.minPayout.toLocaleString("ja-JP")}〜${alloc.maxPayout.toLocaleString("ja-JP")}円`;
+  const chips = [
+    `<span class="meta-chip">投資計 <strong>${alloc.totalStake.toLocaleString("ja-JP")}円</strong>（${alloc.selectedCount}点${alloc.skippedCount ? ` / 予算都合で${alloc.skippedCount}点除外` : ""}）</span>`,
+    alloc.syntheticOdds != null ? `<span class="meta-chip">合成オッズ <strong>${alloc.syntheticOdds.toFixed(2)}倍</strong></span>` : "",
+    `<span class="meta-chip">${st.wide ? "払戻下限目安" : "的中時払戻"} <strong>${payRange}</strong></span>`,
+    alloc.hitProb != null ? `<span class="meta-chip">合計確率 <strong>${(alloc.hitProb * 100).toFixed(2)}%</strong></span>` : "",
+    `<span class="meta-chip">計算EV <strong>${alloc.expectedRoi.toFixed(2)}</strong></span>`,
+  ].filter(Boolean);
+  if (alloc.unallocated > 0) {
+    chips.push(`<span class="meta-chip">端数残 ${alloc.unallocated.toLocaleString("ja-JP")}円</span>`);
+  }
+  statsEl.innerHTML = chips.join("");
+
+  rowsEl.innerHTML = alloc.allocations.map(a => {
+    const oddsTxt = st.wide && a.oddsMax > a.odds
+      ? `${formatDecimalOdds(a.odds)}〜${formatDecimalOdds(a.oddsMax)}倍`
+      : `${formatDecimalOdds(a.odds)}倍`;
+    return `
+      <div class="alloc-row">
+        <div class="alloc-row-left">
+          <strong class="mono">${esc(a.code)}</strong>
+          <span class="ev-ticket-sub">${oddsTxt} · EV ${a.ev.toFixed(2)}</span>
+        </div>
+        <div class="alloc-row-right">
+          <span class="alloc-stake">${a.stake.toLocaleString("ja-JP")}円</span>
+          <span class="alloc-pay">${st.wide ? "下限" : "払戻"}${a.payout.toLocaleString("ja-JP")}円</span>
+        </div>
+      </div>`;
+  }).join("");
 }
 
 let lastFeedRevisionCheck = 0;
@@ -1386,7 +1488,9 @@ function applyLatestWeights() {
     if (next.odds_at !== ar.race.odds_at) {
       // Only the win odds are new, so the race header and the open controls can stay.
       ar.race = next;
+      clearJraBoardCache();
       renderRaceSimulation();
+      renderJraCompareBoard();
       showToast("単勝オッズを更新しました");
     } else if (next.fetched_at !== ar.race.fetched_at) {
       ar.race.fetched_at = next.fetched_at;
@@ -1469,7 +1573,10 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
     appState.ticketOdds.clear();
     loadJraOverrides(appState.activeRace);
     appState.trifectaHead = "all";
+    appState.secondaryAxis = "all";
     appState.ticketEvFilter = "all";
+    const allocPanel = document.getElementById("jra-alloc-panel");
+    if (allocPanel) allocPanel.open = false;
     document.querySelectorAll("[data-jra-ev-filter]").forEach(b => {
       const act = b.dataset.jraEvFilter === "all";
       b.classList.toggle("is-active", act);
@@ -1480,7 +1587,7 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
   document.getElementById("sim-cond-select").value = appState.simCond;
   document.getElementById("quick-override-panel").hidden = false;
 
-  // Populate trifecta head filter
+  // Populate trifecta head filter & secondary axis filter
   const headSel = document.getElementById("trifecta-head-filter");
   headSel.innerHTML = `<option value="all">全馬頭（TOP${appState.ticketLimit}）</option>` +
     race.horses.map(h => `<option value="${h.u}">1着 ${h.u}番 ${esc(h.name)}</option>`).join("");
@@ -1488,6 +1595,17 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
     headSel.value = String(appState.trifectaHead);
   } else {
     appState.trifectaHead = "all";
+  }
+
+  const axisSel = document.getElementById("secondary-axis-filter");
+  if (axisSel) {
+    axisSel.innerHTML = `<option value="all">全馬（TOP12）</option>` +
+      race.horses.map(h => `<option value="${h.u}">軸 ${h.u}番 ${esc(h.name)}</option>`).join("");
+    if (sameRace && [...axisSel.options].some(o => o.value === String(appState.secondaryAxis))) {
+      axisSel.value = String(appState.secondaryAxis);
+    } else {
+      appState.secondaryAxis = "all";
+    }
   }
 
   // Race summary bar (with Official JRA Live Cushion Value, Turf/Dirt Moisture %, Rail Course & Rain Note!)
@@ -1763,13 +1881,13 @@ function reorderRunnerTable(sim) {
 }
 
 function renderRunnerTable(sim) {
-  const { rows, eliteEloCut, maxWin } = sim;
+  const { rows, eliteEloCut, maxWin, isMarketMode } = sim;
   const displayRows = sortedJraRows(rows);
   const markHtml = r => {
-    if (r === 1) return `<span class="ai-mark mk-1" title="AI本命">◎</span>`;
-    if (r === 2) return `<span class="ai-mark mk-2" title="AI対抗">○</span>`;
-    if (r === 3) return `<span class="ai-mark mk-3" title="AI単穴">▲</span>`;
-    if (r <= 5) return `<span class="ai-mark mk-4" title="AI連下">${r === 4 ? "△" : "☆"}</span>`;
+    if (r === 1) return `<span class="ai-mark mk-1" title="本命">◎</span>`;
+    if (r === 2) return `<span class="ai-mark mk-2" title="対抗">○</span>`;
+    if (r === 3) return `<span class="ai-mark mk-3" title="単穴">▲</span>`;
+    if (r <= 5) return `<span class="ai-mark mk-4" title="連下">${r === 4 ? "△" : "☆"}</span>`;
     return `<span class="mono" style="color:var(--ink-3);font-size:11.5px;">${r}</span>`;
   };
 
@@ -1780,7 +1898,7 @@ function renderRunnerTable(sim) {
           <th>印</th>
           <th>馬番</th>
           <th>馬名 / 脚質・Elo / 騎手・血統・近走(地方/海外含)</th>
-          <th class="r">AI 1着率</th>
+          <th class="r">${isMarketMode ? "1着率（オッズ込み）" : "AI 1着率"}</th>
           <th class="r">連対率</th>
           <th class="r">複勝率</th>
           <th class="r">理論単勝</th>
@@ -1810,6 +1928,10 @@ function renderRunnerTable(sim) {
                 const prefix = idx === 0 ? "前" : (idx === 1 ? "2" : "3");
                 return `<span class="run-chip ${finCls}" title="${esc(rn.d)} ${esc(rn.v)} ${esc(rn.nm)} (${esc(rn.gr)}) ${rn.f ?? "-"}着/${rn.n}頭">${prefix}:${rn.f ?? "-"}着 <span class="${isNar ? "run-chip-nar" : ""}">${esc(rn.v)}</span>${rn.dist || ""}${esc(rn.sf || "")}${esc(grTag)}${l3Tag}</span>`;
               }).join("")}</div>`
+            : "";
+
+          const altSubHtml = r.altWinP != null
+            ? `<span class="prob-alt-sub${isMarketMode && r.altWinP >= r.winP * 1.25 && r.altRank <= 5 ? " is-ai-higher" : ""}" title="${isMarketMode ? "AIだけ(v3)の参考順位・勝率" : "オッズ込みの参考順位・勝率"}">${r.altLabel} ${r.altRank}位 ${(r.altWinP * 100).toFixed(1)}%</span>`
             : "";
 
           return `
@@ -1843,6 +1965,7 @@ function renderRunnerTable(sim) {
                   <div class="prob-bar-track"><div class="prob-bar-fill" style="width:${(r.winP / maxWin * 100).toFixed(0)}%;"></div></div>
                   <strong>${(r.winP * 100).toFixed(1)}%</strong>
                 </div>
+                ${altSubHtml}
               </td>
               <td class="r num">${(r.t2P * 100).toFixed(1)}%</td>
               <td class="r num">${(r.t3P * 100).toFixed(1)}%</td>
@@ -1999,6 +2122,16 @@ function renderRaceSimulation() {
   const rankOf = new Map();
   rankedIdx.forEach((idx, r) => rankOf.set(idx, r + 1));
 
+  const isMarketMode = Boolean(pred.market);
+  const altWinArr = market ? (isMarketMode ? model.win : market.win) : null;
+  const altRankOf = new Map();
+  if (altWinArr) {
+    race.horses.map((_, i) => i)
+      .sort((a, b) => altWinArr[b] - altWinArr[a])
+      .forEach((idx, r) => altRankOf.set(idx, r + 1));
+  }
+  const altLabel = isMarketMode ? "AI" : "混";
+
   // Identify top-3 Elo cutoff for badge highlight
   const elosAll = race.horses.map(h => (h.snap?.h?.[0] > 0 && h.snap.h.length > 16) ? Math.round(1500 + h.snap.h[16] * 100) : null);
   const sortedElos = elosAll.filter(v => v != null).sort((a, b) => b - a);
@@ -2008,6 +2141,8 @@ function renderRaceSimulation() {
     const winP = pred.win[i];
     const t2P = pred.top2[i];
     const t3P = pred.top3[i];
+    const altWinP = altWinArr ? altWinArr[i] : null;
+    const altRank = altWinArr ? altRankOf.get(i) : null;
     const hasManualOdds = appState.oddsOverrides.has(h.u);
     const liveOdds = hasManualOdds ? appState.oddsOverrides.get(h.u) : h.odds;
     const ev = liveOdds != null && liveOdds > 0 ? winP * liveOdds * 100 : null;
@@ -2018,11 +2153,14 @@ function renderRaceSimulation() {
     const elo = elosAll[i];
     const peakSp = (h.snap?.h?.[0] > 0 && h.snap.h.length > 20) ? Number(h.snap.h[20]) : null;
     const bounceG = (h.snap?.tr && h.snap.tr.length > 9) ? Number(h.snap.tr[9]) : 0;
-    return { h, i, rank: rankOf.get(i), winP, t2P, t3P, liveOdds, hasManualOdds, ev, topFactors: sortedF.slice(0, 2), hw, hwd, hasManualWt, elo, peakSp, bounceG };
+    return {
+      h, i, rank: rankOf.get(i), winP, t2P, t3P, altWinP, altRank, altLabel,
+      liveOdds, hasManualOdds, ev, topFactors: sortedF.slice(0, 2), hw, hwd, hasManualWt, elo, peakSp, bounceG,
+    };
   });
 
   const maxWin = Math.max(0.05, ...rows.map(r => r.winP));
-  lastJraSim = { race, jyo, isPreset: ar.isPreset, biases, pred, rows, eliteEloCut, maxWin, hwCount, hwTotal };
+  lastJraSim = { race, jyo, isPreset: ar.isPreset, biases, pred, rows, eliteEloCut, maxWin, hwCount, hwTotal, isMarketMode };
   viewDirty.race = false;
 
   const summary = document.getElementById("race-forecast-summary");
@@ -2300,6 +2438,8 @@ function filterSurvivingRows(horses, source, lateScratched) {
   return { rows, scale: renormalized ? (1 / mass) : 1, renormalized };
 }
 
+let lastSecondaryState = null;
+
 function updateJraEvFilterBadges(sim = lastJraSim) {
   const ticketOdds = appState.ticketOdds;
   const clearBtn = document.getElementById("jra-clear-ev-btn");
@@ -2311,7 +2451,7 @@ function updateJraEvFilterBadges(sim = lastJraSim) {
   let plus = 0;
   if (sim?.race && sim?.pred) {
     if (auto3tMap) {
-      if (lastEvFormationState?.race === sim.race && !debouncedEvFormation.isPending()) {
+      if (lastEvFormationState?.race === sim.race && !lastEvFormationState.wide && !debouncedEvFormation.isPending()) {
         entered = lastEvFormationState.ranked.totalWithOdds;
         plus = lastEvFormationState.ranked.plusCount;
       } else {
@@ -2348,18 +2488,21 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
   const ticketOdds = appState.ticketOdds;
   const auto = activeJraAutoOdds();
   const auto3tMap = auto?.map ?? null;
+  const autoWideMap = auto?.wide?.map ?? null;
   const lateScratched = auto?.meta?.lateScratched || [];
   const limit = JRA_TICKET_LIMITS.includes(appState.ticketLimit) ? appState.ticketLimit : 15;
 
   const renderTicketItem = ({ code, prob, key }) => {
     const manualOdds = ticketOdds.get(key);
-    const autoOdds = manualOdds == null && key.startsWith("3t:") ? auto3tMap?.get(code) : null;
+    const autoOdds = manualOdds == null
+      ? (key.startsWith("3t:") ? auto3tMap?.get(code) : (key.startsWith("w:") ? autoWideMap?.get(code)?.[0] : null))
+      : null;
     const effOdds = manualOdds != null ? manualOdds : autoOdds;
     const evMult = effOdds != null ? prob * effOdds : null;
     const evCls = evMult == null ? "" : (evMult >= 1.0 ? "is-up" : "is-down");
     const pill = manualOdds != null
       ? srcPill("manual", "手", "手入力オッズ")
-      : (autoOdds != null ? srcPill("api", "4分前", "締切4分前公式オッズ") : "");
+      : (autoOdds != null ? srcPill("api", "4分前", key.startsWith("w:") ? "締切4分前の公式ワイド下限オッズ" : "締切4分前公式オッズ") : "");
     const placeholder = autoOdds != null ? autoOdds.toFixed(1) : "実オッズ";
     return `
       <div class="combo-item has-ev">
@@ -2448,25 +2591,38 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
   }
 
   if (secondary) {
-    // Secondary market (馬連/馬単/3連複) stays independent from the 3連単 EV filter.
+    // Secondary market (馬連/ワイド/馬単/3連複) stays independent from the 3連単 EV filter.
+    const axisNum = appState.secondaryAxis === "all" ? null : Number(appState.secondaryAxis);
     let secList;
     if (appState.secondaryTicket === "quinella") {
       const surv = filterSurvivingRows(horses, pred.quinella, lateScratched);
-      secList = surv.rows.slice(0, 12).map(([a, b, p]) => {
+      const matched = axisNum === null ? surv.rows : surv.rows.filter(([a, b]) => horses[a].u === axisNum || horses[b].u === axisNum);
+      secList = matched.slice(0, 12).map(([a, b, p]) => {
         const ua = horses[a].u;
         const ub = horses[b].u;
         const code = ua < ub ? `${ua}-${ub}` : `${ub}-${ua}`;
         return { code, prob: p * surv.scale, key: `q:${code}` };
       });
+    } else if (appState.secondaryTicket === "wide") {
+      const wide = computeWideProbs(horses, pred.trifecta, { scratched: lateScratched });
+      const matched = axisNum === null ? wide.rows : wide.rows.filter(([a, b]) => horses[a].u === axisNum || horses[b].u === axisNum);
+      secList = matched.slice(0, 12).map(([a, b, p]) => {
+        const ua = horses[a].u;
+        const ub = horses[b].u;
+        const code = ua < ub ? `${ua}-${ub}` : `${ub}-${ua}`;
+        return { code, prob: p, key: `w:${code}` };
+      });
     } else if (appState.secondaryTicket === "exacta") {
       const surv = filterSurvivingRows(horses, pred.exacta, lateScratched);
-      secList = surv.rows.slice(0, 12).map(([a, b, p]) => {
+      const matched = axisNum === null ? surv.rows : surv.rows.filter(([a, b]) => horses[a].u === axisNum || horses[b].u === axisNum);
+      secList = matched.slice(0, 12).map(([a, b, p]) => {
         const code = `${horses[a].u}→${horses[b].u}`;
         return { code, prob: p * surv.scale, key: `ex:${code}` };
       });
     } else {
       const surv = filterSurvivingRows(horses, pred.trio, lateScratched);
-      secList = surv.rows.slice(0, 12).map(([a, b, c, p]) => {
+      const matched = axisNum === null ? surv.rows : surv.rows.filter(([a, b, c]) => horses[a].u === axisNum || horses[b].u === axisNum || horses[c].u === axisNum);
+      secList = matched.slice(0, 12).map(([a, b, c, p]) => {
         let u1 = horses[a].u, u2 = horses[b].u, u3 = horses[c].u;
         if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
         if (u2 > u3) { const t = u2; u2 = u3; u3 = t; }
@@ -2475,6 +2631,10 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
         return { code, prob: p * surv.scale, key: `3f:${code}` };
       });
     }
+    const ar = appState.activeRace;
+    lastSecondaryState = { kind: appState.secondaryTicket, axisNum, items: secList, race, jyo: ar?.jyo, date: ar?.date };
+    const secCopyBtn = document.getElementById("jra-secondary-copy-btn");
+    if (secCopyBtn) secCopyBtn.disabled = secList.length === 0;
     document.getElementById("race-secondary-grid").innerHTML = secList.length
       ? secList.map(renderTicketItem).join("")
       : `<div class="section-sub" style="margin:0;grid-column:1/-1;">該当する買い目がありません</div>`;
@@ -3101,7 +3261,8 @@ function readInitialUrl() {
   if (sr && sireByName.has(sr)) appState.sireName = sr;
   if (cd && COND_CODE[cd] !== undefined) appState.cond = cd;
   if (["std", "nige", "senko", "sashi", "oikomi"].includes(st)) appState.style = st;
-  if (["std", "debut", "hot", "slump"].includes(fm)) appState.form = fm;
+  if (["std", "debut", "hot", "cold"].includes(fm)) appState.form = fm;
+  else if (fm === "slump") appState.form = "cold";
   if ([8, 10, 12, 14, 16, 18].includes(fs)) appState.fieldSize = fs;
 
   const view = p.get("view");
@@ -3543,6 +3704,66 @@ async function init() {
       slot.innerHTML = renderEvBlockDetailHtml(blk, lastEvFormationState.wakuByU);
     }, true);
 
+    // Stake allocation / dutching simulator controls (lazily rendered when open)
+    const syncAllocBudgetButtons = val => {
+      document.querySelectorAll("[data-alloc-budget]").forEach(b => {
+        const act = Number(b.dataset.allocBudget) === val;
+        b.classList.toggle("is-active", act);
+        b.setAttribute("aria-pressed", String(act));
+      });
+    };
+    document.getElementById("jra-alloc-panel")?.addEventListener("toggle", () => {
+      renderJraAllocationPanel();
+    });
+    document.getElementById("jra-alloc-budget")?.addEventListener("input", e => {
+      const val = Number(e.target.value);
+      if (Number.isFinite(val) && val >= 0) {
+        appState.allocBudget = Math.min(1000000, Math.floor(val / 100) * 100);
+        syncAllocBudgetButtons(appState.allocBudget);
+        renderJraAllocationPanel();
+      }
+    });
+    document.querySelectorAll("[data-alloc-budget]").forEach(btn => {
+      btn.onclick = () => {
+        const val = Number(btn.dataset.allocBudget);
+        if (!Number.isFinite(val) || val < 100) return;
+        appState.allocBudget = val;
+        const inp = document.getElementById("jra-alloc-budget");
+        if (inp) inp.value = String(val);
+        syncAllocBudgetButtons(val);
+        renderJraAllocationPanel();
+      };
+    });
+    document.querySelectorAll("[data-alloc-mode]").forEach(btn => {
+      btn.onclick = () => {
+        appState.allocMode = btn.dataset.allocMode === "equal" ? "equal" : "dutch";
+        document.querySelectorAll("[data-alloc-mode]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
+        renderJraAllocationPanel();
+      };
+    });
+    document.getElementById("jra-alloc-count")?.addEventListener("change", e => {
+      appState.allocCount = e.target.value || "10";
+      renderJraAllocationPanel();
+    });
+    document.getElementById("jra-alloc-copy-btn")?.addEventListener("click", async () => {
+      if (!lastAllocResult?.alloc?.allocations?.length) return;
+      const { alloc, st } = lastAllocResult;
+      const jyoName = JYO_NAMES[st.jyo] || st.jyo;
+      const kind = st.wide ? "ワイド" : "3連単EV";
+      const title = `${st.date} ${jyoName}${st.race.rno}R ${kind} 資金配分`;
+      const text = formatAllocationCopyMemo(alloc, { title, wide: st.wide });
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`資金配分メモ（${alloc.selectedCount}点・計${alloc.totalStake.toLocaleString("ja-JP")}円）をコピーしました`);
+      } catch {
+        showToast("クリップボードへのコピーに失敗しました");
+      }
+    });
+
     // View 2 controls
     document.getElementById("sim-cond-select").onchange = e => {
       appState.simCond = e.target.value;
@@ -3601,7 +3822,7 @@ async function init() {
       btn.onclick = () => {
         appState.ticketEvFilter = btn.dataset.jraEvFilter;
         document.querySelectorAll("[data-jra-ev-filter]").forEach(b => {
-          const act = b === btn;
+          const act = b.dataset.jraEvFilter === appState.ticketEvFilter;
           b.classList.toggle("is-active", act);
           b.setAttribute("aria-pressed", String(act));
         });
@@ -3636,6 +3857,34 @@ async function init() {
         });
         if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: false, secondary: true });
       };
+    });
+    document.getElementById("secondary-axis-filter")?.addEventListener("change", e => {
+      appState.secondaryAxis = e.target.value || "all";
+      if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: false, secondary: true });
+    });
+    document.getElementById("jra-secondary-copy-btn")?.addEventListener("click", async () => {
+      const st = lastSecondaryState;
+      if (!st?.items?.length) return;
+      const kindMap = { quinella: "馬連", wide: "ワイド", exacta: "馬単", trio: "3連複" };
+      const kindLbl = kindMap[st.kind] || st.kind;
+      const jyoName = JYO_NAMES[st.jyo] || st.jyo || "";
+      const axisLbl = st.axisNum != null ? `（軸${st.axisNum}番）` : "";
+      const header = `${st.date || ""} ${jyoName}${st.race?.rno ?? ""}R ${kindLbl} 理論確率TOP${st.items.length}${axisLbl}`.trim();
+      const autoWide = activeJraAutoOdds()?.wide?.map;
+      const lines = [header, ...st.items.map(it => {
+        const man = appState.ticketOdds.get(it.key);
+        const autoW = it.key.startsWith("w:") ? autoWide?.get(it.code) : null;
+        const oddsPart = man != null
+          ? ` / 実オッズ${formatDecimalOdds(man)}倍 EV ${(it.prob * man).toFixed(2)}`
+          : (autoW ? ` / 4分前${formatDecimalOdds(autoW[0])}〜${formatDecimalOdds(autoW[1])}倍 EV ${(it.prob * autoW[0]).toFixed(2)}` : "");
+        return `${it.code}  ${(it.prob * 100).toFixed(2)}%（理論${formatOdds(it.prob)}倍${oddsPart}）`;
+      })];
+      try {
+        await navigator.clipboard.writeText(lines.join("\n"));
+        showToast(`${kindLbl} ${st.items.length}点をコピーしました`);
+      } catch {
+        showToast("クリップボードへのコピーに失敗しました");
+      }
     });
 
     const raceTableWrap = document.getElementById("race-table-wrap");
@@ -3678,10 +3927,13 @@ async function init() {
         box?.classList.toggle("has-value", evMult >= 1.0);
       } else {
         appState.ticketOdds.delete(key);
-        const autoOdds = key.startsWith("3t:") ? activeJraAutoOdds()?.map?.get(key.slice(3)) : null;
+        const auto = activeJraAutoOdds();
+        const autoOdds = key.startsWith("3t:")
+          ? auto?.map?.get(key.slice(3))
+          : (key.startsWith("w:") ? auto?.wide?.map?.get(key.slice(2))?.[0] : null);
         if (autoOdds != null) {
           const evMult = prob * autoOdds;
-          if (slot) slot.innerHTML = srcPill("api", "4分前", "締切4分前公式オッズ");
+          if (slot) slot.innerHTML = srcPill("api", "4分前", key.startsWith("w:") ? "締切4分前の公式ワイド下限オッズ" : "締切4分前公式オッズ");
           if (out) {
             out.textContent = `EV ${evMult.toFixed(2)}`;
             out.className = `num ${evMult >= 1.0 ? "is-up" : "is-down"}`;

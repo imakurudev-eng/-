@@ -7,7 +7,7 @@
   <link rel="modulepreload" href="./live-weights.mjs?v=20261227-2" />
   <link rel="modulepreload" href="./market-blend.mjs?v=20261227-2" />
   <link rel="modulepreload" href="./public-version.mjs?v=1" />
-  <link rel="modulepreload" href="./live-odds.mjs?v=20261227-3" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261227-4" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
   <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
   <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
@@ -25,7 +25,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261227-2" />
+  <link rel="stylesheet" href="./style.css?v=20261227-3" />
 </head>
 <body>
   <header class="site-header">
@@ -395,7 +395,42 @@
 
           <div id="jra-ev-summary-bar" class="ev-form-summary-bar num" hidden></div>
           <div id="jra-ev-body" class="ev-form-body num"></div>
-          <p class="ev-formation-note">※ モデル予測確率 × 締切約4分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得オッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。「ワイド」は公式のワイドオッズを使い、取れなかったレースだけ3連単オッズからの推定になります（「推定」と表示）。買う前に実際のオッズを確認してください。</p>
+          <details id="jra-alloc-panel" class="alloc-panel" hidden>
+            <summary class="alloc-summary">
+              <span>資金配分シミュレーター（払戻均等・均等買い）</span>
+              <span id="jra-alloc-summary-meta" class="section-sub num"></span>
+            </summary>
+            <div class="alloc-body">
+              <div class="alloc-controls">
+                <label class="alloc-budget-label">予算
+                  <input type="number" id="jra-alloc-budget" class="mini-select num alloc-budget-input" min="100" max="1000000" step="100" value="3000" inputmode="numeric" aria-label="予算（円）" />
+                  <span>円</span>
+                </label>
+                <div class="quick-chips alloc-budget-presets" role="group" aria-label="予算クイック選択">
+                  <button type="button" class="chip-btn" data-alloc-budget="1000">1,000円</button>
+                  <button type="button" class="chip-btn is-active" data-alloc-budget="3000" aria-pressed="true">3,000円</button>
+                  <button type="button" class="chip-btn" data-alloc-budget="5000">5,000円</button>
+                  <button type="button" class="chip-btn" data-alloc-budget="10000">10,000円</button>
+                </div>
+                <div class="seg-tabs" role="group" aria-label="配分方式">
+                  <button type="button" class="seg-btn is-active" data-alloc-mode="dutch" aria-pressed="true">払戻均等</button>
+                  <button type="button" class="seg-btn" data-alloc-mode="equal" aria-pressed="false">均等買い</button>
+                </div>
+                <label class="alloc-count-label">対象
+                  <select id="jra-alloc-count" class="mini-select" aria-label="資金配分の対象点数">
+                    <option value="5">上位5点</option>
+                    <option value="10" selected>上位10点</option>
+                    <option value="15">上位15点</option>
+                    <option value="all">表示全点</option>
+                  </select>
+                </label>
+                <button type="button" id="jra-alloc-copy-btn" class="chip-btn" disabled>配分メモコピー</button>
+              </div>
+              <div id="jra-alloc-stats" class="ev-form-summary-bar num"></div>
+              <div id="jra-alloc-rows" class="alloc-rows num"></div>
+            </div>
+          </details>
+          <p class="ev-formation-note">※ モデル予測確率 × 締切約4分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得した締切4分前3連単・ワイドオッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。「ワイド」は公式のワイドオッズを使い、取れなかったレースだけ3連単オッズからの推定になります（「推定」と表示）。買う前に実際のオッズを確認してください。</p>
         </section>
 
         <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・ペース・波乱警戒ポイント" hidden></section>
@@ -417,7 +452,7 @@
           <div id="race-table-wrap" class="table-wrap" role="region" aria-label="全出走馬の予測確率と期待値" tabindex="0"></div>
         </div>
 
-        <!-- Tickets Grid (3連単 / 馬単 / 馬連 / 3連複) -->
+        <!-- Tickets Grid (3連単 / 馬連 / ワイド / 馬単 / 3連複) -->
         <div class="race-results-grid" style="margin-top:16px;">
           <div class="card card-pad">
             <div class="section-heading">
@@ -443,12 +478,19 @@
 
           <div class="card card-pad">
             <div class="section-heading">
-              <h2>馬連・馬単・3連複 理論確率</h2>
+              <h2>馬連・ワイド・馬単・3連複 理論確率</h2>
               <div class="seg-tabs" role="group" aria-label="券種切替">
                 <button type="button" class="seg-btn is-active" data-ticket="quinella" aria-pressed="true">馬連</button>
+                <button type="button" class="seg-btn" data-ticket="wide" aria-pressed="false">ワイド</button>
                 <button type="button" class="seg-btn" data-ticket="exacta" aria-pressed="false">馬単</button>
                 <button type="button" class="seg-btn" data-ticket="trio" aria-pressed="false">3連複</button>
               </div>
+            </div>
+            <div class="secondary-toolbar">
+              <select id="secondary-axis-filter" class="mini-select" aria-label="軸馬で絞り込む">
+                <option value="all">全馬（TOP12）</option>
+              </select>
+              <button type="button" id="jra-secondary-copy-btn" class="chip-btn">買い目コピー</button>
             </div>
             <div id="race-secondary-grid" class="combo-grid num"></div>
           </div>
@@ -571,6 +613,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261227-5"></script>
+  <script type="module" src="./app.js?v=20261227-6"></script>
 </body>
 </html>

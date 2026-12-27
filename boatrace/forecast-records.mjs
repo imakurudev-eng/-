@@ -299,6 +299,76 @@ function renderModes(rows, totals) {
   add(parent, "p", "各行の対象レースが異なるため、的中率の差には出走条件の違いも含まれます。");
 }
 
+export function aggregateBlendComparison(selected) {
+  const matched = (selected || []).filter(d => d?.blend_compare?.blend?.recorded > 0);
+  if (!matched.length) {
+    return {
+      days: 0,
+      withOdds: 0,
+      v3: aggregate([]),
+      blend: aggregate([]),
+      settled: { days: 0, v3: aggregate([]), blend: aggregate([]) },
+    };
+  }
+  const v3 = aggregate(matched.map(d => d.blend_compare.v3 || {}));
+  const blend = aggregate(matched.map(d => d.blend_compare.blend || {}));
+  const withOdds = matched.reduce((s, d) => s + (d.blend_compare.with_odds ?? 0), 0);
+  const settledDays = matched.filter(d => {
+    const b = d.blend_compare.blend || {};
+    return b.graded > 0 && (b.pending ?? 0) === 0 && (b.missing_pay ?? 0) === 0;
+  });
+  return {
+    days: matched.length,
+    withOdds,
+    v3,
+    blend,
+    settled: {
+      days: settledDays.length,
+      v3: aggregate(settledDays.map(d => d.blend_compare.v3 || {})),
+      blend: aggregate(settledDays.map(d => d.blend_compare.blend || {})),
+    },
+  };
+}
+
+function renderBlendComparison(selected) {
+  const section = byId("blend-compare");
+  if (!section) return;
+  const cmp = jra ? aggregateBlendComparison(selected) : null;
+  section.hidden = !jra || !cmp?.blend?.recorded;
+  if (section.hidden) return;
+  const scope = byId("blend-scope");
+  if (scope) {
+    scope.textContent = cmp.days + "開催日・同一 " + count(cmp.blend.recorded)
+      + (cmp.withOdds ? "（うち発走前オッズあり " + count(cmp.withOdds) + "）" : "");
+  }
+  const parent = byId("blend-table");
+  parent.replaceChildren();
+  const table = add(parent, "table", "");
+  const head = table.createTHead().insertRow();
+  for (const text of ["計算方法", "照合", "単勝1位", "TOP15", "TOP15回収率"]) {
+    add(head, "th", text).scope = "col";
+  }
+  const body = table.createTBody();
+  const hasPending = cmp.blend.pending > 0 || cmp.blend.missing_pay > 0;
+  const rowsSpec = [
+    ["オッズ込み（標準）", cmp.blend, cmp.settled.blend],
+    ["AIだけ（v3）", cmp.v3, cmp.settled.v3],
+  ];
+  for (const [label, allRow, settledRow] of rowsSpec) {
+    const tr = body.insertRow();
+    add(tr, "th", label).scope = "row";
+    add(tr, "td", count(allRow.graded));
+    add(tr, "td", allRow.graded ? rate(allRow.win, allRow.graded) : "—");
+    add(tr, "td", allRow.graded ? rate(allRow.top15, allRow.graded) : "—");
+    const roiCell = hasPending
+      ? (settledRow.stake > 0 ? rate(settledRow.confirmed_return, settledRow.stake) + "*" : "未確定")
+      : (allRow.stake > 0 ? rate(allRow.confirmed_return, allRow.stake) : "—");
+    add(tr, "td", roiCell);
+  }
+  add(parent, "p", "「オッズ込み」の記録があるレースだけを対象に、同じレースで並べて比較しています。上段の公式予想実績はこれまでどおり TURFRATE v3 単体の集計です。"
+    + (hasPending && cmp.settled.days > 0 ? "（* 回収率は確定日分のみ）" : ""));
+}
+
 function renderPeriod() {
   const selected = filterDays(days, byId("period").value);
   const rows = selected.map(dayTotal);
@@ -317,6 +387,7 @@ function renderPeriod() {
   renderAccuracy(totals);
   renderMoney(totals, settled);
   renderModes(rows, totals);
+  renderBlendComparison(selected);
   const daySelect = byId("day");
   const oldDay = daySelect.value;
   daySelect.replaceChildren(new Option("開催日を選択", ""));
@@ -344,6 +415,15 @@ function renderTickets(details, row) {
   add(info, "p", "記録 " + jst(row.proof_time) + " ／ 記録期限 " + jst(f.cutoff)
     + (jra ? " ／ 発走予定 " + jst(f.start) : "") + "（日本時間）");
   add(info, "p", "単勝1位 " + f.top1[0] + (jra ? "番" : "号艇") + "（" + rate(f.top1[1], 1) + "） ／ TOP15合計 " + rate(f.mass, 1));
+  if (jra && f.blend?.top1) {
+    const br = row.blend_result;
+    const blendStatus = br?.status === "graded"
+      ? (br.rank ? "TOP15 " + br.rank + "位的中" : "TOP15圏外") + (br.win ? "・単勝的中" : "")
+      : "";
+    const oddsNote = f.blend.odds_at ? "発走前オッズ " + jst(f.blend.odds_at) : "オッズ発表前";
+    add(info, "p", "オッズ込み参考：単勝1位 " + f.blend.top1[0] + "番（" + rate(f.blend.top1[1], 1) + "）"
+      + (blendStatus ? " ／ " + blendStatus : "") + "（" + oddsNote + "）");
+  }
   if (r.actual) add(info, "p", "確定組番 " + r.actual + " ／ 公式3連単払戻 " + (r.official_pay == null ? "未確認" : yen(r.official_pay)));
   const tickets = add(info, "ol", "", "tickets");
   for (const [code, p] of f.top15) {

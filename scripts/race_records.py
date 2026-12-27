@@ -499,6 +499,28 @@ def grade(forecast, outcome):
             "official_pay": verified, "return": (verified if rank else 0) if verified is not None else None}
 
 
+def grade_blend(forecast, v3_result, outcome):
+    """Grade the optional market-blended forecast on the exact same outcome without affecting v3 tallies."""
+    blend = forecast.get("blend")
+    if not isinstance(blend, dict) or not blend.get("top1") or not blend.get("top15"):
+        return None
+    if v3_result["status"] != "graded":
+        return {"status": v3_result["status"]}
+    podium = outcome["podium"]
+    actual = v3_result["actual"]
+    tickets = [code for code, _ in blend["top15"]]
+    rank = tickets.index(actual) + 1 if actual in tickets else None
+    verified = v3_result["official_pay"]
+    return {
+        "status": "graded",
+        "actual": actual,
+        "win": blend["top1"][0] == podium[0][1],
+        "rank": rank,
+        "official_pay": verified,
+        "return": (verified if rank else 0) if verified is not None else None,
+    }
+
+
 def qualifies(meta, forecast, completed):
     return bool(completed and instant(forecast["fetched"]) <= instant(meta["seen"])
                 <= instant(forecast["predicted"]) <= instant(completed) <= instant(forecast["cutoff"]))
@@ -634,10 +656,17 @@ def settle_day(ledger, app, path, cache, *, quick=False):
         outcomes = merge_outcomes(old["outcomes"], outcomes)
     rows = []
     for key, (_, group, forecast, meta, completed) in sorted(selected.items()):
-        rows.append({"group": group, "forecast": forecast, "source_commit": meta["commit"],
-                     "history": meta["history"], "model": meta["hashes"]["data/model_params.json"],
-                     "run": meta["run"], "attempt": meta["attempt"], "proof_time": completed,
-                     "result": grade(forecast, outcomes.get(key))})
+        outcome = outcomes.get(key)
+        res = grade(forecast, outcome)
+        row = {"group": group, "forecast": forecast, "source_commit": meta["commit"],
+               "history": meta["history"], "model": meta["hashes"]["data/model_params.json"],
+               "run": meta["run"], "attempt": meta["attempt"], "proof_time": completed,
+               "result": res}
+        if app == "jra":
+            blend_res = grade_blend(forecast, res, outcome)
+            if blend_res is not None:
+                row["blend_result"] = blend_res
+        rows.append(row)
     missing = []
     for key in sorted(targets - selected.keys()):
         venue, number = key.rsplit("-", 1)
@@ -656,6 +685,14 @@ def settle_day(ledger, app, path, cache, *, quick=False):
         index[group]["modes"] = modes
         for mode in modes:
             index[group][mode] = modes[mode]["recorded"]
+    if app == "jra":
+        matched = [r for r in rows if "blend_result" in r]
+        if matched:
+            index["blend_compare"] = {
+                "v3": tally(matched),
+                "blend": tally([{"forecast": r["forecast"]["blend"], "result": r["blend_result"]} for r in matched]),
+                "with_odds": sum(bool(r["forecast"]["blend"].get("odds_at")) for r in matched),
+            }
     checked_write(daily_path, {**index, "races": rows, "missing": missing,
                                "outcomes": {k: v for k, v in outcomes.items() if k in selected}})
     return index

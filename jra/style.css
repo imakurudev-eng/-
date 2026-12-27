@@ -3082,3 +3082,126 @@ button, input, select {
   }
 }
 
+/* Mode comparison sub-line in runner probability cell */
+.prob-alt-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.prob-alt-sub.is-ai-higher {
+  color: var(--teal);
+  font-weight: 700;
+}
+
+/* Secondary ticket card toolbar */
+.secondary-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.secondary-toolbar .mini-select {
+  flex: 1 1 180px;
+  max-width: 100%;
+}
+
+/* Collapsible stake allocation / dutching panel inside EV card */
+.alloc-panel {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  padding: 0 12px;
+}
+.alloc-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  cursor: pointer;
+  padding: 10px 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  min-height: 44px;
+}
+.alloc-body {
+  padding: 4px 0 12px;
+  border-top: 1px solid var(--border);
+}
+.alloc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 8px 0 10px;
+}
+.alloc-budget-label,
+.alloc-count-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.alloc-budget-input {
+  width: 96px;
+  text-align: right;
+}
+.alloc-budget-presets {
+  margin: 0;
+}
+.alloc-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.alloc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+}
+.alloc-row-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.alloc-row-right {
+  text-align: right;
+  white-space: nowrap;
+}
+.alloc-stake {
+  display: block;
+  font-weight: 800;
+  color: var(--teal);
+  font-size: 13px;
+}
+.alloc-pay {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+@media (max-width: 480px) {
+  .alloc-controls {
+    gap: 6px 8px;
+  }
+  .alloc-budget-input {
+    width: 84px;
+  }
+}
+

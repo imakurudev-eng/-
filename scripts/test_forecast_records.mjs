@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   aggregate,
+  aggregateBlendComparison,
   coverage,
   coverageHeadline,
   dayTotal,
@@ -125,6 +126,46 @@ test("resolve an immutable publication and tolerate blocked or invalid revision 
   assert.equal(await publicRevision("jra-weights", async () => { throw Error("offline"); }), null);
   assert.equal(await publicRevision("jra-weights", async () => ({ ok: false })), null);
   assert.equal(await publicRevision("jra-weights", async () => ({ ok: true, text: async () => "../bad" })), null);
+});
+
+test("aggregateBlendComparison sums matched JRA blend vs v3 days and separates settled ROI", () => {
+  const days = [
+    // Older day without blend_compare must be ignored.
+    { day: "2026-12-20", reference: { recorded: 31, graded: 31, win: 10, top15: 5 } },
+    // Settled day with blend_compare.
+    {
+      day: "2026-12-27",
+      blend_compare: {
+        with_odds: 11,
+        v3: { recorded: 24, graded: 24, win: 3, top15: 3, stake: 36000, confirmed_return: 18000, pending: 0, missing_pay: 0 },
+        blend: { recorded: 24, graded: 24, win: 5, top15: 4, stake: 36000, confirmed_return: 27000, pending: 0, missing_pay: 0 },
+      },
+    },
+    // In-progress day with pending races.
+    {
+      day: "2027-01-05",
+      blend_compare: {
+        with_odds: 6,
+        v3: { recorded: 12, graded: 6, win: 1, top15: 1, stake: 9000, confirmed_return: 4000, pending: 6, missing_pay: 0 },
+        blend: { recorded: 12, graded: 6, win: 2, top15: 2, stake: 9000, confirmed_return: 8000, pending: 6, missing_pay: 0 },
+      },
+    },
+  ];
+  const cmp = aggregateBlendComparison(days);
+  assert.equal(cmp.days, 2);
+  assert.equal(cmp.withOdds, 17);
+  assert.equal(cmp.v3.recorded, 36);
+  assert.equal(cmp.v3.graded, 30);
+  assert.equal(cmp.v3.win, 4);
+  assert.equal(cmp.blend.win, 7);
+  assert.equal(cmp.blend.top15, 6);
+  assert.equal(cmp.settled.days, 1);
+  assert.equal(cmp.settled.blend.stake, 36000);
+  assert.equal(cmp.settled.blend.confirmed_return, 27000);
+
+  const empty = aggregateBlendComparison([days[0]]);
+  assert.equal(empty.days, 0);
+  assert.equal(empty.blend.recorded, 0);
 });
 
 

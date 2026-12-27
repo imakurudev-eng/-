@@ -7,8 +7,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from race_records import (boat_outcomes, grade, has_unsettled, instant, make_forecast, number_one, public_bytes,
-                          qualifies, settle, tally)
+from race_records import (boat_outcomes, grade, grade_blend, has_unsettled, instant, make_forecast, number_one,
+                          public_bytes, qualifies, settle, settle_day, tally)
 
 
 class ForecastRecordsTest(unittest.TestCase):
@@ -126,4 +126,60 @@ class ForecastRecordsTest(unittest.TestCase):
                 settle(ledger, "2026-12-21", quick=True)
             # Dec 19 (already settled) skipped; Dec 20 (past unsettled) rechecked with quick=False; Dec 21 stays quick=True.
             self.assertEqual(calls, [("2026-12-20", False), ("2026-12-21", True)])
+
+    def test_grade_blend_and_settle_day_matched_comparison_preserve_v3_tallies(self):
+        ids = [[1, "h1"], [2, "h2"], [3, "h3"]]
+        forecast = {
+            "venue": "06", "number": 11, "rid": "202606050811", "ids": ids,
+            "start": "2026-12-27T15:40:00+09:00", "deadline": None,
+            "cutoff": "2026-12-27T15:25:00+09:00", "fetched": "2026-12-27T12:00:00+09:00",
+            "predicted": "2026-12-27T12:05:00+09:00", "mode": "live", "weights": 3, "official": False,
+            "top1": [2, 0.45], "top15": [["2-1-3", 0.15]], "mass": 0.15,
+            "blend": {"top1": [1, 0.55], "top15": [["1-2-3", 0.25]], "mass": 0.25, "odds_at": "2026-12-27T12:00:00+09:00"},
+        }
+        outcome = {
+            "rid": "202606050811", "ids": ids, "start": "2026-12-27T15:40:00+09:00", "special": False,
+            "podium": [[1, 1], [2, 2], [3, 3]], "pays": {"1-2-3": 4200}, "source": "pw01sde",
+        }
+        v3_res = grade(forecast, outcome)
+        blend_res = grade_blend(forecast, v3_res, outcome)
+        self.assertEqual((v3_res["win"], v3_res["rank"], v3_res["return"]), (False, None, 0))
+        self.assertEqual((blend_res["win"], blend_res["rank"], blend_res["return"]), (True, 1, 4200))
+        self.assertIsNone(grade_blend({**forecast, "blend": None}, v3_res, outcome))
+        self.assertEqual(grade_blend(forecast, {"status": "pending"}, None), {"status": "pending"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp)
+            obs_dir = ledger / "observations" / "jra" / "2026-12-27"
+            obs_dir.mkdir(parents=True)
+            obs = {
+                "app": "jra", "day": "2026-12-27", "run": 100, "attempt": 1,
+                "commit": "abc", "history": "2026-12-26",
+                "hashes": {"data/model_params.json": "m1"},
+                "seen": "2026-12-27T12:01:00+09:00",
+                "targets": ["06-11"],
+                "forecasts": {"06-11": forecast},
+                "reasons": {},
+            }
+            (obs_dir / "100-1.json").write_text(json.dumps(obs), encoding="utf-8")
+            with patch("race_records.receipt", return_value="2026-12-27T12:06:00+09:00"), \
+                 patch("race_records.jra_outcomes", return_value={"06-11": outcome}):
+                idx = settle_day(ledger, "jra", obs_dir, {})
+            # Official v3 tally in `reference` is completely unchanged.
+            self.assertEqual((idx["reference"]["win"], idx["reference"]["top15"], idx["reference"]["confirmed_return"]), (0, 0, 0))
+            # Parallel matched `blend_compare` captures both v3 and blend on the same race.
+            self.assertEqual(idx["blend_compare"]["with_odds"], 1)
+            self.assertEqual((idx["blend_compare"]["v3"]["win"], idx["blend_compare"]["v3"]["top15"]), (0, 0))
+            self.assertEqual((idx["blend_compare"]["blend"]["win"], idx["blend_compare"]["blend"]["top15"],
+                              idx["blend_compare"]["blend"]["confirmed_return"]), (1, 1, 4200))
+            daily = json.loads((ledger / "jra" / "2026-12-27.json").read_bytes())
+            self.assertEqual(daily["races"][0]["blend_result"]["rank"], 1)
+
+            # Without `blend`, no `blend_compare` key is emitted.
+            plain_obs = {**obs, "forecasts": {"06-11": {k: v for k, v in forecast.items() if k != "blend"}}}
+            (obs_dir / "100-1.json").write_text(json.dumps(plain_obs), encoding="utf-8")
+            with patch("race_records.receipt", return_value="2026-12-27T12:06:00+09:00"), \
+                 patch("race_records.jra_outcomes", return_value={"06-11": outcome}):
+                plain_idx = settle_day(ledger, "jra", obs_dir, {})
+            self.assertNotIn("blend_compare", plain_idx)
 

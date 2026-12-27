@@ -6,8 +6,8 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
   <title>予想実績 | BOATRATE・TURFRATE</title>
   <link rel="stylesheet" href="./style.css?v=20261227-1">
-  <link rel="stylesheet" href="./forecast-records.css?v=20261227-1">
-  <script type="module" src="./forecast-records.mjs?v=20261227-1"></script>
+  <link rel="stylesheet" href="./forecast-records.css?v=20261227-2">
+  <script type="module" src="./forecast-records.mjs?v=20261227-2"></script>
 </head>
 <body>
   <header class="records-header">
@@ -73,6 +73,13 @@
       <section id="records-breakdown" class="card card-pad" aria-labelledby="breakdown-heading" hidden>
         <h2 id="breakdown-heading">馬体重の反映状況別</h2>
         <div id="records-modes"></div>
+      </section>
+      <section id="records-blend-compare" class="card card-pad" aria-labelledby="blend-compare-heading" hidden>
+        <div class="records-row">
+          <h2 id="blend-compare-heading">オッズ込み vs AIだけ（同一レース参考比較）</h2>
+          <span id="records-blend-scope"></span>
+        </div>
+        <div id="records-blend-table"></div>
       </section>
       <section class="card card-pad" aria-labelledby="detail-heading">
         <div class="records-row">

@@ -739,6 +739,191 @@ export function formatFormationCopyMemo(blocks, { title = "", totalTickets = 0 }
   return lines.join("\n");
 }
 
+/**
+ * Aggregate exact theoretical ワイド probabilities for every surviving unordered pair
+ * from a race's 3連単 distribution, applying conditional renormalization on late scratches.
+ */
+export function computeWideProbs(horses, trifecta, { scratched = [] } = {}) {
+  if (!Array.isArray(horses) || !Array.isArray(trifecta) || horses.length < 3 || trifecta.length === 0) {
+    return { rows: [], renormalized: false };
+  }
+  const scrSet = new Set(scratched || []);
+  const activeScratched = horses.some(h => scrSet.has(h.u));
+  const pairs = new Map();
+  let survivingMass = 0;
+
+  for (let t = 0; t < trifecta.length; t++) {
+    const [i, j, k, p] = trifecta[t];
+    const hi = horses[i], hj = horses[j], hk = horses[k];
+    if (!hi || !hj || !hk || !(p > 0)) continue;
+    if (activeScratched && (scrSet.has(hi.u) || scrSet.has(hj.u) || scrSet.has(hk.u))) continue;
+    survivingMass += p;
+    const trio = [i, j, k];
+    for (let x = 0; x < 3; x++) {
+      for (let y = x + 1; y < 3; y++) {
+        let a = trio[x], b = trio[y];
+        if (horses[a].u > horses[b].u) { const tmp = a; a = b; b = tmp; }
+        const key = (a << 5) | b;
+        pairs.set(key, (pairs.get(key) || 0) + p);
+      }
+    }
+  }
+  if (!(survivingMass > 0) || pairs.size === 0) {
+    return { rows: [], renormalized: false };
+  }
+  const renormalized = activeScratched && Math.abs(survivingMass - 1) > 1e-12;
+  const scale = renormalized ? (1 / survivingMass) : 1;
+  const rows = [];
+  for (const [key, sumP] of pairs) {
+    rows.push([key >> 5, key & 31, Math.min(1, sumP * scale)]);
+  }
+  rows.sort((a, b) => (b[2] - a[2]) || (horses[a[0]].u - horses[b[0]].u) || (horses[a[1]].u - horses[b[1]].u));
+  return { rows, renormalized };
+}
+
+/**
+ * Allocate a JRA 100-yen-unit budget across quoted tickets using equal-stake or discrete min-max dutching.
+ */
+export function allocateStake(items, budget, { mode = "dutch", unit = 100, exclusive = true } = {}) {
+  const step = Math.max(100, Math.trunc(unit) || 100);
+  const cleanBudget = Number.isFinite(budget)
+    ? Math.min(1000000, Math.max(0, Math.floor(budget / step) * step))
+    : 0;
+  const valid = Array.isArray(items)
+    ? items.filter(it => it && Number.isFinite(it.odds) && it.odds >= 1.0 && Number.isFinite(it.prob) && it.prob > 0)
+    : [];
+  const totalUnits = Math.floor(cleanBudget / step);
+  const resolvedMode = mode === "equal" ? "equal" : "dutch";
+
+  if (valid.length === 0 || totalUnits <= 0) {
+    return {
+      mode: resolvedMode,
+      budget: cleanBudget,
+      totalStake: 0,
+      unallocated: cleanBudget,
+      selectedCount: 0,
+      skippedCount: valid.length,
+      syntheticOdds: null,
+      hitProb: exclusive ? 0 : null,
+      expectedReturn: 0,
+      expectedRoi: 0,
+      minPayout: 0,
+      maxPayout: 0,
+      allocations: [],
+    };
+  }
+
+  const affordable = Math.min(valid.length, totalUnits);
+  const active = valid.slice(0, affordable);
+  const skippedCount = valid.length - affordable;
+  const units = new Int32Array(affordable);
+
+  if (resolvedMode === "equal") {
+    units.fill(Math.max(1, Math.floor(totalUnits / affordable)));
+  } else {
+    let invSum = 0;
+    for (let i = 0; i < affordable; i++) invSum += 1 / active[i].odds;
+    let used = 0;
+    for (let i = 0; i < affordable; i++) {
+      const u = Math.max(1, Math.floor((totalUnits * (1 / active[i].odds)) / invSum));
+      units[i] = u;
+      used += u;
+    }
+    while (used > totalUnits) {
+      let best = -1;
+      let maxPay = -Infinity;
+      for (let i = 0; i < affordable; i++) {
+        if (units[i] <= 1) continue;
+        const pay = units[i] * active[i].odds;
+        if (pay > maxPay) {
+          maxPay = pay;
+          best = i;
+        }
+      }
+      if (best < 0) break;
+      units[best]--;
+      used--;
+    }
+    while (used < totalUnits) {
+      let best = 0;
+      let minPay = Infinity;
+      for (let i = 0; i < affordable; i++) {
+        const pay = units[i] * active[i].odds;
+        if (
+          pay < minPay - 1e-9
+          || (Math.abs(pay - minPay) <= 1e-9
+            && ((active[i].ev ?? active[i].prob * active[i].odds) > (active[best].ev ?? active[best].prob * active[best].odds)))
+        ) {
+          minPay = pay;
+          best = i;
+        }
+      }
+      units[best]++;
+      used++;
+    }
+  }
+
+  let totalStake = 0;
+  let invSum = 0;
+  let probSum = 0;
+  let expectedReturn = 0;
+  let minPayout = Infinity;
+  let maxPayout = -Infinity;
+  const allocations = active.map((it, i) => {
+    const stake = units[i] * step;
+    const payout = Math.round(stake * it.odds);
+    const ev = Number.isFinite(it.ev) ? it.ev : it.prob * it.odds;
+    totalStake += stake;
+    invSum += 1 / it.odds;
+    probSum += it.prob;
+    expectedReturn += it.prob * stake * it.odds;
+    if (payout < minPayout) minPayout = payout;
+    if (payout > maxPayout) maxPayout = payout;
+    return {
+      code: it.code,
+      prob: it.prob,
+      odds: it.odds,
+      oddsMax: it.oddsMax ?? null,
+      ev,
+      stake,
+      payout,
+    };
+  });
+
+  return {
+    mode: resolvedMode,
+    budget: cleanBudget,
+    totalStake,
+    unallocated: Math.max(0, cleanBudget - totalStake),
+    selectedCount: allocations.length,
+    skippedCount,
+    syntheticOdds: invSum > 0 ? (1 / invSum) : null,
+    hitProb: exclusive ? Math.min(1, probSum) : null,
+    expectedReturn,
+    expectedRoi: totalStake > 0 ? expectedReturn / totalStake : 0,
+    minPayout: Number.isFinite(minPayout) ? minPayout : 0,
+    maxPayout: Number.isFinite(maxPayout) ? maxPayout : 0,
+    allocations,
+  };
+}
+
+export function formatAllocationCopyMemo(alloc, { title = "", wide = false } = {}) {
+  if (!alloc || !Array.isArray(alloc.allocations) || alloc.allocations.length === 0) return "";
+  const modeLbl = alloc.mode === "equal" ? "均等買い" : "払戻均等";
+  const synTxt = alloc.syntheticOdds != null ? ` / 合成${alloc.syntheticOdds.toFixed(2)}倍` : "";
+  const lines = [];
+  if (title) {
+    lines.push(`${title}（${modeLbl} 計${alloc.totalStake.toLocaleString("ja-JP")}円 / ${alloc.selectedCount}点${synTxt}）`);
+  }
+  for (const a of alloc.allocations) {
+    const oddsTxt = wide && a.oddsMax > a.odds
+      ? `${a.odds.toFixed(1)}〜${a.oddsMax.toFixed(1)}倍`
+      : `${a.odds.toFixed(1)}倍`;
+    lines.push(`${a.code}  ${a.stake.toLocaleString("ja-JP")}円（${oddsTxt} → 払戻${wide ? "下限" : "約"}${a.payout.toLocaleString("ja-JP")}円）`);
+  }
+  return lines.join("\n");
+}
+
 export function jraOddsScheduleInfo(activeRace, indexRow, detailMeta, nowMs = Date.now()) {
   if (!activeRace?.race || activeRace.isPreset) {
     return {
