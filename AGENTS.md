@@ -17,6 +17,7 @@
 - 固定ピンや凍結済みプロトコルを変更しない:
   - `scripts/shadow/capture.py` (`PINS`、`boatrace/frozen/race-model-v6.mjs`、`jra/frozen/race-model-v3.mjs`)
   - `scripts/shadow/v7-protocol.json`（試験期間 `2026-12-22`〜`2027-01-20` JST 開始後は変更禁止）
+- `scripts/requirements.txt` を導入しない軽量ワークフロー（`boat-odds.yml` / `jra-odds.yml` / `jra-weights.yml` / `jra-results.yml` / `race-records.yml` 等）から呼ぶスクリプト・テストは Python 標準ライブラリのみで完結させ、`numpy` 等への推移的 import を入れない（変更時は `numpy` 未導入環境で対象テストを実行して確認）。
 
 ## 3. 最低限の回帰確認コマンド
 変更領域に応じて以下を実行し、結果を `docs/WORKLOG.md` に記録する。

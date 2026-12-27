@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-27 22:55 JST 時点）
+## 現在の本番状態（2026-12-27 23:48 JST 時点）
 
-- **最新 `main` ベース**: `8c8c1c7`＋`boat-odds.yml` `window1` 失敗修正（`CheckpointListTest` を `test_shadow.py` へ移設し `test_pace.py` を標準ライブラリ完結化。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
+- **最新 `main` ベース**: `d6656a8`＋`AGENTS.md` 追記（軽量ワークフローの標準ライブラリ完結制約を追加。`boat-odds.yml` は run `52119027935` で `window1` 緑を確認済み。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -45,6 +45,12 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-27 23:48 JST | Gemini | ベース `d6656a8` | 軽量ワークフローの標準ライブラリ完結制約を `AGENTS.md` に追記
+- **担当範囲**: 利用者の承認により、`scripts/requirements.txt` を導入しない軽量ワークフロー（`boat-odds.yml` / `jra-odds.yml` / `jra-weights.yml` / `jra-results.yml` / `race-records.yml` 等）から呼ぶスクリプト・テストに外部依存（`numpy` 等）を含めない制約を `AGENTS.md` へ追記。コード・モデル・配信データは無変更。
+- **主な変更ファイル**: `AGENTS.md`（3,677 B）、`docs/WORKLOG.md`
+- **検証結果**: `AGENTS.md` サイズ確認（3,677 B < 24,000 B 上限）、`python3 scripts/check_web_size.py` 合格、`numpy` 未導入環境で上記5ワークフロー対象の全8テストファイル（計101件）が全件合格することを確認。
+- **次担当への引き継ぎ・注意点**: `d6656a8` の修正は GitHub Actions `boat-odds.yml` run `52119027935`（`window1` 33秒）でも成功確認済み。
 
 ### 2026-12-27 22:55 JST | Gemini | ベース `8c8c1c7` | `BOAT RACE T-3m official odds` (`boat-odds.yml`) `window1` の `ModuleNotFoundError: numpy` 修正
 - **担当範囲**: `boat-odds.yml` の `window1` が `scripts/shadow/test_pace.py` 実行時に `ModuleNotFoundError: No module named 'numpy'` で開始10秒後に失敗していた不具合（runs `52077335367` / `52091729841` / `52116383720`）の修正。本番ロジック・モデル・固定ファイル（`capture.py` / `v7-protocol.json`）・配信データは無変更。
