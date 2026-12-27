@@ -14,8 +14,8 @@ import {
 } from "./live-odds.mjs?v=20261227-2";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
-} from "./live-weights.mjs?v=20261227-1";
-import { blendWin, marketForecast, marketOdds } from "./market-blend.mjs?v=20261227-1";
+} from "./live-weights.mjs?v=20261227-2";
+import { blendWin, marketForecast, marketOdds } from "./market-blend.mjs?v=20261227-2";
 import {
   COND_CODE,
   GRADE_ORD,
@@ -1694,8 +1694,8 @@ function forecastNote(market, ar) {
 
 // 2,536 races from 2026-04-01 to 12-20, each predicted from earlier days only. See docs/turfrate-market.md.
 const FORECAST_TEST = [
-  ["1位の馬が勝つ", 27.6, 29.9], ["馬連 5点", 36.6, 40.3], ["ワイド 5点", 60.3, 63.3],
-  ["3連複 10点", 33.6, 36.8], ["3連単 15点", 15.3, 18.1],
+  ["1位の馬が勝つ", 27.7, 29.3], ["馬連 5点", 36.9, 40.8], ["ワイド 5点", 60.3, 62.7],
+  ["3連複 10点", 33.9, 36.4], ["3連単 15点", 15.7, 18.0],
 ];
 
 function forecastTestHtml() {

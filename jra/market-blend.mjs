@@ -1,7 +1,7 @@
 // Mix the score learned from past markets (`mk` on each racecard, scripts/jra/market_prior.py) with the win odds
 // published so far. The weights depend on how long before the start the odds were read, because the early pools
 // are small. TURFRATE v3 is not changed. Method and test results: docs/turfrate-market.md
-import { raceStart } from "./live-weights.mjs?v=20261227-1";
+import { raceStart } from "./live-weights.mjs?v=20261227-2";
 import { rankDistribution } from "./race-model.mjs?v=20261221-1";
 
 // Keep in step with blend() in scripts/jra/market_prior.py: weight = a + b * ln(minutes to the start / 60).
