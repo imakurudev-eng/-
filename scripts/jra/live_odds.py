@@ -37,6 +37,7 @@ DEFAULT_IPAT_LEAD_MIN = 1  # JRA IPAT betting closes 1 minute before scheduled p
 REQUEST_PAUSE_SEC = 1.0
 RETRY_COOLDOWN_SEC = 30
 MAX_FAILED_ATTEMPTS = 5
+WIDE_MAX_AGE_MIN = 10    # JRA can serve an old copy of a page. The 3連単 pages were at most 5 minutes behind.
 DEFAULT_MAX_HOURS = 5.2
 WINDOWS = 3             # The workflow runs up to three watch windows, one after the other.
 PREPARE_SEC = 70 * 60   # Look up the odds pages and start the weight watch this long before the first capture.
@@ -50,6 +51,15 @@ _PW158_RE = re.compile(
     r"pw158ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})(\d{8})[A-Z]?/[0-9A-F]{2}",
     re.I,
 )
+# The ワイド page of the same race. Its link stands on the 3連単 page.
+_PW155_RE = re.compile(
+    r"pw155ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})\d{8}[A-Z]?/[0-9A-F]{2}",
+    re.I,
+)
+_WIDE_TABLE_RE = re.compile(
+    r'<table class="[^"]*\bwide\b[^"]*">\s*<caption>\s*(\d+)\s*</caption>([\s\S]*?)</table>', re.I)
+_WIDE_RANGE_RE = re.compile(
+    r'<span class="min">([\d,.]+)</span>\s*<span class="cap">[^<]*</span>\s*<span class="max">([\d,.]+)</span>', re.I)
 _PW15ORL_RE = re.compile(
     r"pw15orl\d{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{8})/[0-9A-F]{2}",
     re.I,
@@ -146,6 +156,63 @@ def _parse_odds_cell(attrs: str, body: str) -> tuple[int, bool]:
     return int(round(val * 10)), False
 
 
+def _header(html: str) -> str:
+    end = html.find('id="odds_list"')
+    head = html[:end] if end > 0 else html[:20000]
+    start = head.find('class="race_header')
+    return head[start:] if start >= 0 else head
+
+
+def _sale_state(header_scope: str) -> tuple[str | None, bool, bool]:
+    """Return (time of the odds, sale closed, odds of the day before) from the header of an odds page."""
+    m_ref = _REFRESH_BLOCK_RE.search(header_scope)
+    refresh_text = jra.strip_tags(m_ref.group(1) if m_ref else header_scope)
+    m_upd = _ODDS_UPDATED_RE.search(refresh_text)
+    odds_updated = _norm_clock(f"{int(m_upd.group(1)):02d}:{m_upd.group(2)}") if m_upd else None
+
+    # 前日最終オッズ is what the page shows between the sale of the day before and the race-day sale. It is
+    # not the end of the sale, and neither is the announced time of the deadline.
+    previous_day = "前日最終オッズ" in refresh_text
+    sale_text = _DEADLINE_RE.sub("", refresh_text.replace("前日最終オッズ", ""))
+    closed = (
+        "最終オッズ" in sale_text
+        or "確定オッズ" in sale_text
+        or "発売終了" in sale_text
+        or "発売締切" in sale_text
+        or bool(_RESULT_LINK_RE.search(header_scope))
+    )
+    return odds_updated, closed, previous_day
+
+
+def parse_jra_wide(html: str, day: str, horses: list[int], scratched: list[int]) -> dict | None:
+    """Parse the official ワイド page (馬番順). `t` holds lowest and highest odds in tenths for each pair of `horses`."""
+    header = _header(html)
+    m_date = _DATE_RE.search(jra.strip_tags(header))
+    if not m_date or f"{int(m_date[1]):04d}-{int(m_date[2]):02d}-{int(m_date[3]):02d}" != day:
+        return None
+    pairs: dict[tuple[int, int], tuple[int, int]] = {}
+    for first, body in _WIDE_TABLE_RE.findall(html):
+        for row in _TR_RE.findall(body):
+            th, td = _TH_NUM_RE.search(row), _TD_RE.search(row)
+            if not th or not td:
+                return None
+            pair = (int(first), int(th[1]))
+            quoted = _WIDE_RANGE_RE.search(td[2])
+            low, high = (_parse_odds_cell("", x)[0] for x in quoted.groups()) if quoted else (0, 0)
+            if pair in pairs or pair[0] >= pair[1] or low > high or bool(low) != bool(high):
+                return None
+            pairs[pair] = (low, high)
+    out = set(scratched)
+    if {u for pair in pairs for u in pair} - out != set(horses):
+        return None
+    wanted = [(a, b) for i, a in enumerate(horses) for b in horses[i + 1:]]
+    if any(pair not in pairs for pair in wanted) or any(pairs[p][0] for p in pairs if set(p) & out):
+        return None
+    odds_updated, closed, previous_day = _sale_state(header)
+    return {"odds_updated": odds_updated, "closed": closed, "previous_day": previous_day,
+            "t": [x for pair in wanted for x in pairs[pair]]}
+
+
 def parse_jra_odds3t(html: str, cname: str | None = None) -> dict | None:
     """Parse official JRA pw158ou 3連単オッズ HTML into structured metadata and odds map."""
     if not html:
@@ -163,10 +230,7 @@ def parse_jra_odds3t(html: str, cname: str | None = None) -> dict | None:
     rno = parsed_id[5] if parsed_id else None
 
     # Parse race header metadata
-    idx_list = html.find('id="odds_list"')
-    header_html = html[:idx_list] if idx_list > 0 else html[:20000]
-    rh_idx = header_html.find('class="race_header')
-    header_scope = header_html[rh_idx:] if rh_idx >= 0 else header_html
+    header_scope = _header(html)
     header_text = jra.strip_tags(header_scope)
 
     m_date = _DATE_RE.search(header_text)
@@ -182,22 +246,7 @@ def parse_jra_odds3t(html: str, cname: str | None = None) -> dict | None:
     m_dl = _DEADLINE_RE.search(header_text)
     explicit_deadline = _norm_clock(f"{int(m_dl.group(1)):02d}:{m_dl.group(2)}") if m_dl else None
 
-    m_ref = _REFRESH_BLOCK_RE.search(header_scope)
-    refresh_text = jra.strip_tags(m_ref.group(1)) if m_ref else header_text
-    m_upd = _ODDS_UPDATED_RE.search(refresh_text)
-    odds_updated = _norm_clock(f"{int(m_upd.group(1)):02d}:{m_upd.group(2)}") if m_upd else None
-
-    # 前日最終オッズ is what the page shows between the sale of the day before and the race-day sale. It is
-    # not the end of the sale, and neither is the announced time of the deadline.
-    previous_day = "前日最終オッズ" in refresh_text
-    sale_text = _DEADLINE_RE.sub("", refresh_text.replace("前日最終オッズ", ""))
-    closed = (
-        "最終オッズ" in sale_text
-        or "確定オッズ" in sale_text
-        or "発売終了" in sale_text
-        or "発売締切" in sale_text
-        or bool(_RESULT_LINK_RE.search(header_scope))
-    )
+    odds_updated, closed, previous_day = _sale_state(header_scope)
 
     # Parse horse names and explicit (取消)/(除外) flags from juma1 selector
     names: dict[int, str] = {}
@@ -519,6 +568,25 @@ def fetch_odds3t(
     return html, clock_now()
 
 
+def fetch_wide(html: str, day: str, rid: str, parsed: dict, fetched: datetime, *, requester=None) -> dict | None:
+    """Read the official ワイド odds linked from the 3連単 page, once. Without them the 3連単 odds are still published."""
+    name = next((m[0] for m in _PW155_RE.finditer(html) if f"{m[2]}{m[1]}{m[3]}{m[4]}{m[5]}" == rid), None)
+    if not name:
+        return None
+    try:
+        page = (requester or jra.jra_request)(JRA_ODDS_PATH, name, retries=1, pause=0.0)
+        wide = parse_jra_wide(page or "", day, parsed["horses"], parsed["scratched"])
+        if not wide or wide["closed"] or wide["previous_day"] or not wide["odds_updated"]:
+            raise ValueError("no current odds on the page")
+        age = (fetched - deadline_dt(day, wide["odds_updated"])).total_seconds() / 60
+        if age > WIDE_MAX_AGE_MIN:
+            raise ValueError(f"odds of {wide['odds_updated']} are too old")
+    except Exception as exc:  # An extra must never cost the 3連単 odds.
+        print(f"::warning::No official ワイド odds for {rid}: {exc}", flush=True)
+        return None
+    return {"odds_updated": wide["odds_updated"], "t": wide["t"]}
+
+
 def write_github_output(name: str, value: str) -> None:
     out_path = os.environ.get("GITHUB_OUTPUT")
     if not out_path:
@@ -679,6 +747,9 @@ def capture_due_races(
             "scale": 10,
             "t": parsed["t"],
         }
+        wide = fetch_wide(html, day, rid, parsed, fetched, requester=requester)
+        if wide:
+            detail["wide"] = wide
 
         feed["races"][rid] = summary
         feed["updated_at"] = fetched_iso
@@ -693,7 +764,7 @@ def capture_due_races(
         print(
             f"{rid} ({card['venue']} {card['number']}R): captured {parsed['valid_count']}/{parsed['total_count']} "
             f"odds at {fetched.strftime('%H:%M:%S')} JST (start {eff_start}, deadline {eff_deadline}, "
-            f"lead {lead_sec}s, official_upd {parsed['odds_updated']})",
+            f"lead {lead_sec}s, official_upd {parsed['odds_updated']}, wide {wide['odds_updated'] if wide else 'none'})",
             flush=True,
         )
     return updated

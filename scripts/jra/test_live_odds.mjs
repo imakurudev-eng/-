@@ -481,6 +481,28 @@ test("jraOddsScheduleInfo and fetchers handle schedule transitions and SHA fallb
   assert.equal(await fetchJraRaceOdds("../secrets.json", sha, mockFetch), null);
 });
 
+test("official wide odds replace the estimate, and an unsound table is not used", () => {
+  const u = [1, 2, 3, 4], odds = new Map();
+  for (const a of u) for (const b of u) for (const c of u) if (a !== b && a !== c && b !== c) odds.set(`${a}-${b}-${c}`, 17.4);
+  const card = { date: "2026-12-20", race: { rid: "202606050611", time: "15:40",
+    horses: u.map(x => ({ u: x, hid: `202310${String(x).padStart(4, "0")}` })) } };
+  const t = [15, 18, 20, 24, 0, 0, 30, 30, 40, 45, 50, 61]; // 1-2, 1-3, 1-4 (no votes), 2-3, 2-4, 3-4
+  const read = wide => decodeRaceAutoOdds({ ...makeDetail(u, odds), wide }, card);
+  const { map, wide } = read({ odds_updated: "15:35", t });
+  assert.equal(wide.oddsUpdated, "15:35");
+  assert.deepEqual([...wide.map], [["1-2", [1.5, 1.8]], ["1-3", [2, 2.4]], ["2-3", [3, 3]], ["2-4", [4, 4.5]], ["3-4", [5, 6.1]]]);
+  for (const bad of [undefined, {}, { t: t.slice(2) }, { t: [18, 15, ...t.slice(2)] }, { t: [15, null, ...t.slice(2)] }, { t: [5, 18, ...t.slice(2)] }]) {
+    const race = read(bad);
+    assert.ok(race.map.size === 24 && race.wide === null, "the trifecta odds stay");
+  }
+  const tri = [];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (let k = 0; k < 4; k++) if (i !== j && i !== k && j !== k) tri.push([i, j, k, 1 / 24]);
+  const ranked = rankWideEv(card.race.horses, tri, { autoOdds: map, wideOdds: wide.map });
+  assert.deepEqual(ranked.items.map(x => [x.code, x.odds, x.oddsMax]),
+    [["3-4", 5, 6.1], ["2-4", 4, 4.5], ["2-3", 3, 3], ["1-3", 2, 2.4], ["1-2", 1.5, 1.8]]);
+  assert.ok(Math.abs(ranked.items[0].ev - 2.5) < 1e-9, "the lowest payout decides the EV");
+});
+
 test("rankWideEv estimates pair odds from the trifecta pool, drops scratches and refuses thin quotes", () => {
   const horses = [1, 2, 3, 4].map(u => ({ u }));
   const tri = [], odds = new Map();
