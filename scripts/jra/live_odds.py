@@ -36,7 +36,7 @@ MIN_LEAD_SEC = 15       # Never publish post-close or near-close odds.
 DEFAULT_IPAT_LEAD_MIN = 1  # JRA IPAT betting closes 1 minute before scheduled post time.
 REQUEST_PAUSE_SEC = 1.0
 RETRY_COOLDOWN_SEC = 30
-MAX_FAILED_ATTEMPTS = 3
+MAX_FAILED_ATTEMPTS = 5
 DEFAULT_MAX_HOURS = 5.2
 WINDOWS = 3             # The workflow runs up to three watch windows, one after the other.
 PREPARE_SEC = 70 * 60   # Look up the odds pages and start the weight watch this long before the first capture.
@@ -830,6 +830,7 @@ def main():
     parser.add_argument("--once", action="store_true", help="Capture currently due races once (or exit cleanly on non-race day)")
     parser.add_argument("--smoke-latest", action="store_true", help="Smoke-check parser against latest available race in today_races.json without publishing")
     parser.add_argument("--max-hours", type=float, default=DEFAULT_MAX_HOURS, help="Maximum watch duration in hours")
+    parser.add_argument("--no-weight-kick", action="store_true", help="Skip dispatching jra-weights.yml (used on continuation windows)")
     args = parser.parse_args()
 
     now_start = datetime.now(jra.JST)
@@ -891,7 +892,8 @@ def main():
                 cards = build_race_cards(load_program(day, latest=True), day)
                 sync_shifted_deadlines(day, cards, feed)
                 early = (next_wait_seconds(day, cards, feed, datetime.now(jra.JST)) or 0) - PREPARE_SEC
-            start_weight_watch()
+            if not args.no_weight_kick:
+                start_weight_watch()
 
     cnames = discover_odds3t_cnames(day, cards)
     print(f"Discovered {len(cnames)}/{len(cards)} JRA 3連単 odds links for {day}.", flush=True)
@@ -930,7 +932,8 @@ def main():
             print("::warning::Stopping politely due to JRA rate block.", flush=True)
             if pending_push:
                 publish(args.publish, feed, {}, force_push=True)
-            write_github_output("finished", "true")
+            remaining_after_block = next_wait_seconds(day, cards, feed, datetime.now(jra.JST), failures)
+            write_github_output("finished", "true" if remaining_after_block is None else "false")
             return
         wait = next_wait_seconds(day, cards, feed, datetime.now(jra.JST), failures)
         if wait is None:

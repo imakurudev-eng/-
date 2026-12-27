@@ -121,6 +121,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: scripts/requirements.txt
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -176,7 +178,7 @@ jobs:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Backup rolling JRA SQLite snapshot to GitHub Releases
-        if: env.PHASE == 'evening' || env.PHASE == 'backfill'
+        if: (env.PHASE == 'evening' && steps.changes.outputs.train != 'false') || env.PHASE == 'backfill'
         run: |
           if [ -f .work/jra_history.sqlite.gz ]; then
             if ! gh release view jra-history-snapshot >/dev/null 2>&1; then
@@ -188,14 +190,15 @@ jobs:
         run: |
           python -m unittest discover -s scripts -p test_race_snapshots.py
           python -m unittest discover -s scripts -p test_update_availability.py
-          node --check jra/app.js
-          node --check jra/race-model.mjs
-          python -m unittest discover -s scripts/jra
+          for f in jra/*.js jra/*.mjs; do node --check "$f"; done
+          python -m unittest discover -s scripts/jra -p 'test_*.py'
           if [[ "$PHASE" != racecard && "${{ steps.changes.outputs.train }}" != false ]]; then
             node scripts/jra/verify_parity.mjs .work/jra/parity.json .work/jra/model_params.json
           fi
-          python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
-          node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
+          if [[ "${{ steps.changes.outputs.train }}" != false ]]; then
+            python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work .work/jra_deployed_parity
+            node scripts/jra/verify_parity.mjs .work/jra_deployed_parity/parity.json jra/data/model_params.json
+          fi
       - run: python scripts/check_web_size.py
       - name: Commit verified JRA data
         id: commit
@@ -275,29 +278,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: scripts/ocr/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: scripts/requirements.txt
       - name: Install prediction test dependencies
         run: python -m pip install -r scripts/requirements.txt
       - name: Install locked browser OCR and font assets
         run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
       - name: Verify both BOATRATE & TURFRATE and stage Pages root
         run: |
+          for f in boatrace/*.js boatrace/*.mjs jra/*.js jra/*.mjs; do node --check "$f"; done
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/br_parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/br_parity/parity.json"
-          node --check boatrace/app.js
-          node --check boatrace/race-model.mjs
-          node --check boatrace/live-race.mjs
-          node --check boatrace/screenshot-ocr.mjs
-          node --check jra/app.js
-          node --check jra/race-model.mjs
           python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
           node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
           python scripts/check_web_size.py
           mkdir "$RUNNER_TEMP/public"
           git archive HEAD -- index.html eva boatrace jra | tar -x -C "$RUNNER_TEMP/public"
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
+          python scripts/check_web_size.py --root "$RUNNER_TEMP/public"
           PUBLIC_SITE="$RUNNER_TEMP/public" node --test scripts/test_web_performance.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

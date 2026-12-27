@@ -14,10 +14,10 @@ on:
     workflows: ["JRA autonomous pipeline and Pages", "JRA race-day weights"]
     types: [completed]
     branches: [main]
-  # Dense hourly backup crons (08:07..16:07 JST, every day including irregular holiday race days;
+  # Dense hourly backup crons (08:07..18:07 JST, every day including irregular holiday & summer race days;
   # non-race days detect zero scheduled cards and exit cleanly within seconds).
   schedule:
-    - cron: '07 23,0,1,2,3,4,5,6,7 * * *'
+    - cron: '07 23,0,1,2,3,4,5,6,7,8,9 * * *'
 
 permissions:
   contents: read
@@ -85,7 +85,7 @@ jobs:
     timeout-minutes: 330
     permissions:
       contents: write
-      actions: write  # Start the weight watch before the first race.
+      actions: write
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
@@ -107,7 +107,7 @@ jobs:
         run: |
           git -C .work/jra-odds config user.name 'github-actions[bot]'
           git -C .work/jra-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python -u scripts/jra/live_odds.py --publish .work/jra-odds --max-hours 5.2
+          python -u scripts/jra/live_odds.py --publish .work/jra-odds --max-hours 5.2 --no-weight-kick
 
   window3:
     needs: [window1, window2]
@@ -128,6 +128,8 @@ jobs:
     permissions:
       contents: write
       actions: write
+    outputs:
+      finished: ${{ steps.capture.outputs.finished }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -140,10 +142,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Capture official JRA 3連単 odds at T-3m (window 3 / 5.2h)
+      - id: capture
+        name: Capture official JRA 3連単 odds at T-3m (window 3 / 5.2h)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           git -C .work/jra-odds config user.name 'github-actions[bot]'
           git -C .work/jra-odds config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          python -u scripts/jra/live_odds.py --publish .work/jra-odds --max-hours 5.2
+          python -u scripts/jra/live_odds.py --publish .work/jra-odds --max-hours 5.2 --no-weight-kick
+
+  handover:
+    needs: window3
+    if: >-
+      !cancelled() &&
+      needs.window3.result == 'success' &&
+      needs.window3.outputs.finished == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run jra-odds.yml --ref main -f watch=true

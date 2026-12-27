@@ -157,3 +157,86 @@ def push_odds(folder, branch, feed, message):
     if moved and not rebuild(folder, f"origin/{branch}", feed, message):
         return False
     return push()
+
+
+def read_remote_json(folder, remote, filename):
+    """Return parsed JSON of remote:filename, {} if absent, or None if unreadable."""
+    shown = git(folder, "show", f"{remote}:{filename}", capture_output=True)
+    if shown.returncode:
+        listed = git(folder, "ls-tree", "--name-only", remote, "--", filename, capture_output=True)
+        return {} if listed.returncode == 0 and not listed.stdout.strip() else None
+    try:
+        feed = json.loads(shown.stdout)
+    except ValueError:
+        return None
+    if not isinstance(feed, dict) or feed.get("date") and not isinstance(feed.get("races"), dict):
+        return None
+    return feed
+
+
+def merge_json_feed(mine, theirs, *, merge_row=None):
+    """Combine two single-file daily feeds (e.g. weights.json or results.json)."""
+    races = dict(mine.get("races") or {})
+    feed = {**mine, "races": races}
+    for key, row in (theirs.get("races") or {}).items():
+        if key not in races:
+            races[key] = row
+        elif merge_row is not None:
+            races[key] = merge_row(races[key], row)
+        elif timestamp(row.get("fetched_at")) > timestamp(races[key].get("fetched_at")):
+            races[key] = row
+    if "updated_at" in mine or "updated_at" in theirs:
+        stamps = [s for s in (mine.get("updated_at"), theirs.get("updated_at"),
+                              *(r.get("fetched_at") for r in races.values())) if s]
+        if stamps:
+            feed["updated_at"] = max(stamps, key=timestamp)
+    return feed
+
+
+def rebuild_json_feed(folder, remote, filename, feed, message, *, merge_row=None):
+    """Merge remote and local single-file feeds on top of remote HEAD without losing captures."""
+    theirs = read_remote_json(folder, remote, filename)
+    if theirs is None:
+        warn(f"Cannot read {filename} of {remote}; keeping it.")
+        return False
+    if (theirs.get("date") or "") > (feed.get("date") or ""):
+        warn(f"{remote} already holds {theirs['date']}; keeping it.")
+        return False
+    merged = merge_json_feed(feed, theirs, merge_row=merge_row) if theirs.get("date") == feed.get("date") else dict(feed)
+    raw = (json.dumps(merged, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode()
+    size = len(gzip.compress(raw, mtime=0))
+    if size >= MAX_GZIP_BYTES:
+        warn(f"Merged {filename} exceeds 500 KiB gzip budget ({size} bytes); keeping {remote}.")
+        return False
+    feed.clear()
+    feed.update(merged)
+    if git(folder, "reset", "--hard", remote).returncode:
+        warn(f"Cannot reset to {remote}; will retry on next cycle.")
+        return False
+    write_json(folder / filename, feed)
+    if git(folder, "add", filename).returncode:
+        warn(f"Cannot stage merged {filename}; will retry on next cycle.")
+        return False
+    staged = git(folder, "diff", "--cached", "--quiet").returncode
+    if staged and (staged != 1 or git(folder, "commit", "-m", message).returncode):
+        warn(f"Cannot commit merged {filename}; will retry on next cycle.")
+        return False
+    return True
+
+
+def push_json_feed(folder, branch, filename, feed, message, *, merge_row=None):
+    """Push a single-file JSON data branch, merging concurrent runs cleanly on non-fast-forward."""
+    def push():
+        return git(folder, "push", "origin", f"HEAD:refs/heads/{branch}").returncode == 0
+
+    if push():
+        return True
+    time.sleep(2.0)
+    if git(folder, "fetch", "origin", branch).returncode:
+        warn(f"Cannot fetch {branch}; will retry on next cycle.")
+        return False
+    moved = git(folder, "merge-base", "--is-ancestor", f"origin/{branch}", "HEAD").returncode == 1
+    if moved and not rebuild_json_feed(folder, f"origin/{branch}", filename, feed, message, merge_row=merge_row):
+        return False
+    return push()
+

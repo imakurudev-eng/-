@@ -6,7 +6,7 @@ import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261225-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261221-1";
-import { extractRaceAutoOdds, fetchBoatOddsFeed, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261225-1";
+import { buildBoatFormations, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261227-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -93,6 +93,8 @@ let searchIndex = null;
 const viewDirty = { predict: true, race: true, raceSlots: true, stadiums: true, analytics: true };
 let lastBeforeCache = null;
 let lastBoatSim = null;
+let lastBoatEvState = null;
+let urlRaceTarget = null;
 let programBoard;
 let lastBoatUpset = null;
 let BOAT_ODDS_FEED = null;
@@ -102,7 +104,52 @@ let boatOddsPollTimer = null;
 let boatOddsLastFetchedAt = 0;
 let noRaceDay = false;
 
+function bindRowActivation(row, handler) {
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.onclick = handler;
+  row.onkeydown = e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      handler();
+    }
+  };
+}
 
+function attachTablistKeys(container) {
+  if (!container) return;
+  container.addEventListener("keydown", e => {
+    const tabs = [...container.querySelectorAll('[role="tab"]:not([disabled])')];
+    const idx = tabs.indexOf(e.target);
+    if (idx < 0 || tabs.length < 2) return;
+    let next = -1;
+    if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
+}
+
+function syncWindSelectState() {
+  const speedEl = document.getElementById("race-wind-speed");
+  const selEl = document.getElementById("race-wind-select");
+  if (!speedEl || !selEl) return;
+  const hasNum = inputValue(speedEl) !== null;
+  selEl.disabled = hasNum;
+  selEl.title = hasNum ? "数値の風速(m/s)が入力されているため、こちらを優先使用しています" : "";
+}
+
+function enablePreviewIfDisabled() {
+  if (previewEnabled) return;
+  previewEnabled = true;
+  const btn = document.getElementById("preview-mode-btn");
+  if (btn) btn.setAttribute("aria-pressed", "true");
+  showToast("展示反映モードをONに切り替えました");
+}
 
 function debounce(fn, wait = 100) {
   let timer = null;
@@ -182,6 +229,7 @@ const appState = {
   trifectaHead: "all",
   ticketLimit: 15,
   evFilter: "all",
+  evViewMode: "list",
   evQuinellaShowAll: false,
   manualEnv: { wind: false, wave: false, grade: false },
   raceSlots: [
@@ -604,9 +652,9 @@ function renderSinglePrediction() {
   document.getElementById("res-title").textContent = `${r.name} × ${s.name} × ${appState.course}コース`;
 
   const badges = [
-    `<span class="grade-tag g-${r.grade}">${r.grade}</span>`,
+    `<span class="grade-tag g-${escapeHTML(r.grade)}">${escapeHTML(r.grade)}</span>`,
     `<span class="badge-soft mono">登番 ${r.reg}</span>`,
-    `<span class="badge-soft">${r.branch}支部${r.gender === "F" ? "・女子" : ""}</span>`,
+    `<span class="badge-soft">${escapeHTML(r.branch)}支部${r.gender === "F" ? "・女子" : ""}</span>`,
     `<span class="badge-soft num">1年勝率 ${r.wr1y.toFixed(2)}</span>`,
     `<span class="badge-soft num">能力指数 ${r.ability}</span>`,
   ];
@@ -650,7 +698,7 @@ function renderSinglePrediction() {
     const style = pos ? `left:50%;width:${halfPct.toFixed(1)}%` : `left:${(50 - halfPct).toFixed(1)}%;width:${halfPct.toFixed(1)}%`;
     return `
       <div class="factor-row">
-        <span class="factor-name">${t.label}</span>
+        <span class="factor-name">${escapeHTML(t.label)}</span>
         <div class="div-bar-track">
           <span class="div-bar-axis"></span>
           ${isZero ? "" : `<span class="div-bar-fill ${pos ? "is-pos" : "is-neg"}" style="${style}"></span>`}
@@ -686,12 +734,12 @@ function renderSinglePrediction() {
   }).join("");
 
   document.querySelectorAll("#racer-courses-list [data-pick-course]").forEach(el => {
-    el.onclick = () => {
+    bindRowActivation(el, () => {
       appState.course = Number(el.dataset.pickCourse);
       renderCourseButtons();
       renderSinglePrediction();
       syncUrl();
-    };
+    });
   });
 
   const [nige, sasare, makurare, nigashi, maezuke] = r.adv;
@@ -700,8 +748,8 @@ function renderSinglePrediction() {
   const more = r.methods34 ? `<div>3C 捲り ${r.methods34[0]}%・捲り差し ${r.methods34[1]}% ｜ 4C 捲り ${r.methods34[2]}%・捲り差し ${r.methods34[3]}%</div>` : "";
   const directHtml = direct ? `<div><strong>${appState.course}C当地直接実測</strong> ${direct[1]}勝 / ${direct[0]}走${direct[0] ? ` ・ 2連 ${(100 * direct[2] / direct[0]).toFixed(1)}% ・ 3連 ${(100 * direct[3] / direct[0]).toFixed(1)}%` : ""}</div>` : "";
   const locHtml = b.locArr
-    ? `<div><strong>${s.name} 当地実測（全コース）</strong> ${b.locArr[1]}勝/${b.locArr[0]}走 (${(b.locArr[1]/b.locArr[0]*100).toFixed(1)}%) ・ 3連対 ${(b.locArr[3]/b.locArr[0]*100).toFixed(1)}% ・ ST ${b.locArr[4].toFixed(3)}</div>`
-    : `<div><strong>${s.name} 当地実測（全コース）</strong> 出走データなし（全国コース実力＋場特性で算出）</div>`;
+    ? `<div><strong>${escapeHTML(s.name)} 当地実測（全コース）</strong> ${b.locArr[1]}勝/${b.locArr[0]}走 (${(b.locArr[1]/b.locArr[0]*100).toFixed(1)}%) ・ 3連対 ${(b.locArr[3]/b.locArr[0]*100).toFixed(1)}% ・ ST ${b.locArr[4].toFixed(3)}</div>`
+    : `<div><strong>${escapeHTML(s.name)} 当地実測（全コース）</strong> 出走データなし（全国コース実力＋場特性で算出）</div>`;
   document.getElementById("racer-extra-info").innerHTML = `
     <div><strong>${period} 決まり手</strong> 1C逃げ ${nige ?? "-"}%（差され ${sasare ?? "-"}% / 捲られ ${makurare ?? "-"}%）</div>
     <div>2C逃がし率 <strong>${nigashi ?? "-"}%</strong> ｜ 4〜6枠 前付け率 <strong>${maezuke ?? 0}%</strong></div>
@@ -938,6 +986,7 @@ function renderRaceSlots() {
         userEditedRaceSlots = true;
         slot[field] = inputValue(target);
         if (field === "exh") {
+          if (slot.exh != null) enablePreviewIfDisabled();
           slot.exhSource = slot.exh != null ? "manual" : null; slot.exhCleared = slot.exh == null;
           const quickInput = document.getElementById(`quick-exh-${frame}`);
           if (quickInput && quickInput.value !== target.value) quickInput.value = target.value;
@@ -1054,13 +1103,39 @@ function autoOddsPill(auto, title) {
 const expectedPayout = item => item.payout === item.odds ? ""
   : `<span class="ev-odds-sub">確定見込 ${item.payout.toFixed(1)}倍</span>`;
 
+function renderBoatEvItemHtml(item, idx, auto) {
+  const plus = item.ev >= 1.0;
+  const pill = item.source === "manual"
+    ? srcPill("manual", "手", "手入力オッズ")
+    : autoOddsPill(auto, "締切4分前公式オッズ");
+  return `
+    <div class="ev-top10-item ${plus ? "is-plus" : ""}">
+      <span class="ev-rank-badge">${idx + 1}</span>
+      <div class="ev-top10-main">
+        <div class="ev-top10-head">
+          <strong class="ev-top10-code mono">${item.code}</strong>
+          ${pill}
+        </div>
+        <div class="ev-top10-meta">
+          <span>${item.adjusted ? "補正確率" : "確率"} ${(item.prob * 100).toFixed(2)}%（AI ${item.probRank}位）</span>
+          <span>理論 ${item.fairOdds.toFixed(1)}倍</span>
+        </div>
+      </div>
+      <div class="ev-top10-right">
+        <span class="ev-val-strong">EV ${item.ev.toFixed(2)}</span>
+        <span class="ev-odds-sub">オッズ ${item.odds.toFixed(1)}倍</span>
+        ${expectedPayout(item)}
+      </div>
+    </div>`;
+}
+
 function renderBoatValueQuinellas(sim, auto, info) {
   const section = document.getElementById("ev-quinella-section");
   const grid = document.getElementById("ev-quinella-grid");
   const statusEl = document.getElementById("ev-quinella-status");
   const badgeEl = document.getElementById("ev-quinella-badge");
   const toggleBtn = document.getElementById("ev-quinella-toggle-btn");
-  if (!section || !grid) return;
+  if (!section || !grid) return null;
 
   const qMap = auto?.quinellaMap ?? null;
   if (!qMap || qMap.size === 0) {
@@ -1080,7 +1155,7 @@ function renderBoatValueQuinellas(sim, auto, info) {
           : "このレースの締切4分前2連複オッズ記録はありません。";
     if (statusEl) statusEl.textContent = emptyMsg;
     grid.innerHTML = `<div class="ev-top10-empty">${escapeHTML(emptyMsg)}</div>`;
-    return;
+    return null;
   }
 
   const ranked = rankValueQuinellas(sim.race.trifecta, {
@@ -1114,7 +1189,7 @@ function renderBoatValueQuinellas(sim, auto, info) {
 
   if (ranked.items.length === 0) {
     grid.innerHTML = `<div class="ev-top10-empty">有効な2連複オッズがありません。</div>`;
-    return;
+    return ranked;
   }
 
   grid.innerHTML = ranked.items.map((item, idx) => {
@@ -1141,6 +1216,7 @@ function renderBoatValueQuinellas(sim, auto, info) {
         </div>
       </div>`;
   }).join("");
+  return ranked;
 }
 
 function renderBoatEvTop10(sim = lastBoatSim) {
@@ -1149,9 +1225,12 @@ function renderBoatEvTop10(sim = lastBoatSim) {
   const statusEl = document.getElementById("ev-top10-status");
   const badgeEl = document.getElementById("ev-top10-badge");
   const headingEl = document.getElementById("ev-top10-heading");
+  const copyBtn = document.getElementById("boat-ev-copy-btn");
   if (!card || !grid) return;
   if (!sim?.race?.trifecta) {
     card.hidden = true;
+    lastBoatEvState = null;
+    if (copyBtn) copyBtn.disabled = true;
     clearBoatOddsPoll();
     return;
   }
@@ -1166,6 +1245,7 @@ function renderBoatEvTop10(sim = lastBoatSim) {
     head,
     limit: 10,
   });
+  const blocks = buildBoatFormations(ranked.items);
   const info = oddsScheduleInfo(ACTIVE_RACE, autoMeta);
   const provisional = isProvisionalOdds(autoMeta);
 
@@ -1191,36 +1271,55 @@ function renderBoatEvTop10(sim = lastBoatSim) {
     statusEl.textContent = summaryBits.join(" ｜ ");
   }
 
+  const opened = new Set(lastBoatEvState?.race === ACTIVE_RACE
+    ? [...grid.querySelectorAll("details.boat-form-block[open]")].map(d => d.dataset.boatFormKey) : []);
+
   if (ranked.items.length === 0) {
+    grid.classList.remove("is-formation");
     grid.innerHTML = `<div class="ev-top10-empty">${escapeHTML(info.message)}</div>`;
-  } else {
-    grid.innerHTML = ranked.items.map((item, idx) => {
-      const plus = item.ev >= 1.0;
-      const pill = item.source === "manual"
-        ? srcPill("manual", "手", "手入力オッズ")
-        : autoOddsPill(auto, "締切4分前公式オッズ");
+  } else if (appState.evViewMode === "formation") {
+    grid.classList.add("is-formation");
+    const pillsFor = arr => arr.map(f => `<span class="boat-pill b${f}">${f}</span>`).join("");
+    grid.innerHTML = blocks.map((blk, idx) => {
+      const plus = blk.maxEv >= 1.0;
+      const oddsBand = blk.minOdds === blk.maxOdds
+        ? `${blk.minOdds.toFixed(1)}倍`
+        : `${blk.minOdds.toFixed(1)}〜${blk.maxOdds.toFixed(1)}倍`;
       return `
-        <div class="ev-top10-item ${plus ? "is-plus" : ""}">
-          <span class="ev-rank-badge">${idx + 1}</span>
-          <div class="ev-top10-main">
-            <div class="ev-top10-head">
-              <strong class="ev-top10-code mono">${item.code}</strong>
-              ${pill}
+        <details class="boat-form-block ${plus ? "is-plus" : ""}" data-boat-form-idx="${idx}" data-boat-form-key="${escapeHTML(blk.display)}">
+          <summary class="boat-form-summary">
+            <div class="boat-form-top">
+              <div class="boat-form-legs">
+                <span class="boat-form-leg"><span class="boat-form-lbl">1着</span>${pillsFor(blk.first)}</span>
+                <span aria-hidden="true">—</span>
+                <span class="boat-form-leg"><span class="boat-form-lbl">2着</span>${pillsFor(blk.second)}</span>
+                <span aria-hidden="true">—</span>
+                <span class="boat-form-leg"><span class="boat-form-lbl">3着</span>${pillsFor(blk.third)}</span>
+                <strong class="mono" style="margin-left:4px;">${escapeHTML(blk.display)}</strong>
+              </div>
+              <span class="boat-form-pts">${blk.count}点 ▾</span>
             </div>
-            <div class="ev-top10-meta">
-              <span>${item.adjusted ? "補正確率" : "確率"} ${(item.prob * 100).toFixed(2)}%（AI ${item.probRank}位）</span>
-              <span>理論 ${item.fairOdds.toFixed(1)}倍</span>
+            <div class="boat-form-meta">
+              <span>最大EV <strong class="boat-form-ev">${blk.maxEv.toFixed(2)}</strong> / 平均EV <strong>${blk.avgEv.toFixed(2)}</strong></span>
+              <span>合計確率 <strong>${(blk.totalProb * 100).toFixed(2)}%</strong></span>
+              <span>オッズ帯 ${oddsBand}</span>
             </div>
-          </div>
-          <div class="ev-top10-right">
-            <span class="ev-val-strong">EV ${item.ev.toFixed(2)}</span>
-            <span class="ev-odds-sub">オッズ ${item.odds.toFixed(1)}倍</span>
-            ${expectedPayout(item)}
-          </div>
-        </div>`;
+          </summary>
+          <div class="boat-form-detail" data-boat-form-slot></div>
+        </details>`;
     }).join("");
+    if (opened.size) {
+      grid.querySelectorAll("details.boat-form-block").forEach((d, i) => {
+        if (opened.has(blocks[i].display)) d.open = true;
+      });
+    }
+  } else {
+    grid.classList.remove("is-formation");
+    grid.innerHTML = ranked.items.map((item, idx) => renderBoatEvItemHtml(item, idx, auto)).join("");
   }
-  renderBoatValueQuinellas(sim, auto, info);
+  const qRanked = renderBoatValueQuinellas(sim, auto, info);
+  lastBoatEvState = { blocks, items: ranked.items, quinellas: qRanked?.items || [], auto, race: ACTIVE_RACE, head };
+  if (copyBtn) copyBtn.disabled = blocks.length === 0 && !(qRanked?.plusCount > 0);
   card.hidden = false;
   scheduleBoatOddsPoll(autoMeta);
 }
@@ -1324,8 +1423,10 @@ function renderBoatTicketGrids(sim = lastBoatSim, { exacta: includeExacta = fals
   const visibleLimit = detailedRace ? appState.ticketLimit : Math.min(appState.ticketLimit, 15);
   const showAll = detailedRace && fullTickets;
   const allButton = document.getElementById("all-tickets-btn");
-  allButton.setAttribute("aria-pressed", String(showAll));
-  allButton.textContent = showAll ? "上位だけ表示" : sim.conditional ? "有効な全通り" : "全120通り";
+  allButton.disabled = isEvFiltered;
+  allButton.title = isEvFiltered ? "EV絞り込み中は該当する全通りを表示しています" : "";
+  allButton.setAttribute("aria-pressed", String(showAll && !isEvFiltered));
+  allButton.textContent = showAll && !isEvFiltered ? "上位だけ表示" : sim.conditional ? "有効な全通り" : "全120通り";
   const triDisplay = isEvFiltered || showAll ? filtered : filtered.slice(0, visibleLimit);
   const titleEl = document.getElementById("trifecta-title");
   if (titleEl) {
@@ -2001,6 +2102,7 @@ function renderQuickExhibitionPanel() {
     input.oninput = ({ target }) => {
       userEditedRaceSlots = true;
       slot.exh = inputValue(target);
+      if (slot.exh != null) enablePreviewIfDisabled();
       slot.exhSource = slot.exh != null ? "manual" : null; slot.exhCleared = slot.exh == null;
       const srcWrap = cell.querySelector(`[data-qexh-src="${frame}"]`);
       if (srcWrap) srcWrap.innerHTML = slot.exh != null ? srcPill("manual", "手") : srcPill("missing", "未");
@@ -2112,6 +2214,7 @@ function renderRaceSummary() {
       <button type="button" class="race-step-btn" id="boat-prev-race-btn" ${prevRace ? "" : "disabled"} aria-label="前のレース">◀ 前R</button>
       <button type="button" class="race-step-btn" id="boat-next-race-btn" ${nextRace ? "" : "disabled"} aria-label="次のレース">次R ▶</button>
     </span>` : "";
+  const shareBtnHtml = `<button type="button" class="race-share-btn" id="boat-copy-race-url-btn" title="このレースの直リンクURLをコピー">レースURLコピー</button>`;
   box.innerHTML = `
     <div class="race-summary-top">
       <div class="race-summary-title">
@@ -2119,6 +2222,7 @@ function renderRaceSummary() {
         <span>${escapeHTML(jcd)} ${escapeHTML(venue)} ${race.rno}R</span>
         ${race.title ? `<span style="font-weight:600;color:var(--ink-2);">${escapeHTML(race.title)}</span>` : ""}
         ${stepHtml}
+        ${shareBtnHtml}
       </div>
       <span class="section-sub num" style="margin:0;">${srcTag} ${escapeHTML(TODAY?.sourceLabel || date)}</span>
     </div>
@@ -2142,11 +2246,30 @@ function renderRaceSummary() {
   if (prevBtn) prevBtn.onclick = () => stepTo(prevRace);
   const nextBtn = box.querySelector("#boat-next-race-btn");
   if (nextBtn) nextBtn.onclick = () => stepTo(nextRace);
+  const shareBtn = box.querySelector("#boat-copy-race-url-btn");
+  if (shareBtn) {
+    shareBtn.onclick = async () => {
+      const url = new URL(window.location.pathname, window.location.origin);
+      url.searchParams.set("view", "race");
+      url.searchParams.set("date", date);
+      url.searchParams.set("v", jcd);
+      url.searchParams.set("rno", String(race.rno));
+      url.hash = "race";
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        showToast(`${venue}${race.rno}R の共有URLをコピーしました`);
+      } catch {
+        window.history.replaceState(null, "", url.toString());
+        showToast("URLをアドレスバーに反映しました");
+      }
+    };
+  }
   const fcBtn = box.querySelector("#apply-forecast-wind-btn");
   if (fcBtn && ACTIVE_ENV?.forecast) {
     fcBtn.onclick = () => {
       document.getElementById("race-wind-speed").value = String(ACTIVE_ENV.forecast.windSpeed);
       appState.manualEnv.wind = true;
+      syncWindSelectState();
       renderRaceSimulation();
       showToast(`予報風速 ${ACTIVE_ENV.forecast.windSpeed.toFixed(1)}m を反映しました`);
     };
@@ -2177,6 +2300,7 @@ function clearActiveRaceSelection() {
 function leaveOfficialRace() {
   noRaceDay = true;
   userEditedRaceSlots = false;
+  fullTickets = false;
   clearBoatOddsPoll();
   EV_ODDS.clear();
   savedOdds = {};
@@ -2188,8 +2312,13 @@ function leaveOfficialRace() {
   appState.evQuinellaShowAll = false;
   appState.manualEnv = { wind: false, wave: false, grade: false };
   document.getElementById("trifecta-head-filter").value = "all";
-  document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b.dataset.evFilter === "all"));
+  document.querySelectorAll("[data-ev-filter]").forEach(b => {
+    const act = b.dataset.evFilter === "all";
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
   for (const id of ["race-wind-speed", "race-wave-height", "race-grade"]) document.getElementById(id).value = "";
+  syncWindSelectState();
   clearActiveRaceSelection();
   if (appState.view === "race") renderRaceSimulation();
 }
@@ -2220,13 +2349,18 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
   if (!keepInputs) {
     previewEnabled = true;
     conditionalStarters = false;
+    fullTickets = false;
     appState.raceWind = "";
     appState.trifectaHead = "all";
     appState.evFilter = "all";
     appState.evQuinellaShowAll = false;
     appState.manualEnv = { wind: false, wave: false, grade: false };
     EV_ODDS.clear();
-    document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b.dataset.evFilter === "all"));
+    document.querySelectorAll("[data-ev-filter]").forEach(b => {
+      const act = b.dataset.evFilter === "all";
+      b.classList.toggle("is-active", act);
+      b.setAttribute("aria-pressed", String(act));
+    });
   }
   const priorRunMap = getSameDayPriorRuns(TODAY?.venues?.[jcd], race.rno);
   const boatByFrame = new Map((race.boats || []).map(b => [b.frame, b]));
@@ -2309,6 +2443,7 @@ function selectOfficialRace(jcd, race, date, { ocrEntries = [], preserveExh = fa
     "trifecta-head-filter": appState.trifectaHead,
     "race-grade": prevGrade !== null ? prevGrade : (race.modelGrade || ""),
   })) document.getElementById(id).value = value;
+  syncWindSelectState();
 
   debouncedRaceSim.cancel();
   envFetchedKey = null;
@@ -2531,9 +2666,11 @@ async function fetchAndRenderRaceDay(dateIso, { forceRefresh = false, autoSelect
         if (appState.view === "race" && sameDate) ensureActiveRaceEnv(true);
       }
     } else {
+      const target = urlRaceTarget;
+      urlRaceTarget = null;
       renderRaceDay(day, {
-        preferredJcd: sameDate ? ACTIVE_RACE.jcd : null,
-        preferredRno: sameDate ? ACTIVE_RACE.race.rno : null,
+        preferredJcd: sameDate ? ACTIVE_RACE.jcd : (target?.jcd || null),
+        preferredRno: sameDate ? ACTIVE_RACE.race.rno : (target?.rno ?? null),
         autoSelect: autoSelect && (!userEditedRaceSlots || sameDate),
         preserveExh: sameDate, forceEnvRefresh: forceRefresh && !background,
       });
@@ -2571,7 +2708,8 @@ function initRaceDaySelector() {
   const applyApiCourseBtn = document.getElementById("apply-api-course-btn");
 
   const todayIso = getJstDate();
-  dateInput.value = todayIso;
+  dateInput.value = urlRaceTarget?.date || todayIso;
+  followingToday = dateInput.value === todayIso;
   dateInput.onchange = () => {
     if (!dateInput.value) return;
     followingToday = dateInput.value === getJstDate();
@@ -2611,6 +2749,7 @@ function initRaceDaySelector() {
   };
   applyApiExhBtn.onclick = () => {
     if (!ACTIVE_RACE?.race?.boats) return;
+    enablePreviewIfDisabled();
     const byFrame = new Map(ACTIVE_RACE.race.boats.map(b => [b.frame, b]));
     appState.raceSlots.forEach((slot, i) => {
       const b = byFrame.get(i + 1);
@@ -2628,6 +2767,7 @@ function initRaceDaySelector() {
   applyApiCourseBtn.onclick = () => {
     const courses = ACTIVE_RACE?.race?.preview?.previewCourses;
     if (!courses || courses.length !== 6 || new Set(courses).size !== 6) return;
+    enablePreviewIfDisabled();
     courses.forEach((course, i) => {
       appState.raceSlots[i].manualCourse = false;
       appState.raceSlots[i].apiCourse = true;
@@ -2655,7 +2795,10 @@ function initScreenshot() {
       const [jcd, race] = exact[0];
       const select = document.getElementById("today-venue");
       if ([...select.options].some(o => o.value === jcd)) {
-        renderRaceDay(TODAY, { preferredJcd: jcd, preferredRno: race.rno, autoSelect: true });
+        renderRaceDay(TODAY, { preferredJcd: jcd, preferredRno: race.rno, autoSelect: false });
+        document.querySelectorAll("#today-race-buttons button").forEach(b => {
+          b.setAttribute("aria-pressed", String(Number(b.dataset.rno) === race.rno));
+        });
       }
       selectOfficialRace(jcd, race, TODAY.date, { ocrEntries: entries });
       status.textContent = "6艇を反映しました。開催場・レースと自動照合しました。";
@@ -2823,9 +2966,9 @@ function renderHeatmap() {
       `<td class="r num" style="${cellStyle(v, i)}font-weight:700;">${v.toFixed(1)}${isSeas && i === 4 ? "pt" : "%"}</td>`
     ).join("");
     return `
-      <tr class="clickable" data-hm-jcd="${s.jcd}">
-        <td><strong class="mono" style="color:var(--ink-3);margin-right:6px;">${s.jcd}</strong><strong>${s.name}</strong></td>
-        <td style="color:var(--ink-2);">${s.area}・${s.water}</td>
+      <tr class="clickable" data-hm-jcd="${escapeHTML(s.jcd)}">
+        <td><strong class="mono" style="color:var(--ink-3);margin-right:6px;">${escapeHTML(s.jcd)}</strong><strong>${escapeHTML(s.name)}</strong></td>
+        <td style="color:var(--ink-2);">${escapeHTML(s.area)}・${escapeHTML(s.water)}</td>
         ${tds}
         <td class="r num">${s.manshu.toFixed(1)}%</td>
         <td class="r num">${s.avg3t.toLocaleString()}円</td>
@@ -2845,11 +2988,11 @@ function renderHeatmap() {
     </table>`;
 
   document.querySelectorAll("[data-hm-jcd]").forEach(tr => {
-    tr.onclick = () => {
+    bindRowActivation(tr, () => {
       selectMainStadium(tr.dataset.hmJcd);
       switchView("predict");
       showToast(`${stadiumById.get(tr.dataset.hmJcd).name}を勝率予測にセットしました`);
-    };
+    });
   });
 }
 
@@ -2864,8 +3007,8 @@ function renderRankings() {
     body = list.map((x, i) => `
       <tr class="clickable" data-rk-reg="${x.reg_no}">
         <td class="mono">${i + 1}</td>
-        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
-        <td>${x.branch}</td>
+        <td><strong>${escapeHTML(x.name)}</strong> <span class="grade-tag g-${escapeHTML(x.grade)}">${escapeHTML(x.grade)}</span></td>
+        <td>${escapeHTML(x.branch)}</td>
         <td class="r num"><strong>${x.win_rate.toFixed(2)}</strong></td>
         <td class="r num">${x.win_pct.toFixed(1)}%</td>
         <td class="r num">${x.top3_pct.toFixed(1)}%</td>
@@ -2878,8 +3021,8 @@ function renderRankings() {
     body = list.map((x, i) => `
       <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-crs="${crs}">
         <td class="mono">${i + 1}</td>
-        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
-        <td>${x.branch}</td>
+        <td><strong>${escapeHTML(x.name)}</strong> <span class="grade-tag g-${escapeHTML(x.grade)}">${escapeHTML(x.grade)}</span></td>
+        <td>${escapeHTML(x.branch)}</td>
         <td class="r num"><strong style="color:var(--teal);">${x.win_pct.toFixed(1)}%</strong></td>
         <td class="r num">${x.top2_pct.toFixed(1)}%</td>
         <td class="r num">${x.top3_pct.toFixed(1)}%</td>
@@ -2891,8 +3034,8 @@ function renderRankings() {
     body = list.map((x, i) => `
       <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-crs="2">
         <td class="mono">${i + 1}</td>
-        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
-        <td>${x.branch}</td>
+        <td><strong>${escapeHTML(x.name)}</strong> <span class="grade-tag g-${escapeHTML(x.grade)}">${escapeHTML(x.grade)}</span></td>
+        <td>${escapeHTML(x.branch)}</td>
         <td class="r num"><strong>${x.nigashi_pct.toFixed(1)}%</strong></td>
         <td class="r num">${x.sashi_pct.toFixed(1)}%</td>
         <td class="r num">${x.makuri_pct.toFixed(1)}%</td>
@@ -2903,8 +3046,8 @@ function renderRankings() {
     body = list.map((x, i) => `
       <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-crs="1">
         <td class="mono">${i + 1}</td>
-        <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
-        <td>${x.branch}</td>
+        <td><strong>${escapeHTML(x.name)}</strong> <span class="grade-tag g-${escapeHTML(x.grade)}">${escapeHTML(x.grade)}</span></td>
+        <td>${escapeHTML(x.branch)}</td>
         <td class="r num"><strong style="color:var(--teal);">${x.maezuke_pct.toFixed(1)}%</strong></td>
         <td class="r num">${x.outer_n}</td>
       </tr>`).join("");
@@ -2913,10 +3056,10 @@ function renderRankings() {
     body = list.map((x, i) => {
       const stObj = DATA.stadiums.find(s => s.name === x.stadium);
       return `
-        <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-jcd="${stObj ? stObj.jcd : ""}">
+        <tr class="clickable" data-rk-reg="${x.reg_no}" data-rk-jcd="${stObj ? escapeHTML(stObj.jcd) : ""}">
           <td class="mono">${i + 1}</td>
-          <td><strong>${x.name}</strong> <span class="grade-tag g-${x.grade}">${x.grade}</span></td>
-          <td><strong>${x.stadium}</strong></td>
+          <td><strong>${escapeHTML(x.name)}</strong> <span class="grade-tag g-${escapeHTML(x.grade)}">${escapeHTML(x.grade)}</span></td>
+          <td><strong>${escapeHTML(x.stadium)}</strong></td>
           <td class="r num">${x.obs_win_pct.toFixed(1)}%</td>
           <td class="r num" style="color:var(--ink-3);">${x.exp_win_pct.toFixed(1)}%</td>
           <td class="r num is-up"><strong>+${x.diff_pt.toFixed(1)}pt</strong></td>
@@ -2928,7 +3071,7 @@ function renderRankings() {
 
   document.getElementById("rank-table-wrap").innerHTML = `<table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
   document.querySelectorAll("#rank-table-wrap [data-rk-reg]").forEach(tr => {
-    tr.onclick = async () => {
+    bindRowActivation(tr, async () => {
       const rid = Number(tr.dataset.rkReg);
       if (partialRoster && !racerById.has(rid)) {
         const ok = await ensureFullRoster?.();
@@ -2941,7 +3084,7 @@ function renderRankings() {
       selectMainRacer(rid);
       switchView("predict");
       showToast(`${racerById.get(rid).name}を勝率予測にセットしました`);
-    };
+    });
   });
 }
 
@@ -3201,7 +3344,7 @@ function renderStaticAnalytics() {
         <td class="r num" style="color:var(--teal);font-weight:700;">${(e0 ? (e1 / e0).toFixed(2) : "—")}倍</td>
         <td class="r num"><strong>${s1.toFixed(1)}%</strong></td>
         <td class="r num" style="color:var(--ink-3);">${s0.toFixed(1)}%</td>
-        <td class="r num is-up" style="font-weight:700;">${(s1 / s0).toFixed(2)}倍</td>
+        <td class="r num is-up" style="font-weight:700;">${(s0 ? (s1 / s0).toFixed(2) : "—")}倍</td>
       </tr>`;
   }).join("");
 
@@ -3304,7 +3447,7 @@ function initScrollTopButton() {
 function switchView(viewName) {
   if (viewName !== "race") {
     clearBoatOddsPoll();
-    if (location.hash === "#compare") {
+    if (location.hash === "#compare" || location.hash === "#race") {
       history.replaceState(null, "", location.pathname + location.search);
     }
   }
@@ -3326,9 +3469,22 @@ function switchView(viewName) {
 
 function syncUrl() {
   const url = new URL(window.location.href);
+  url.searchParams.delete("view");
+  url.searchParams.delete("date");
+  url.searchParams.delete("v");
+  url.searchParams.delete("rno");
   url.searchParams.set("r", String(appState.racerId));
   url.searchParams.set("s", appState.jcd);
   url.searchParams.set("c", String(appState.course));
+  if (appState.season) url.searchParams.set("se", appState.season);
+  else url.searchParams.delete("se");
+  if (appState.wind) url.searchParams.set("wi", appState.wind);
+  else url.searchParams.delete("wi");
+  if (typeof appState.motor2ren === "number" && Number.isFinite(appState.motor2ren)) {
+    url.searchParams.set("mt", String(appState.motor2ren));
+  } else {
+    url.searchParams.delete("mt");
+  }
   window.history.replaceState(null, "", url.toString());
 }
 
@@ -3337,9 +3493,29 @@ function readInitialUrl() {
   const r = Number(params.get("r"));
   const s = params.get("s");
   const c = Number(params.get("c"));
+  const se = params.get("se");
+  const wi = params.get("wi");
+  const mt = params.get("mt");
   if (r && racerById.has(r)) appState.racerId = r;
   if (s && stadiumById.has(s.padStart(2, "0"))) appState.jcd = s.padStart(2, "0");
   if (c >= 1 && c <= 6) appState.course = c;
+  if (["spring", "summer", "autumn", "winter"].includes(se)) appState.season = se;
+  if (wi && DATA?.wind && Object.prototype.hasOwnProperty.call(DATA.wind, wi)) appState.wind = wi;
+  if (mt !== null && mt !== "") {
+    const mv = parseFloat(mt);
+    if (Number.isFinite(mv) && mv >= 0 && mv <= 100) appState.motor2ren = mv;
+  }
+
+  const view = params.get("view");
+  const dateParam = params.get("date");
+  const vParam = params.get("v");
+  const rnoParam = Number(params.get("rno"));
+  const validDate = dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : null;
+  const validJcd = vParam && stadiumById.has(vParam.padStart(2, "0")) ? vParam.padStart(2, "0") : null;
+  const validRno = Number.isInteger(rnoParam) && rnoParam >= 1 && rnoParam <= 12 ? rnoParam : null;
+  if (view === "race" || validJcd || validRno != null || validDate) {
+    urlRaceTarget = { date: validDate, jcd: validJcd, rno: validRno };
+  }
 }
 
 let toastTimer = null;
@@ -3482,6 +3658,10 @@ async function init() {
     populateStadiumDropdowns();
     document.getElementById("stadium-select").value = appState.jcd;
     document.getElementById("race-stadium-select").value = appState.raceJcd;
+    document.getElementById("season-select").value = appState.season;
+    document.getElementById("wind-select").value = appState.wind;
+    if (appState.motor2ren != null) document.getElementById("motor-input").value = String(appState.motor2ren);
+    if (!DATA.meta?.model_as_of) document.getElementById("exh-select").hidden = false;
 
     const initR = racerById.get(appState.racerId) || racerById.get(firstRacerReg);
     appState.racerId = initR.reg;
@@ -3517,10 +3697,16 @@ async function init() {
       history.replaceState(null, "", "#compare");
       openBoard();
     };
+    window.addEventListener("hashchange", () => {
+      if (location.hash === "#compare") openBoard();
+      else if (location.hash === "#race" && appState.view !== "race") switchView("race");
+    });
     // Wire events
     document.querySelectorAll(".nav-btn").forEach(btn => {
       btn.onclick = () => switchView(btn.dataset.view);
     });
+    attachTablistKeys(document.querySelector(".main-nav"));
+    attachTablistKeys(document.querySelector('#race-ev-top10-card [role="tablist"]'));
     document.getElementById("brand-home").onclick = (e) => {
       e.preventDefault();
       switchView("predict");
@@ -3547,10 +3733,14 @@ async function init() {
       renderSinglePrediction();
     };
 
-    document.querySelectorAll(".seg-btn").forEach(btn => {
+    document.querySelectorAll("[data-term]").forEach(btn => {
       btn.onclick = () => {
         appState.term = btn.dataset.term;
-        document.querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-term]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         renderSinglePrediction();
       };
     });
@@ -3610,6 +3800,47 @@ async function init() {
     if (refreshOddsBtn) {
       refreshOddsBtn.onclick = () => refreshBoatOdds({ force: true, silent: false });
     }
+    document.querySelectorAll("[data-boat-ev-mode]").forEach(btn => {
+      btn.onclick = () => {
+        appState.evViewMode = btn.dataset.boatEvMode === "formation" ? "formation" : "list";
+        document.querySelectorAll("[data-boat-ev-mode]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-selected", String(act));
+        });
+        if (lastBoatSim) renderBoatEvTop10(lastBoatSim);
+      };
+    });
+    document.getElementById("boat-ev-copy-btn")?.addEventListener("click", async () => {
+      const st = lastBoatEvState;
+      if (!st || (!st.blocks?.length && !st.quinellas?.some(q => q.ev >= 1.0))) return;
+      const venue = st.race ? (stadiumById.get(st.race.jcd)?.name ?? st.race.jcd) : (stadiumById.get(appState.raceJcd)?.name ?? appState.raceJcd);
+      const rnoStr = st.race?.race?.rno != null ? `${st.race.race.rno}R` : "シミュレーション";
+      const dateStr = st.race?.date || getJstDate();
+      const headTag = st.head && st.head !== "all" ? ` 1着${st.head}枠` : "";
+      const title = `${dateStr} ${venue}${rnoStr} 3連単EV TOP10${headTag}`;
+      const text = formatBoatCopyMemo(st.blocks, { title, totalTickets: st.items.length, quinellas: st.quinellas });
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`投票メモ（${st.blocks.length}組・${st.items.length}点）をコピーしました`);
+      } catch {
+        showToast("クリップボードへのコピーに失敗しました");
+      }
+    });
+    document.getElementById("ev-top10-grid")?.addEventListener("toggle", event => {
+      const details = event.target;
+      if (!(details instanceof HTMLDetailsElement) || !details.classList.contains("boat-form-block")) return;
+      const slot = details.querySelector("[data-boat-form-slot]");
+      if (!slot) return;
+      if (!details.open) {
+        slot.replaceChildren();
+        return;
+      }
+      const idx = Number(details.dataset.boatFormIdx);
+      const blk = lastBoatEvState?.blocks?.[idx];
+      if (!blk) return;
+      slot.innerHTML = blk.tickets.map((item, k) => renderBoatEvItemHtml(item, k, lastBoatEvState.auto)).join("");
+    }, true);
     const evQuinellaToggleBtn = document.getElementById("ev-quinella-toggle-btn");
     if (evQuinellaToggleBtn) {
       evQuinellaToggleBtn.onclick = () => {
@@ -3644,7 +3875,11 @@ async function init() {
         savedOdds = {};
         persistOdds();
         appState.evFilter = "all";
-        document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b.dataset.evFilter === "all"));
+        document.querySelectorAll("[data-ev-filter]").forEach(b => {
+          const act = b.dataset.evFilter === "all";
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         document.querySelectorAll("#race-table-wrap [data-ev-key]").forEach(inp => {
           inp.value = "";
           updateEv(inp);
@@ -3665,21 +3900,33 @@ async function init() {
       } else {
         el.addEventListener("input", (e) => {
           appState.manualEnv[key] = e.target.value !== "";
+          if (id === "race-wind-speed") syncWindSelectState();
           debouncedRaceSim();
         });
-        el.addEventListener("change", () => debouncedRaceSim.flush());
+        el.addEventListener("change", () => {
+          if (id === "race-wind-speed") syncWindSelectState();
+          debouncedRaceSim.flush();
+        });
       }
     }
 
     document.querySelector(".coverage-options").onclick = event => {
       const button = event.target.closest("button[data-limit]");
       if (!button || !lastBoatSim) return;
+      fullTickets = false;
       appState.ticketLimit = Number(button.dataset.limit);
       renderBoatTicketGrids();
     };
 
     // Race Simulator controls
-    document.getElementById("race-stadium-select").onchange = (e) => { appState.raceJcd = e.target.value; renderRaceSimulation(); };
+    document.getElementById("race-stadium-select").onchange = (e) => {
+      appState.raceJcd = e.target.value;
+      if (ACTIVE_RACE && ACTIVE_RACE.jcd !== e.target.value) {
+        userEditedRaceSlots = true;
+        clearActiveRaceSelection();
+      }
+      renderRaceSimulation();
+    };
     document.getElementById("race-season-select").onchange = (e) => { appState.raceSeason = e.target.value; renderRaceSimulation(); };
     document.getElementById("race-wind-select").onchange = (e) => { appState.raceWind = e.target.value; renderRaceSimulation(); };
     document.getElementById("trifecta-head-filter").onchange = (e) => {
@@ -3689,7 +3936,11 @@ async function init() {
     document.querySelectorAll("[data-ev-filter]").forEach(btn => {
       btn.onclick = () => {
         appState.evFilter = btn.dataset.evFilter;
-        document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-ev-filter]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         if (lastBoatSim) renderBoatTicketGrids(lastBoatSim, { exacta: false });
       };
     });
@@ -3720,21 +3971,29 @@ async function init() {
           for (const r of racerById.values()) {
             if (r.grade === "A1") a1s.push(r.reg);
           }
+          const pool = a1s.length >= 6 ? a1s : [...racerById.keys()];
+          if (pool.length < 6) return;
           const picked = [];
           while (picked.length < 6) {
-            const id = a1s[Math.floor(Math.random() * a1s.length)];
+            const id = pool[Math.floor(Math.random() * pool.length)];
             if (!picked.includes(id)) picked.push(id);
           }
           const rndSt = DATA.stadiums[Math.floor(Math.random() * DATA.stadiums.length)].jcd;
           setLineup(rndSt, picked);
         }
         userEditedRaceSlots = true;
+        fullTickets = false;
         appState.raceTitle = "";
         appState.evFilter = "all";
         EV_ODDS.clear();
         lastBeforeCache = null;
-        document.querySelectorAll("[data-ev-filter]").forEach(b => b.classList.toggle("is-active", b.dataset.evFilter === "all"));
+        document.querySelectorAll("[data-ev-filter]").forEach(b => {
+          const act = b.dataset.evFilter === "all";
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         for (const id of ["race-wind-speed", "race-wave-height", "race-grade"]) document.getElementById(id).value = "";
+        syncWindSelectState();
         clearActiveRaceSelection();
         renderRaceSlots();
         renderRaceSimulation();
@@ -3752,8 +4011,9 @@ async function init() {
     renderQuickChips();
     renderCourseButtons();
     const startOnCompare = location.hash === "#compare";
-    if (startOnCompare) {
-      board.open = true;
+    const startOnRace = startOnCompare || location.hash === "#race" || Boolean(urlRaceTarget);
+    if (startOnRace) {
+      if (startOnCompare) board.open = true;
       appState.view = "race";
       document.querySelectorAll(".view-panel").forEach(p => {
         p.classList.toggle("is-active", p.id === "view-race");
@@ -3846,7 +4106,8 @@ async function init() {
     startProgram = () => {
       if (started || raceDayRequest) return;
       started = true;
-      fetchAndRenderRaceDay(getJstDate());
+      const targetDate = urlRaceTarget?.date || document.getElementById("today-date")?.value || getJstDate();
+      fetchAndRenderRaceDay(targetDate);
     };
     if (appState.view === "race") startProgram();
     if (partialRoster && requestedUrlRacer && !racerById.has(requestedUrlRacer)) ensureFullRoster();
@@ -3934,7 +4195,7 @@ async function init() {
     const loadingEl = document.getElementById("loading-state");
     loadingEl.hidden = false;
     loadingEl.innerHTML =
-      `<span style="color:var(--down);">データの読み込みに失敗しました (${err.message})。ページを再読み込みしてください。</span>`;
+      `<span style="color:var(--down);">データの読み込みに失敗しました (${escapeHTML(err.message)})。ページを再読み込みしてください。</span>`;
   }
 }
 

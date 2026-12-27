@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="modulepreload" href="./race-model.mjs?v=20261221-1" />
-  <link rel="modulepreload" href="./live-weights.mjs?v=20261220-2" />
+  <link rel="modulepreload" href="./live-weights.mjs?v=20261227-1" />
+  <link rel="modulepreload" href="./market-blend.mjs?v=20261227-1" />
   <link rel="modulepreload" href="./public-version.mjs?v=1" />
   <link rel="modulepreload" href="./live-odds.mjs?v=20261223-3" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
@@ -24,7 +25,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261227-1" />
+  <link rel="stylesheet" href="./style.css?v=20261227-2" />
 </head>
 <body>
   <header class="site-header">
@@ -38,10 +39,10 @@
       </a>
 
       <nav class="main-nav" role="tablist" aria-label="メインナビゲーション">
-        <button id="nav-predict" class="nav-btn is-active" role="tab" aria-selected="true" data-view="predict">勝率即時<wbr>予測</button>
-        <button id="nav-race" class="nav-btn" role="tab" aria-selected="false" data-view="race">出馬表<wbr>レース予想</button>
-        <button id="nav-courses" class="nav-btn" role="tab" aria-selected="false" data-view="courses">全国10場<wbr>比較</button>
-        <button id="nav-analytics" class="nav-btn" role="tab" aria-selected="false" data-view="analytics">データ解説・<wbr>ランキング</button>
+        <button id="nav-predict" aria-controls="view-predict" class="nav-btn is-active" role="tab" aria-selected="true" data-view="predict">勝率即時<wbr>予測</button>
+        <button id="nav-race" aria-controls="view-race" class="nav-btn" role="tab" aria-selected="false" data-view="race">出馬表<wbr>レース予想</button>
+        <button id="nav-courses" aria-controls="view-courses" class="nav-btn" role="tab" aria-selected="false" data-view="courses">全国10場<wbr>比較</button>
+        <button id="nav-analytics" aria-controls="view-analytics" class="nav-btn" role="tab" aria-selected="false" data-view="analytics">データ解説・<wbr>ランキング</button>
       </nav>
 
       <div class="header-actions">
@@ -67,7 +68,7 @@
 
     <div id="app-root" hidden>
       <!-- VIEW 1: INSTANT WIN-RATE PREDICTOR -->
-      <section id="view-predict" class="view-panel is-active" aria-labelledby="main-heading">
+      <section id="view-predict" class="view-panel is-active" role="tabpanel" aria-labelledby="nav-predict">
         <div class="hero-intro">
           <div>
             <h1 id="main-heading">騎手・競馬場・枠順を選ぶだけで勝率を即算出</h1>
@@ -77,6 +78,7 @@
             <span class="meta-chip">騎手 <strong id="active-jockey-count">—</strong>名 × <strong>10場</strong></span>
             <span class="meta-chip">実測 <strong id="history-race-count">—</strong></span>
             <span class="meta-chip" id="eval-summary"></span>
+            <a href="#compare" class="chip-btn compare-link">全場の予想を比較</a>
             <button type="button" id="go-today-races" class="chip-btn today-cta">今週の出馬表</button>
           </div>
         </div>
@@ -249,8 +251,8 @@
                 <div id="jockey-detail-sub" class="section-sub num"></div>
               </div>
               <div class="seg-tabs" role="group" aria-label="表示切替">
-                <button class="seg-btn is-active" data-jtab="surf">芝・ダート/距離</button>
-                <button class="seg-btn" data-jtab="jyo">全国10場別</button>
+                <button type="button" class="seg-btn is-active" data-jtab="surf" aria-pressed="true">芝・ダート/距離</button>
+                <button type="button" class="seg-btn" data-jtab="jyo" aria-pressed="false">全国10場別</button>
               </div>
             </div>
             <div id="jockey-detail-list" class="course-list"></div>
@@ -274,7 +276,33 @@
       </section>
 
       <!-- VIEW 2: FULL RACECARD SIMULATOR (UP TO 18 HORSES) -->
-      <section id="view-race" class="view-panel" aria-labelledby="race-heading">
+      <section id="view-race" class="view-panel" role="tabpanel" aria-labelledby="nav-race">
+        <details id="compare" class="card program-board">
+          <summary>
+            <span>全場の予想を比較</span>
+            <span id="jra-board-date" class="num"></span>
+          </summary>
+          <div class="board-content">
+            <div class="board-controls">
+              <label>並び順
+                <select id="jra-board-sort" class="mini-select">
+                  <option value="win">本命1着率順</option>
+                  <option value="gap">2番手との差順</option>
+                  <option value="time">発走近い順</option>
+                  <option value="upset">波乱度高い順</option>
+                  <option value="grade">重賞・メイン優先</option>
+                </select>
+              </label>
+              <label class="board-toggle"><input id="jra-board-open" type="checkbox" checked>発走前のみ</label>
+              <label class="board-toggle"><input id="jra-board-weights" type="checkbox">全頭馬体重あり</label>
+              <label class="board-toggle"><input id="jra-board-graded" type="checkbox">重賞・メインのみ</label>
+            </div>
+            <p class="board-status" id="jra-board-status" role="status">開くと選択日の全レースを比較します。</p>
+            <div id="jra-board-rows" class="num"></div>
+            <p class="board-note">選択中の開催日の全レースを端末内で軽量推論し、本命勝率・2番手との差・波乱度を横断比較します（クリックで該当レースへ移動）。</p>
+          </div>
+        </details>
+
         <section id="today-races" class="card card-pad today-races" aria-labelledby="today-race-heading">
           <div class="section-heading">
             <div>
@@ -313,14 +341,14 @@
               <span class="quick-exh-title">全頭の馬体重が揃うと直前モードに自動切替</span>
               <div class="quick-exh-actions">
                 <label class="inline-cond-label">馬場
-                  <select id="sim-cond-select" class="mini-select" style="min-height:32px;padding:3px 8px;">
+                  <select id="sim-cond-select" class="mini-select">
                     <option value="良">良</option>
                     <option value="稍重">稍重</option>
                     <option value="重">重</option>
                     <option value="不良">不良</option>
                   </select>
                 </label>
-                <button type="button" id="toggle-weights-btn" class="chip-btn">馬体重を手入力</button>
+                <button type="button" id="toggle-weights-btn" class="chip-btn" aria-expanded="false" aria-controls="quick-weight-grid">馬体重を手入力</button>
                 <button type="button" id="reset-race-overrides-btn" class="chip-btn">公式値に戻す</button>
               </div>
             </div>
@@ -348,17 +376,17 @@
           <div class="ev-form-controls">
             <div class="ev-form-control-group">
               <div class="seg-tabs" role="group" aria-label="抽出上限">
-                <button type="button" class="seg-btn" data-ev-limit="20">TOP20</button>
-                <button type="button" class="seg-btn" data-ev-limit="40">TOP40</button>
-                <button type="button" class="seg-btn is-active" data-ev-limit="60">TOP60</button>
+                <button type="button" class="seg-btn" data-ev-limit="20" aria-pressed="false">TOP20</button>
+                <button type="button" class="seg-btn" data-ev-limit="40" aria-pressed="false">TOP40</button>
+                <button type="button" class="seg-btn is-active" data-ev-limit="60" aria-pressed="true">TOP60</button>
               </div>
               <button type="button" id="jra-ev-plus-toggle" class="ev-toggle-chip" aria-pressed="false">EV ≥ 1.0のみ</button>
             </div>
 
             <div class="ev-form-control-group">
               <div class="seg-tabs" role="tablist" aria-label="期待値表示形式">
-                <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" data-ev-mode="formation">フォーメーション</button>
-                <button type="button" id="jra-ev-list-tab" class="seg-btn" role="tab" aria-selected="false" data-ev-mode="list">EV順リスト（1〜60位）</button>
+                <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" aria-controls="jra-ev-body" data-ev-mode="formation">フォーメーション</button>
+                <button type="button" id="jra-ev-list-tab" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="list">EV順リスト（1〜60位）</button>
               </div>
               <button type="button" id="jra-ev-copy-btn" class="ev-copy-btn" disabled>投票メモコピー</button>
             </div>
@@ -377,33 +405,37 @@
           <div class="section-heading">
             <div>
               <h2 id="race-heading">全出走馬 予測確率 &amp; 期待値（EV）テーブル</h2>
-              <span class="section-sub">※上の「予想の要点」で選んだ計算（オッズ込み／AIだけ）の勝率を、単勝オッズ欄（公式自動反映／手入力可）と比べ、EVが100%を超える馬を示します。手入力のオッズはEVだけに使います。馬名の下の要因は「AIだけ」の計算の内訳です。EVは計算上の値で、回収を保証しません。</span>
+              <span class="section-sub">※上の「予想の要点」で選んだ計算（オッズ込み／AIだけ）の勝率を、単勝オッズ欄（公式自動反映／手入力可）と比べ、EVが1.00を超える馬を示します。手入力のオッズはEVだけに使います。馬名の下の要因は「AIだけ」の計算の内訳です。EVは計算上の値で、回収を保証しません。</span>
             </div>
             <div class="seg-tabs" role="group" aria-label="並び替え">
-              <button class="seg-btn is-active" data-rsort="prob">予測1着率順</button>
-              <button class="seg-btn" data-rsort="uma">馬番順</button>
-              <button class="seg-btn" data-rsort="ev">期待値(EV)順</button>
+              <button type="button" class="seg-btn is-active" data-rsort="prob" aria-pressed="true">予測1着率順</button>
+              <button type="button" class="seg-btn" data-rsort="uma" aria-pressed="false">馬番順</button>
+              <button type="button" class="seg-btn" data-rsort="ev" aria-pressed="false">期待値(EV)順</button>
             </div>
           </div>
-          <div id="race-table-wrap" class="table-wrap"></div>
+          <div id="race-table-wrap" class="table-wrap" role="region" aria-label="全出走馬の予測確率と期待値" tabindex="0"></div>
         </div>
 
         <!-- Tickets Grid (3連単 / 馬単 / 馬連 / 3連複) -->
         <div class="race-results-grid" style="margin-top:16px;">
           <div class="card card-pad">
             <div class="section-heading">
-              <h2>3連単 理論確率 TOP15</h2>
+              <h2 id="jra-trifecta-title">3連単 理論確率 TOP15</h2>
               <div class="combo-toolbar">
-                <div class="ev-filter-bar" role="group" aria-label="買い目EV絞り込み">
-                  <button type="button" class="ev-filter-btn is-active" data-jra-ev-filter="all">すべて</button>
-                  <button type="button" class="ev-filter-btn" data-jra-ev-filter="entered">入力済</button>
-                  <button type="button" class="ev-filter-btn" data-jra-ev-filter="plus">EV≥100%</button>
+                <div class="ev-filter-bar" role="group" aria-label="3連単EV絞り込み">
+                  <button type="button" class="ev-filter-btn is-active" data-jra-ev-filter="all" aria-pressed="true">すべて</button>
+                  <button type="button" class="ev-filter-btn" data-jra-ev-filter="entered" aria-pressed="false">入力済</button>
+                  <button type="button" class="ev-filter-btn" data-jra-ev-filter="plus" aria-pressed="false">EV≥1.0</button>
                 </div>
                 <button type="button" id="jra-clear-ev-btn" class="ev-clear-btn" hidden>クリア</button>
-                <select id="trifecta-head-filter" class="mini-select" style="height:30px;font-size:12px;" aria-label="1着馬で絞り込む">
+                <select id="trifecta-head-filter" class="mini-select" aria-label="1着馬で絞り込む">
                   <option value="all">全馬頭（TOP15）</option>
                 </select>
               </div>
+            </div>
+            <div id="jra-ticket-coverage" hidden>
+              <div class="coverage-options num" role="group" aria-label="表示点数と合計確率"></div>
+              <p class="coverage-caption num" aria-live="polite"></p>
             </div>
             <div id="race-trifecta-grid" class="combo-grid num"></div>
           </div>
@@ -412,9 +444,9 @@
             <div class="section-heading">
               <h2>馬連・馬単・3連複 理論確率</h2>
               <div class="seg-tabs" role="group" aria-label="券種切替">
-                <button class="seg-btn is-active" data-ticket="quinella">馬連</button>
-                <button class="seg-btn" data-ticket="exacta">馬単</button>
-                <button class="seg-btn" data-ticket="trio">3連複</button>
+                <button type="button" class="seg-btn is-active" data-ticket="quinella" aria-pressed="true">馬連</button>
+                <button type="button" class="seg-btn" data-ticket="exacta" aria-pressed="false">馬単</button>
+                <button type="button" class="seg-btn" data-ticket="trio" aria-pressed="false">3連複</button>
               </div>
             </div>
             <div id="race-secondary-grid" class="combo-grid num"></div>
@@ -423,7 +455,7 @@
       </section>
 
       <!-- VIEW 3: 10 JRA RACECOURSES HEATMAP -->
-      <section id="view-courses" class="view-panel" aria-labelledby="courses-heading">
+      <section id="view-courses" class="view-panel" role="tabpanel" aria-labelledby="nav-courses">
         <div class="hero-intro">
           <div>
             <h2 id="courses-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">全国10競馬場 枠順・脚質・配当データ比較</h2>
@@ -455,7 +487,7 @@
       </section>
 
       <!-- VIEW 4: ANALYTICS, RANKINGS, ZERO-LEAKAGE VALIDATION & AUTO-LOOP MONITOR -->
-      <section id="view-analytics" class="view-panel" aria-labelledby="analytics-heading">
+      <section id="view-analytics" class="view-panel" role="tabpanel" aria-labelledby="nav-analytics">
         <div class="hero-intro">
           <div>
             <h2 id="analytics-heading" style="margin:0;font-size:22px;font-weight:800;letter-spacing:-0.02em;">JRA公式データの分析・ランキング・ゼロリーク検証</h2>
@@ -538,6 +570,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261227-1"></script>
+  <script type="module" src="./app.js?v=20261227-2"></script>
 </body>
 </html>

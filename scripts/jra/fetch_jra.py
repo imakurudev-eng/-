@@ -61,6 +61,16 @@ def _get_conn() -> http.client.HTTPSConnection:
     return conn
 
 
+def _close_conn() -> None:
+    conn = getattr(_TLS, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        _TLS.conn = None
+
+
 def jra_request(path: str, cname: str | None = None, retries: int = 3, pause: float = 0.0) -> str | None:
     global _RATE_BLOCKED, _CONSEC_BLOCKS
     if _RATE_BLOCKED:
@@ -103,7 +113,7 @@ def jra_request(path: str, cname: str | None = None, retries: int = 3, pause: fl
                     _TLS.result_body_sha = hashlib.sha256(raw).hexdigest()
                 return raw.decode("cp932", errors="replace")
             if resp.status in (403, 429):
-                _TLS.conn = None
+                _close_conn()
                 with _RATE_LOCK:
                     _CONSEC_BLOCKS += 1
                     if _CONSEC_BLOCKS >= 4:
@@ -112,10 +122,10 @@ def jra_request(path: str, cname: str | None = None, retries: int = 3, pause: fl
                 return None
             if resp.status in (404, 410):
                 return None
-            _TLS.conn = None
+            _close_conn()
             time.sleep(1.0 * (attempt + 1))
         except Exception:
-            _TLS.conn = None
+            _close_conn()
             time.sleep(1.0 * (attempt + 1))
     return None
 
@@ -127,7 +137,7 @@ def strip_tags(s: str) -> str:
 def unlinked_name(text: str) -> str:
     """Jockeys and trainers from outside JRA have no profile there. Their name stands in the racecard as plain text."""
     text = re.sub(r"[★▲◇△☆]|\([^)]*\)", " ", strip_tags(text)).strip()
-    if re.fullmatch(r"(?:[A-Z]\.)+[ァ-ヶー]+|(?:[A-Z]&[A-Z]|[^\W\d_]{1,5}) [^\W\d_]{1,5}", text):
+    if re.fullmatch(r"(?:(?:[A-Z]&[A-Z]|[A-Z])[\.・])+[ァ-ヶー・]+|(?:[A-Z]&[A-Z]) [ァ-ヶー・]+|[^\W\d_]{1,6} [^\W\d_]{1,6}", text):
         return text
     if text:
         print(f"::warning::Racecard name not understood: {text[:40]}", flush=True)
@@ -1020,7 +1030,6 @@ def discover_jra_day_cnames(n_months: int) -> list[str]:
         visited_months.add(cur_ym)
 
         # Pick the immediately preceding month link (max YYYYMM < cur_ym)
-        skls = re.findall(r"pw01skl\d{2}(\d{6})/[0-9A-F]{2}", html, re.I)
         skl_full = re.findall(r"(pw01skl\d{2}(\d{6})/[0-9A-F]{2})", html, re.I)
         prev_cands = [(ym, cn) for cn, ym in skl_full if ym < cur_ym and ym not in visited_months]
         if not prev_cands:
@@ -1040,7 +1049,21 @@ def fetch_results_for_days(
     pause: float = 0.25,
     max_races: int = 0,
 ) -> int:
-    existing = {r[0] for r in con.execute("SELECT race_id FROM races")}
+    recent_floor = (datetime.now(JST).date() - timedelta(days=14)).isoformat()
+    existing = set()
+    missing_payout_keys: set[str] = set()
+    for rid, rdate, n_st, raw_payload in con.execute("SELECT race_id, race_date, n_starters, payload FROM races"):
+        needs_payout = False
+        if rdate and rdate >= recent_floor and (n_st or 0) >= 3:
+            try:
+                pays = (json.loads(raw_payload or "{}").get("payouts") or {})
+            except ValueError:
+                pays = {}
+            if not pays.get("3連単"):
+                needs_payout = True
+                missing_payout_keys.add(rid[:10])
+        if not needs_payout:
+            existing.add(rid)
     day_counts: dict[str, int] = defaultdict(int)
     for rid in existing:
         day_counts[rid[:10]] += 1
@@ -1052,7 +1075,7 @@ def fetch_results_for_days(
         if m:
             jyo, yyyy, kai, day, ymd = m.groups()
             key = f"{yyyy}{jyo}{kai}{day}"
-            if day_counts.get(key, 0) >= 12:
+            if day_counts.get(key, 0) >= 12 and key not in missing_payout_keys:
                 continue
             todo_days_dated.append((ymd, dc))
         else:
@@ -1524,14 +1547,15 @@ def cmd_racecard(args):
 
     baba_info = fetch_baba_info()
 
-    hist_snap_fn = None
-    bias_fn = None
-    if args.db.exists():
+    snapshots_by_date: dict[str, tuple] = {}
+    if args.db.exists() and live_dates:
         try:
             sys.path.insert(0, str(Path(__file__).resolve().parent))
             from train_jra import build_latest_snapshots
-            hist_snap_fn, bias_fn = build_latest_snapshots(args.db, before_date=min(live_dates) if live_dates else None,
-                                                          with_course_biases=True)
+            for rdate in sorted(live_dates):
+                snapshots_by_date[rdate] = build_latest_snapshots(
+                    args.db, before_date=rdate, with_course_biases=True
+                )
         except Exception as exc:
             print(f"Note: walk-forward snapshot skipped ({exc})", flush=True)
 
@@ -1598,6 +1622,7 @@ def cmd_racecard(args):
             hdr, ents, peds, res_info, winner_meta, fetched_at, final = res
             all_peds.extend(peds)
             rdate = hdr["race_date"]
+            hist_snap_fn, bias_fn = snapshots_by_date.get(rdate, (None, None))
             jyo = hdr["jyo"]
             start = _jst_deadline_utc(rdate, hdr["start_time"])
             started = bool(start and fetched_at >= start)
@@ -1681,7 +1706,7 @@ def cmd_racecard(args):
                 "fetched_at": fetched_at,
                 "deadline": hdr.get("deadline"),
                 "body_sha256": hdr["body_sha"],
-                "history_before": min(live_dates) if live_dates and hist_snap_fn else None,
+                "history_before": rdate if hist_snap_fn else None,
                 "horses": horses_out,
             }
             if hdr.get("scratched"):
@@ -1700,7 +1725,7 @@ def cmd_racecard(args):
             snap_payload = {
                 "scheduled": hdr["start_time"],
                 "body_sha256": hdr["body_sha"],
-                "history_before": min(live_dates) if live_dates else None,
+                "history_before": rdate if hist_snap_fn else None,
                 "rid": hdr["race_id"],
                 "context": [hdr["surface"], hdr["distance"], hdr["grade"], hdr["direction"],
                             hdr["prize1"], hdr["weight_cond"]],

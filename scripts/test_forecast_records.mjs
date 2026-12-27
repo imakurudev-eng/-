@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aggregate, coverage, coverageHeadline, dayTotal, filterDays, settledAggregate } from "../boatrace/forecast-records.mjs";
+import {
+  aggregate,
+  coverage,
+  coverageHeadline,
+  dayTotal,
+  filterDayRaces,
+  filterDays,
+  settledAggregate,
+  summarizeDayRaces,
+} from "../boatrace/forecast-records.mjs";
 
 test("a new JST day shifts the inclusive seven-day window without including future days", () => {
   const days = ["13", "14", "19", "20", "21"].map(day => ({ day: "2026-12-" + day }));
@@ -73,6 +82,38 @@ test("every JRA record counts as made before the close of sales", () => {
   assert.equal(coverageHeadline({ target: 156, recorded: 156 }), "全記録 156 / 156R（100.00%）");
 });
 
+test("filterDayRaces supports venue and hit/graded/pending/excluded filters and summarizeDayRaces computes exact KPIs", () => {
+  const races = [
+    { forecast: { venue: "06", number: 1 }, result: { status: "graded", win: true, rank: 2, return: 4800 } },
+    { forecast: { venue: "06", number: 2 }, result: { status: "graded", win: false, rank: null, return: 0 } },
+    { forecast: { venue: "09", number: 1 }, result: { status: "graded", win: true, rank: 5, return: null } },
+    { forecast: { venue: "09", number: 2 }, result: { status: "pending" } },
+    { forecast: { venue: "09", number: 3 }, result: { status: "field_changed" } },
+  ];
+  assert.equal(filterDayRaces(races, { venue: "", state: "" }).length, 5);
+  assert.equal(filterDayRaces(races, { venue: "06", state: "" }).length, 2);
+  assert.equal(filterDayRaces(races, { venue: "", state: "hit" }).length, 2);
+  assert.equal(filterDayRaces(races, { venue: "06", state: "hit" }).length, 1);
+  assert.equal(filterDayRaces(races, { venue: "", state: "pending" }).length, 1);
+  assert.equal(filterDayRaces(races, { venue: "", state: "field_changed" }).length, 1);
+
+  const allSum = summarizeDayRaces(races);
+  assert.deepEqual(allSum, {
+    recorded: 5,
+    graded: 3,
+    win: 2,
+    top15: 2,
+    stake: 4500,
+    confirmedReturn: 4800,
+    missingPay: 1,
+    pending: 1,
+  });
+  const v06Sum = summarizeDayRaces(filterDayRaces(races, { venue: "06", state: "" }));
+  assert.equal(v06Sum.stake, 3000);
+  assert.equal(v06Sum.confirmedReturn, 4800);
+  assert.equal(v06Sum.missingPay, 0);
+});
+
 test("resolve an immutable publication and tolerate blocked or invalid revision responses", async () => {
   const { publicRevision } = await import("../boatrace/public-version.mjs");
   const sha = "f".repeat(40);
@@ -85,4 +126,5 @@ test("resolve an immutable publication and tolerate blocked or invalid revision 
   assert.equal(await publicRevision("jra-weights", async () => ({ ok: false })), null);
   assert.equal(await publicRevision("jra-weights", async () => ({ ok: true, text: async () => "../bad" })), null);
 });
+
 

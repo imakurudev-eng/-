@@ -4,8 +4,11 @@ import {
   QUINELLA_CODES,
   TRIFECTA_CODES,
   aggregateQuinellaProbs,
+  buildBoatFormations,
+  expandBoatFormation,
   extractRaceAutoOdds,
   fetchBoatOddsFeed,
+  formatBoatCopyMemo,
   isOlderFeed,
   isProvisionalOdds,
   oddsScheduleInfo,
@@ -337,3 +340,38 @@ test("a feed published before the one on display is recognised", () => {
   }
   assert.equal(isOlderFeed(holding(shown, "23-1", "23-2"), holding({ ...shown, updated_at: "2026-12-20T14:58:00+09:00" }, "23-1")), false);
 });
+
+test("buildBoatFormations losslessly compresses 3連単 selections with zero surplus or duplicates and formats copy memo", () => {
+  const mk = (code, ev, prob = 0.05, odds = ev / prob) => ({ code, ev, prob, odds, payout: odds });
+  // 1-2,3-2,3,4,5 (6 combos) + 4-1-2,3 (2 combos) -> exact 8 combos compressed into 2 blocks
+  const items = [
+    mk("1-2-3", 1.50),
+    mk("1-2-4", 1.45),
+    mk("1-2-5", 1.40),
+    mk("1-3-2", 1.35),
+    mk("1-3-4", 1.30),
+    mk("1-3-5", 1.25),
+    mk("4-1-2", 1.20),
+    mk("4-1-3", 1.15),
+  ];
+  const blocks = buildBoatFormations(items);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks.reduce((s, b) => s + b.count, 0), 8);
+  const expanded = blocks.flatMap(b => expandBoatFormation(b.first, b.second, b.third));
+  assert.equal(expanded.length, items.length);
+  assert.deepEqual(new Set(expanded), new Set(items.map(x => x.code)));
+
+  // Arbitrary subsets (including asymmetric ones) must NEVER introduce surplus or duplicate tickets
+  const tricky = ["1-2-3", "1-2-4", "1-3-5", "2-1-3", "2-3-1", "3-1-2", "5-6-1"].map((c, i) => mk(c, 1.8 - i * 0.05));
+  const trickyBlocks = buildBoatFormations(tricky);
+  const trickyExpanded = trickyBlocks.flatMap(b => expandBoatFormation(b.first, b.second, b.third));
+  assert.equal(trickyExpanded.length, tricky.length);
+  assert.equal(new Set(trickyExpanded).size, tricky.length);
+  assert.deepEqual(new Set(trickyExpanded), new Set(tricky.map(x => x.code)));
+
+  const memo = formatBoatCopyMemo(blocks, { title: "BOATRATE 桐生 1R", totalTickets: items.length });
+  assert.match(memo, /BOATRATE 桐生 1R/);
+  assert.match(memo, /合計 8点（2組・余剰0点）/);
+  assert.match(memo, /1-2,3-2,3,4,5/);
+});
+

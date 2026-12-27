@@ -35,6 +35,8 @@ on:
       - 'scripts/test_boat_live_odds.py'
       - 'scripts/test_boat_live_odds.mjs'
       - 'scripts/board_recovery.py'
+      - 'scripts/data_branch.py'
+      - 'scripts/today_card.py'
       - 'scripts/test_live_refresh.mjs'
       - 'scripts/test_forecast_records.mjs'
       - 'scripts/forecast_jra.mjs'
@@ -88,6 +90,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: scripts/requirements.txt
       - name: Check if program board needs recovery
         id: board-sync
         if: env.PHASE == 'snapshot'
@@ -211,35 +215,31 @@ jobs:
       - name: Verify Python and browser predictions
         if: env.PHASE != 'snapshot'
         run: |
-          python -m unittest discover -s scripts -p test_race_snapshots.py
-          python -m unittest discover -s scripts -p test_update_availability.py
-          node --check boatrace/app.js
-          node --check boatrace/live-odds.mjs
-          node --check jra/live-odds.mjs
-          node --check jra/public-version.mjs
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs
-          python -m unittest discover -s scripts -p test_boat_live_odds.py
-          python -m unittest discover -s scripts -p test_race_records.py
-          python -m unittest discover -s scripts -p test_record_coverage.py
-          python -m unittest discover -s scripts -p test_outcome_retention.py
-          python -m unittest discover -s scripts/jra -p test_weight_pairs.py
-          python -m unittest discover -s scripts/jra -p test_live_weights.py
-          python -m unittest discover -s scripts/jra -p test_live_odds.py
-          python -m unittest discover -s scripts/jra -p test_parity_regression.py
-          node --check boatrace/race-model.mjs
-          node --check boatrace/live-race.mjs
-          node --check boatrace/screenshot-ocr.mjs
-          if [ "$PHASE" = evening ] || [ "${{ steps.morning-program.outputs.ready }}" = true ]; then
-            python -m unittest discover -s scripts/shadow -p test_board.py
-            python -m unittest discover -s scripts/shadow -p test_v7.py
-          fi
+          for f in boatrace/*.js boatrace/*.mjs jra/*.js jra/*.mjs; do node --check "$f"; done
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs scripts/jra/test_market_blend.mjs
           if [ "$PHASE" = evening ]; then
-            python -m unittest discover -s scripts -p test_model_parity.py
-            python -m unittest discover -s scripts -p test_boat_input_paths.py
+            python -m unittest discover -s scripts -p 'test_*.py'
+            python -m unittest discover -s scripts/jra -p 'test_*.py'
+            python -m unittest discover -s scripts/shadow -p 'test_*.py'
             node scripts/verify_parity.mjs .work/parity.json .work/model_params.json
             python scripts/train_models.py --verify-model boatrace/data/model_params.json --work .work/deployed_parity
             node scripts/verify_parity.mjs .work/deployed_parity/parity.json boatrace/data/model_params.json
           else
+            python -m unittest discover -s scripts -p test_race_snapshots.py
+            python -m unittest discover -s scripts -p test_update_availability.py
+            python -m unittest discover -s scripts -p test_boat_live_odds.py
+            python -m unittest discover -s scripts -p test_race_records.py
+            python -m unittest discover -s scripts -p test_record_coverage.py
+            python -m unittest discover -s scripts -p test_outcome_retention.py
+            python -m unittest discover -s scripts/jra -p test_weight_pairs.py
+            python -m unittest discover -s scripts/jra -p test_live_weights.py
+            python -m unittest discover -s scripts/jra -p test_live_results.py
+            python -m unittest discover -s scripts/jra -p test_live_odds.py
+            python -m unittest discover -s scripts/jra -p test_parity_regression.py
+            if [ "${{ steps.morning-program.outputs.ready }}" = true ]; then
+              python -m unittest discover -s scripts/shadow -p test_board.py
+              python -m unittest discover -s scripts/shadow -p test_v7.py
+            fi
             node scripts/verify_parity.mjs
           fi
       - if: env.PHASE != 'snapshot'
@@ -335,45 +335,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: scripts/ocr/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: scripts/requirements.txt
       - name: Install prediction test dependencies
         run: python -m pip install -r scripts/requirements.txt
       - name: Install locked browser OCR and font assets
         run: npm ci --prefix scripts/ocr --ignore-scripts --no-audit --no-fund
       - name: Verify and stage the existing site root
         run: |
-          python -m unittest discover -s scripts -p test_race_snapshots.py
-          python -m unittest discover -s scripts -p test_update_availability.py
-          python -m unittest discover -s scripts/shadow -p test_board.py
-          python -m unittest discover -s scripts/shadow -p test_v7.py
-          node --check boatrace/app.js
-          node --check boatrace/live-odds.mjs
-          node --check jra/live-odds.mjs
-          node --check jra/public-version.mjs
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs
-          python -m unittest discover -s scripts -p test_boat_live_odds.py
-          python -m unittest discover -s scripts -p test_race_records.py
-          python -m unittest discover -s scripts -p test_record_coverage.py
-          python -m unittest discover -s scripts -p test_outcome_retention.py
-          python -m unittest discover -s scripts/jra -p test_weight_pairs.py
-          python -m unittest discover -s scripts/jra -p test_live_weights.py
-          python -m unittest discover -s scripts/jra -p test_live_odds.py
-          python -m unittest discover -s scripts/jra -p test_parity_regression.py
-          node --check boatrace/race-model.mjs
-          node --check boatrace/live-race.mjs
-          node --check boatrace/screenshot-ocr.mjs
-          python -m unittest discover -s scripts -p test_model_parity.py
-          python -m unittest discover -s scripts -p test_boat_input_paths.py
+          for f in boatrace/*.js boatrace/*.mjs jra/*.js jra/*.mjs; do node --check "$f"; done
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs scripts/jra/test_market_blend.mjs
+          python -m unittest discover -s scripts -p 'test_*.py'
+          python -m unittest discover -s scripts/jra -p 'test_*.py'
+          python -m unittest discover -s scripts/shadow -p 'test_*.py'
           python scripts/train_models.py --verify-model boatrace/data/model_params.json --work "$RUNNER_TEMP/parity"
           node scripts/verify_parity.mjs "$RUNNER_TEMP/parity/parity.json"
           python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/deployed-real"
           if [ -f jra/data/model_params.json ]; then
-            node --check jra/app.js
-            node --check jra/race-model.mjs
-            node --check jra/live-odds.mjs
-            node --check jra/public-version.mjs
             python scripts/jra/train_jra.py --verify-model jra/data/model_params.json --work "$RUNNER_TEMP/jra_parity"
             node scripts/jra/verify_parity.mjs "$RUNNER_TEMP/jra_parity/parity.json" jra/data/model_params.json
           fi

@@ -741,13 +741,13 @@ class JraLiveOddsTests(unittest.TestCase):
         t_soon = datetime.fromisoformat(f"{day}T15:36:10+09:00")
         lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t_soon, requester=failing_req, pause=0.0, failures=failures)
         self.assertEqual(calls, 1)
-        # After 3 total failed attempts, race is removed from wait queue.
-        t1 = datetime.fromisoformat(f"{day}T15:36:31+09:00")
-        lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t1, requester=failing_req, pause=0.0, failures=failures)
-        t2 = datetime.fromisoformat(f"{day}T15:37:02+09:00")
-        lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda: t2, requester=failing_req, pause=0.0, failures=failures)
-        self.assertEqual(calls, 3)
-        self.assertIsNone(lo.next_wait_seconds(day, [card], feed, t2, failures))
+        # After MAX_FAILED_ATTEMPTS total failed attempts, race is removed from wait queue.
+        t_last = t0
+        for step in range(1, lo.MAX_FAILED_ATTEMPTS):
+            t_last = t0 + timedelta(seconds=31 * step)
+            lo.capture_due_races(day, [card], cnames, feed, details, now_fn=lambda t=t_last: t, requester=failing_req, pause=0.0, failures=failures)
+        self.assertEqual(calls, lo.MAX_FAILED_ATTEMPTS)
+        self.assertIsNone(lo.next_wait_seconds(day, [card], feed, t_last, failures))
 
         # Closed odds page immediately terminates waiting for that race.
         closed_html, closed_cname = make_jra_odds_html(
@@ -766,6 +766,34 @@ class JraLiveOddsTests(unittest.TestCase):
             failures=failures_closed,
         )
         self.assertIsNone(lo.next_wait_seconds(day, [card], feed, t0, failures_closed))
+
+    def test_rate_block_with_remaining_races_hands_off_to_next_window(self):
+        day = "2026-12-20"
+        card = make_card(day=day, start_time="15:40")
+        now = datetime.fromisoformat(f"{day}T15:35:00+09:00")
+
+        def hit_block(*_a, **_k):
+            lo.jra._RATE_BLOCKED = True
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(lo, "datetime", wraps=datetime) as clock, \
+                patch.object(lo.time, "monotonic", return_value=now.timestamp()), \
+                patch.object(lo, "load_program", return_value={}), \
+                patch.object(lo, "build_race_cards", return_value=[card]), \
+                patch.object(lo, "discover_odds3t_cnames", return_value={card["rid"]: "pw158/00"}), \
+                patch.object(lo, "capture_due_races", side_effect=hit_block), \
+                patch.object(lo, "write_github_output") as output, \
+                patch.object(sys, "argv", ["live_odds.py", "--publish", tmp, "--max-hours", "1"]), \
+                patch("builtins.print"):
+            clock.now.side_effect = lambda _tz=None: now
+            prev_blocked = lo.jra._RATE_BLOCKED
+            try:
+                lo.jra._RATE_BLOCKED = False
+                lo.main()
+            finally:
+                lo.jra._RATE_BLOCKED = prev_blocked
+        self.assertEqual(output.call_args.args, ("finished", "false"))
 
 
 if __name__ == "__main__":

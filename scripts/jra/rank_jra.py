@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
-from scipy.special import logsumexp
 
 
 def _softmax_1d(x: np.ndarray) -> np.ndarray:
@@ -48,6 +46,9 @@ def fit_rank_heads(races: list[dict], cal_mask: np.ndarray) -> tuple[list[list[f
       win_logits, s2, s3, win, gate_pct, run_style (1D float arrays of length N)
       order: [idx_1st, idx_2nd, idx_3rd] (valid integers < N)
     """
+    from scipy.optimize import minimize, minimize_scalar
+    from scipy.special import logsumexp
+
     direct_heads = []
     power_heads = []
     for stage in (1, 2):

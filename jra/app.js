@@ -14,7 +14,7 @@ import {
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261227-1";
-import { marketForecast } from "./market-blend.mjs?v=20261227-1";
+import { blendWin, marketForecast, marketOdds } from "./market-blend.mjs?v=20261227-1";
 import {
   COND_CODE,
   GRADE_ORD,
@@ -79,11 +79,17 @@ function debounce(fn, wait = 120) {
   return debounced;
 }
 const debouncedRaceSim = debounce(() => renderRaceSimulation(), 120);
+const debouncedEvFormation = debounce(() => {
+  if (lastJraSim) renderJraEvFormationCard(lastJraSim);
+}, 140);
 
 const courseById = new Map();
 const jockeyById = new Map();
 const sireByName = new Map();
 let jockeySearch = [];
+
+const JRA_OVERRIDE_PREFIX = "turfrate:overrides:";
+const JRA_TICKET_LIMITS = [5, 10, 15, 30];
 
 const appState = {
   view: "predict",
@@ -105,6 +111,7 @@ const appState = {
   raceIdx: 0,
   activeRace: null,
   activePresetKey: null,
+  urlRaceTarget: null,
   simCond: "良",
   manualCond: false,
   weightOverrides: new Map(), // umaban -> { hw, hwd }
@@ -113,6 +120,7 @@ const appState = {
   forecast: "market",         // "market": mixed with the odds so far, "model": TURFRATE v3 without odds
   raceSort: "prob",
   trifectaHead: "all",
+  ticketLimit: 15,
   ticketEvFilter: "all",
   secondaryTicket: "quinella",
   showWeightGrid: false,
@@ -120,6 +128,81 @@ const appState = {
   evOnlyPlus: false,
   evViewMode: "formation",
 };
+
+function jraOverrideKey(ar = appState.activeRace) {
+  if (!ar?.race?.rid || ar.isPreset) return null;
+  return `${JRA_OVERRIDE_PREFIX}${ar.date}-${ar.race.rid}`;
+}
+
+function saveJraOverrides(ar = appState.activeRace) {
+  const key = jraOverrideKey(ar);
+  if (!key) return;
+  const weights = [...appState.weightOverrides.entries()];
+  const odds = [...appState.oddsOverrides.entries()];
+  const tickets = [...appState.ticketOdds.entries()];
+  const hasAny = weights.length || odds.length || tickets.length || appState.manualCond;
+  try {
+    if (!hasAny) {
+      sessionStorage.removeItem(key);
+      return;
+    }
+    sessionStorage.setItem(key, JSON.stringify({
+      hids: ar.race.horses.map(h => [h.u, h.hid || h.name]),
+      cond: appState.manualCond ? appState.simCond : null,
+      weights,
+      odds,
+      tickets,
+    }));
+  } catch { /* Storage may be disabled or full. */ }
+}
+
+function loadJraOverrides(ar) {
+  const key = jraOverrideKey(ar);
+  if (!key) return;
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    const cur = new Map(ar.race.horses.map(h => [h.u, h.hid || h.name]));
+    const savedMap = new Map(Array.isArray(saved.hids) ? saved.hids : []);
+    const validU = u => cur.has(u) && (!savedMap.size || savedMap.get(u) === cur.get(u));
+    if (saved.cond && COND_CODE[saved.cond] !== undefined) {
+      appState.simCond = saved.cond;
+      appState.manualCond = saved.cond !== (ar.race.cond || "良");
+    }
+    for (const [u, ov] of (saved.weights || [])) {
+      const n = Number(u);
+      if (validU(n) && ov && typeof ov === "object") appState.weightOverrides.set(n, ov);
+    }
+    for (const [u, v] of (saved.odds || [])) {
+      const n = Number(u);
+      if (validU(n) && Number.isFinite(v) && v >= 1) appState.oddsOverrides.set(n, v);
+    }
+    for (const [k, v] of (saved.tickets || [])) {
+      if (typeof k !== "string" || !k.includes(":") || !Number.isFinite(v) || v < 1) continue;
+      const parts = k.split(":")[1].split(/[-→]/).map(Number);
+      if (parts.every(validU)) appState.ticketOdds.set(k, v);
+    }
+  } catch { /* Ignore unreadable storage. */ }
+}
+
+function clearJraOverrides(ar = appState.activeRace) {
+  const key = jraOverrideKey(ar);
+  if (!key) return;
+  try { sessionStorage.removeItem(key); } catch { /* Ignore. */ }
+}
+
+function bindRowActivation(row, handler) {
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.onclick = handler;
+  row.onkeydown = e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      handler();
+    }
+  };
+}
 
 function esc(s) {
   return String(s ?? "")
@@ -235,8 +318,9 @@ function renderWakuButtons() {
   grid.innerHTML = Array.from({ length: 8 }, (_, idx) => {
     const w = idx + 1;
     const rate = rates?.[idx];
+    const active = appState.waku === w;
     return `
-      <button type="button" class="waku-btn w${w} ${appState.waku === w ? "is-active" : ""}" data-waku="${w}">
+      <button type="button" class="waku-btn w${w} ${active ? "is-active" : ""}" data-waku="${w}" aria-pressed="${active}">
         <span class="waku-btn-num">${WAKU_LABELS[w]}</span>
         <span class="waku-btn-rate num">${rate != null ? rate.toFixed(1) + "%" : "—"}</span>
       </button>`;
@@ -259,6 +343,16 @@ function renderSinglePrediction() {
   const c = courseById.get(appState.jyo) || DATA.courses[4];
   const { j, sire, raceCtx, targetEntry, targetSnap } = buildSingleTarget();
   document.getElementById("course-quick-meta").textContent = `${c.dir}回り · 万馬券率 ${c.manshu.toFixed(1)}%`;
+  document.querySelectorAll("[data-qj]").forEach(b => {
+    const act = b.dataset.qj === appState.jockeyId;
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
+  document.querySelectorAll("[data-qc]").forEach(b => {
+    const act = b.dataset.qc === appState.jyo;
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
 
   // Update Hero header
   const pill = document.getElementById("res-waku-pill");
@@ -425,6 +519,213 @@ function renderCourseDetailCard(c) {
 }
 
 /* ---------- View 2: Full 18-Horse Racecard Simulator ---------- */
+function syncRaceButtonsActive() {
+  document.querySelectorAll("#today-race-buttons .race-num-btn").forEach(b => {
+    const act = !appState.activePresetKey && Number(b.dataset.ridx) === appState.raceIdx;
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
+  document.querySelectorAll("#preset-buttons .preset-g1-btn").forEach(b => {
+    const act = Boolean(appState.activePresetKey && b.dataset.presetKey === appState.activePresetKey);
+    b.classList.toggle("is-active", act);
+    b.setAttribute("aria-pressed", String(act));
+  });
+  document.querySelectorAll("#jra-board-rows .jra-board-row").forEach(b => {
+    const act = !appState.activePresetKey && b.dataset.rid === appState.activeRace?.race?.rid;
+    b.classList.toggle("is-current", act);
+  });
+}
+
+function buildJraRaceInputs(race, date, jyo, isPreset = false, overrides = null) {
+  const surfCode = SURF_CODE[race.surf] ?? 0;
+  const condStr = overrides?.cond ?? (race.cond || "良");
+  const condCode = COND_CODE[condStr] ?? 0;
+  const gradeOrd = GRADE_ORD[race.grade] ?? 2;
+  const historical = isPreset || (DATA?.meta?.to && date <= DATA.meta.to);
+  const biases = race.biases ?? (historical ? [0, 0, 0, 0, 0] : getCourseBiases(jyo, surfCode, race.dist));
+  const curLogPrize = logPrizeVal(race.prize, gradeOrd);
+  const isHcap = /ハンデ/.test(race.wtc || "") ? 1.0 : 0.0;
+  const raceCtx = [surfCode, race.dist, condCode, gradeOrd, ...biases, curLogPrize, isHcap];
+  const weightOverrides = overrides?.weightOverrides;
+  const entries = race.horses.map(h => {
+    const ov = weightOverrides?.get(h.u);
+    const { hw, hwd } = effectiveWeight(h, ov);
+    return [
+      h.u,
+      h.w || 1,
+      SEX_CODE[h.sex] ?? 0,
+      h.age || 4,
+      h.wt ?? 56.0,
+      h.alw || 0,
+      h.blk || 0,
+      h.st === "栗東" ? 1 : 0,
+      hw ?? null,
+      hwd ?? null,
+    ];
+  });
+  const snaps = race.horses.map(h => h.snap || NEUTRAL_SNAP);
+  return { raceCtx, entries, snaps, biases };
+}
+
+let jraBoardCache = { key: null, rows: [] };
+
+function clearJraBoardCache() {
+  jraBoardCache = { key: null, rows: [] };
+}
+
+function renderJraCompareBoard() {
+  const details = document.getElementById("compare");
+  const rowsEl = document.getElementById("jra-board-rows");
+  const statusEl = document.getElementById("jra-board-status");
+  const dateEl = document.getElementById("jra-board-date");
+  if (!details || !rowsEl || !statusEl) return;
+  const day = appState.raceDate || TODAY?.default_date || TODAY?.dates?.[TODAY.dates.length - 1] || "";
+  if (dateEl) dateEl.textContent = day;
+  if (!details.open) {
+    rowsEl.replaceChildren();
+    return;
+  }
+  if (!TODAY || !day || !TODAY.days?.[day] || !MODEL) {
+    statusEl.textContent = todayLoaded ? "表示できる開催日の出馬表がありません。" : "JRA公式出馬表を読み込み中…";
+    rowsEl.replaceChildren();
+    return;
+  }
+  const dayMap = TODAY.days[day];
+  const jyos = Object.keys(dayMap).sort();
+  const cacheKey = `${day}|${appState.forecast}|${TODAY.updated_at || ""}|${jyos.map(j => dayMap[j].map(r => `${r.rid}:${officialCount(r)}:${r.odds_at || ""}:${r.result ? 1 : 0}:${r.time}`).join(",")).join(";")}`;
+  if (jraBoardCache.key !== cacheKey) {
+    const computed = [];
+    for (const jyo of jyos) {
+      for (const [idx, race] of (dayMap[jyo] || []).entries()) {
+        if (!Array.isArray(race.horses) || race.horses.length < 2) continue;
+        let winArr = null;
+        if (appState.forecast === "market") {
+          const scores = race.horses.map(h => h.mk);
+          if (scores.length >= 3 && scores.every(Number.isFinite)) {
+            const odds = marketOdds(race, day);
+            winArr = blendWin(scores, odds?.shares, odds?.minutes);
+          }
+        }
+        let hwCount = officialCount(race);
+        if (!winArr) {
+          const { raceCtx, entries, snaps } = buildJraRaceInputs(race, day, jyo, false);
+          const pred = predictRace(MODEL, raceCtx, entries, snaps, true, { includeTickets: false });
+          winArr = pred.win;
+          hwCount = pred.hwCount ?? hwCount;
+        }
+        let first = 0, second = 1;
+        if (winArr[1] > winArr[0]) { first = 1; second = 0; }
+        for (let i = 2; i < winArr.length; i++) {
+          if (winArr[i] > winArr[first]) { second = first; first = i; }
+          else if (winArr[i] > winArr[second]) { second = i; }
+        }
+        const top1P = winArr[first];
+        const gapPt = (top1P - winArr[second]) * 100;
+        const upsetPct = Math.round(Math.max(1, Math.min(99, (1 - top1P) * 100)));
+        const h1 = race.horses[first];
+        const startMs = raceStart(day, race);
+        computed.push({
+          rid: race.rid,
+          jyo,
+          idx,
+          rno: race.rno,
+          title: race.title || "",
+          grade: race.grade || "",
+          gradeOrd: GRADE_ORD[race.grade] ?? 2,
+          time: race.time || "",
+          startMs: Number.isFinite(startMs) ? startMs : Infinity,
+          surf: race.surf || "",
+          dist: race.dist || 0,
+          n: race.horses.length,
+          top1U: h1.u,
+          top1W: h1.w || 1,
+          top1Name: h1.name || "",
+          top1P,
+          gapPt,
+          upsetPct,
+          hwCount,
+          hwTotal: race.horses.length,
+          finished: Boolean(race.result),
+        });
+      }
+    }
+    jraBoardCache = { key: cacheKey, rows: computed };
+  }
+
+  const now = Date.now();
+  const sort = document.getElementById("jra-board-sort")?.value || "win";
+  const onlyOpen = document.getElementById("jra-board-open")?.checked ?? true;
+  const onlyWeights = document.getElementById("jra-board-weights")?.checked ?? false;
+  const onlyGraded = document.getElementById("jra-board-graded")?.checked ?? false;
+
+  let list = jraBoardCache.rows.filter(r => {
+    if (onlyOpen && (r.finished || r.startMs <= now)) return false;
+    if (onlyWeights && r.hwCount < r.hwTotal) return false;
+    if (onlyGraded && !(r.gradeOrd >= 5 || r.rno === 11)) return false;
+    return true;
+  });
+
+  if (sort === "gap") list.sort((a, b) => (b.gapPt - a.gapPt) || (b.top1P - a.top1P));
+  else if (sort === "time") list.sort((a, b) => (a.startMs - b.startMs) || a.jyo.localeCompare(b.jyo) || (a.rno - b.rno));
+  else if (sort === "upset") list.sort((a, b) => (b.upsetPct - a.upsetPct) || (a.gapPt - b.gapPt));
+  else if (sort === "grade") list.sort((a, b) => (b.gradeOrd - a.gradeOrd) || (b.rno === 11 ? 1 : 0) - (a.rno === 11 ? 1 : 0) || (b.top1P - a.top1P));
+  else list.sort((a, b) => (b.top1P - a.top1P) || (b.gapPt - a.gapPt));
+
+  const total = jraBoardCache.rows.length;
+  statusEl.textContent = `${day} 全${total}R中 ${list.length}Rを表示${onlyOpen && list.length === 0 && total > 0 ? "（発走前レースがありません。「発走前のみ」を外すと全レースを確認できます）" : ""}`;
+  if (!list.length) {
+    rowsEl.innerHTML = "";
+    return;
+  }
+
+  const curRid = !appState.activePresetKey ? appState.activeRace?.race?.rid : null;
+  rowsEl.innerHTML = `<div class="jra-board-list">${list.map(r => {
+    const grTag = ["G1", "G2", "G3", "L", "OP"].includes(r.grade) ? `<span class="grade-pill gr-${esc(r.grade)}" style="padding:0 5px;font-size:10px;">${esc(r.grade)}</span>` : "";
+    const wtTag = r.hwCount === r.hwTotal ? srcPill("official", "体重揃", "全頭馬体重反映") : "";
+    const stateTag = r.finished ? "確定" : (r.startMs <= now ? "結果待ち" : (r.time ? `${r.time}発走` : ""));
+    return `
+      <button type="button" class="jra-board-row${r.rid === curRid ? " is-current" : ""}" data-board-jyo="${esc(r.jyo)}" data-board-idx="${r.idx}" data-rid="${esc(r.rid)}">
+        <div class="jra-board-place">
+          <div class="jra-board-place-top">
+            <strong>${esc(JYO_NAMES[r.jyo] || r.jyo)} ${r.rno}R</strong>
+            ${grTag}${wtTag}
+          </div>
+          <span class="jra-board-sub">${esc(stateTag)} · ${esc(r.surf)}${r.dist}m · ${esc(r.title)}</span>
+        </div>
+        <div class="jra-board-fav">
+          <span class="waku-pill w${r.top1W}">${r.top1U}</span>
+          <div class="jra-board-fav-text">
+            <span class="jra-board-fav-name">◎ ${esc(r.top1Name)}</span>
+            <span class="jra-board-sub">2番手差 +${r.gapPt.toFixed(1)}pt · 波乱度 ${r.upsetPct}%</span>
+          </div>
+        </div>
+        <div class="jra-board-metrics">
+          <span class="jra-board-win">${(r.top1P * 100).toFixed(1)}%</span>
+          <span class="jra-board-meta">${r.n}頭</span>
+        </div>
+      </button>`;
+  }).join("")}</div>`;
+
+  rowsEl.querySelectorAll(".jra-board-row").forEach(btn => {
+    btn.onclick = () => {
+      const jyo = btn.dataset.boardJyo;
+      const idx = Number(btn.dataset.boardIdx);
+      const races = TODAY?.days?.[day]?.[jyo] || [];
+      if (!races[idx]) return;
+      appState.activePresetKey = null;
+      appState.raceJyo = jyo;
+      appState.raceIdx = idx;
+      const venueSel = document.getElementById("today-venue");
+      if (venueSel && venueSel.value !== jyo) {
+        populateTodayVenues(false);
+      }
+      renderTodayRaceButtons(false);
+      loadRaceIntoSimulator(races[idx], day, jyo, false);
+      document.getElementById("today-race-summary")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+  });
+}
+
 function initTodayRaceSelector() {
   const dateSel = document.getElementById("today-date");
   const venueSel = document.getElementById("today-venue");
@@ -433,13 +734,14 @@ function initTodayRaceSelector() {
   // Populate G1 Presets from jra_data.json
   if (DATA.presets && DATA.presets.length) {
     presetsWrap.innerHTML = DATA.presets.slice(0, 3).map(p =>
-      `<button type="button" class="chip-btn preset-g1-btn" data-preset-key="${esc(p.key)}">${esc(p.label)}</button>`
+      `<button type="button" class="chip-btn preset-g1-btn" data-preset-key="${esc(p.key)}" aria-pressed="false">${esc(p.label)}</button>`
     ).join("");
     presetsWrap.querySelectorAll("[data-preset-key]").forEach(btn => {
       btn.onclick = () => {
         const found = DATA.presets.find(p => p.key === btn.dataset.presetKey);
         if (!found) return;
         appState.activePresetKey = found.key;
+        syncRaceButtonsActive();
         loadRaceIntoSimulator(found.race, found.race.date, found.race.jyo, true);
         showToast(`過去G1/重賞プリセット「${found.race.title}」を読み込みました`);
       };
@@ -451,6 +753,7 @@ function initTodayRaceSelector() {
     appState.raceDate = dateSel.value;
     appState.activePresetKey = null;
     populateTodayVenues(true);
+    renderJraCompareBoard();
   };
   venueSel.onchange = () => {
     appState.raceJyo = venueSel.value;
@@ -464,16 +767,38 @@ function initTodayRaceSelector() {
       : "JRA公式出馬表を読み込み中…";
     if (todayLoaded && DATA.presets?.[0]) {
       const p = DATA.presets[0];
+      appState.activePresetKey = p.key;
+      syncRaceButtonsActive();
       loadRaceIntoSimulator(p.race, p.race.date, p.race.jyo, true);
     }
     return;
   }
 
   dateSel.innerHTML = dateOptionsHtml();
-  appState.raceDate = TODAY.dates.includes(jstDate()) ? jstDate() : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
+  const target = appState.urlRaceTarget;
+  appState.urlRaceTarget = null;
+  if (target?.date && TODAY.dates.includes(target.date)) {
+    appState.raceDate = target.date;
+  } else {
+    appState.raceDate = TODAY.dates.includes(jstDate()) ? jstDate() : (TODAY.default_date || TODAY.dates[TODAY.dates.length - 1]);
+  }
   dateSel.value = appState.raceDate;
 
-  populateTodayVenues(true);
+  const dayMap = TODAY.days[appState.raceDate] || {};
+  if (target?.jyo && dayMap[target.jyo]) {
+    appState.raceJyo = target.jyo;
+    populateTodayVenues(false);
+    const races = dayMap[target.jyo] || [];
+    const targetIdx = target.rno != null ? races.findIndex(r => r.rno === target.rno) : -1;
+    appState.raceIdx = targetIdx >= 0 ? targetIdx : Math.max(0, races.findIndex(r => r.rno === 11));
+    renderTodayRaceButtons(false);
+    if (races[appState.raceIdx]) {
+      loadRaceIntoSimulator(races[appState.raceIdx], appState.raceDate, appState.raceJyo, false);
+    }
+  } else {
+    populateTodayVenues(true);
+  }
+  renderJraCompareBoard();
 }
 
 /** "1/36R" for a day whose other post positions are not drawn yet. */
@@ -526,19 +851,23 @@ function renderTodayRaceButtons(autoSelect) {
     appState.raceIdx = r11 >= 0 ? r11 : 0;
   }
 
+  const now = Date.now();
   wrap.innerHTML = races.map((r, idx) => {
     const isAct = !appState.activePresetKey && idx === appState.raceIdx;
-    const grBadge = ["G1", "G2", "G3"].includes(r.grade) ? ` <span class="grade-pill gr-${r.grade}" style="padding:0 4px;font-size:10px;">${r.grade}</span>` : "";
-    const label = r.result ? "確定" : raceStart(appState.raceDate, r) <= Date.now() ? "結果待ち" : "";
-    const finMark = label ? ` <span style="font-size:10px;opacity:0.75;">${label}</span>` : "";
-    return `<button type="button" class="race-num-btn ${isAct ? "is-active" : ""}" data-ridx="${idx}">${r.rno}R${grBadge}${finMark}</button>`;
+    const grBadge = ["G1", "G2", "G3"].includes(r.grade) ? `<span class="grade-pill gr-${r.grade}" style="padding:0 4px;font-size:10px;">${r.grade}</span>` : "";
+    const finished = Boolean(r.result);
+    const allWeights = !finished && r.horses?.length > 0 && officialCount(r) === r.horses.length;
+    const dot = allWeights ? `<span class="rnum-dot" title="全頭馬体重反映済" aria-hidden="true"></span>` : "";
+    const sub = finished ? "確定" : raceStart(appState.raceDate, r) <= now ? "結果待ち" : (r.time || "");
+    const cls = `race-num-btn${isAct ? " is-active" : ""}${finished ? " is-finished" : ""}`;
+    return `<button type="button" class="${cls}" data-ridx="${idx}" aria-pressed="${isAct}"><span class="rnum-top">${r.rno}R${grBadge}${dot}</span>${sub ? `<span class="rnum-sub num">${esc(sub)}</span>` : ""}</button>`;
   }).join("");
 
   wrap.querySelectorAll("[data-ridx]").forEach(btn => {
     btn.onclick = () => {
       appState.activePresetKey = null;
       appState.raceIdx = Number(btn.dataset.ridx);
-      wrap.querySelectorAll(".race-num-btn").forEach(b => b.classList.toggle("is-active", b === btn));
+      syncRaceButtonsActive();
       loadRaceIntoSimulator(races[appState.raceIdx], appState.raceDate, appState.raceJyo, false, { preserveOverrides: true });
     };
   });
@@ -570,6 +899,7 @@ async function loadResults() {
 function applyResults(feed) {
   resultUnavailable = !feed?.revision;
   const changed = mergeResults(TODAY, feed, jstDate());
+  if (changed) clearJraBoardCache();
   const ar = appState.activeRace;
   if (ar?.date === jstDate() && !ar.isPreset && appState.view === "race") {
     renderTodayRaceButtons(false);
@@ -579,6 +909,7 @@ function applyResults(feed) {
     } else if (changed) {
       viewDirty.race = true;
     }
+    if (changed) renderJraCompareBoard();
     showWeightStatus();
   }
 }
@@ -1050,7 +1381,10 @@ function applyLatestWeights() {
     }
     return;
   }
+  clearJraBoardCache();
+  renderTodayRaceButtons(false);
   loadRaceIntoSimulator(next, ar.date, ar.jyo, false, { preserveOverrides: true });
+  renderJraCompareBoard();
   if (next.horses.length !== ar.race.horses.length) showToast("取消・除外を反映し、再計算しました");
   else if (next.time !== ar.race.time) showToast("発走時刻を " + next.time + " に更新しました");
   else showToast("JRA公式の馬体重を更新しました");
@@ -1120,10 +1454,13 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
     appState.weightOverrides.clear();
     appState.oddsOverrides.clear();
     appState.ticketOdds.clear();
+    loadJraOverrides(appState.activeRace);
     appState.trifectaHead = "all";
     appState.ticketEvFilter = "all";
     document.querySelectorAll("[data-jra-ev-filter]").forEach(b => {
-      b.classList.toggle("is-active", b.dataset.jraEvFilter === "all");
+      const act = b.dataset.jraEvFilter === "all";
+      b.classList.toggle("is-active", act);
+      b.setAttribute("aria-pressed", String(act));
     });
   }
 
@@ -1132,7 +1469,7 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
 
   // Populate trifecta head filter
   const headSel = document.getElementById("trifecta-head-filter");
-  headSel.innerHTML = `<option value="all">全馬頭（TOP15）</option>` +
+  headSel.innerHTML = `<option value="all">全馬頭（TOP${appState.ticketLimit}）</option>` +
     race.horses.map(h => `<option value="${h.u}">1着 ${h.u}番 ${esc(h.name)}</option>`).join("");
   if (sameRace && [...headSel.options].some(o => o.value === String(appState.trifectaHead))) {
     headSel.value = String(appState.trifectaHead);
@@ -1173,13 +1510,16 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
     : "";
 
   const extLinks = [];
+  if (!isPreset) {
+    extLinks.push(`<button type="button" id="jra-copy-race-url-btn" class="race-share-btn">レースURLコピー</button>`);
+  }
   if (race.dcn) {
-    extLinks.push(`<a class="ext-link-pill" target="_blank" rel="noopener" href="https://www.jra.go.jp/JRADB/accessD.html?CNAME=${encodeURIComponent(race.dcn)}">JRA公式 出馬表 ↗</a>`);
+    extLinks.push(`<a class="ext-link-pill" target="_blank" rel="noopener noreferrer" href="https://www.jra.go.jp/JRADB/accessD.html?CNAME=${encodeURIComponent(race.dcn)}">JRA公式 出馬表 ↗</a>`);
   }
   if (race.result?.result_cname) {
-    extLinks.push(`<a class="ext-link-pill" target="_blank" rel="noopener" href="https://www.jra.go.jp/JRADB/accessS.html?CNAME=${encodeURIComponent(race.result.result_cname)}">JRA公式 結果 ↗</a>`);
+    extLinks.push(`<a class="ext-link-pill" target="_blank" rel="noopener noreferrer" href="https://www.jra.go.jp/JRADB/accessS.html?CNAME=${encodeURIComponent(race.result.result_cname)}">JRA公式 結果 ↗</a>`);
   }
-  extLinks.push(`<a class="ext-link-pill" target="_blank" rel="noopener" href="https://www.jra.go.jp/keiba/baba/">JRA公式 馬場情報 ↗</a>`);
+  extLinks.push(`<a class="ext-link-pill" target="_blank" rel="noopener noreferrer" href="https://www.jra.go.jp/keiba/baba/">JRA公式 馬場情報 ↗</a>`);
 
   const venueRaces = !isPreset ? (TODAY?.days?.[raceDate]?.[jyo] || []) : [];
   const curIdx = !isPreset ? venueRaces.findIndex(r => r.rno === race.rno) : -1;
@@ -1218,19 +1558,37 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
     if (targetIdx < 0 || !venueRaces[targetIdx]) return;
     appState.activePresetKey = null;
     appState.raceIdx = targetIdx;
-    document.querySelectorAll("#today-race-buttons .race-num-btn").forEach(b => {
-      b.classList.toggle("is-active", Number(b.dataset.ridx) === targetIdx);
-    });
+    syncRaceButtonsActive();
     loadRaceIntoSimulator(venueRaces[targetIdx], raceDate, jyo, false);
   };
   const prevBtn = sumEl.querySelector("#jra-prev-race-btn");
   if (prevBtn) prevBtn.onclick = () => stepTo(prevIdx);
   const nextBtn = sumEl.querySelector("#jra-next-race-btn");
   if (nextBtn) nextBtn.onclick = () => stepTo(nextIdx);
+  const shareBtn = sumEl.querySelector("#jra-copy-race-url-btn");
+  if (shareBtn) {
+    shareBtn.onclick = async () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set("view", "race");
+      url.searchParams.set("date", raceDate);
+      url.searchParams.set("v", jyo);
+      url.searchParams.set("r", String(race.rno));
+      url.hash = "#race";
+      window.history.replaceState(null, "", url.toString());
+      try {
+        await navigator.clipboard.writeText(url.toString());
+        showToast(`${jyoName}${race.rno}R のURLをコピーしました`);
+      } catch {
+        showToast("レースURLをアドレスバーに反映しました");
+      }
+    };
+  }
 
+  syncRaceButtonsActive();
   showWeightStatus();
   clearJraOddsPoll();
   debouncedRaceSim.cancel();
+  debouncedEvFormation.cancel();
   lastJraSim = null;
   if (appState.view !== "race") {
     viewDirty.race = true;
@@ -1245,6 +1603,12 @@ function loadRaceIntoSimulator(race, raceDate, jyo, isPreset, { preserveOverride
 
 function renderQuickWeightGrid() {
   const grid = document.getElementById("quick-weight-grid");
+  const toggleBtn = document.getElementById("toggle-weights-btn");
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(appState.showWeightGrid));
+    toggleBtn.classList.toggle("is-active", appState.showWeightGrid);
+    toggleBtn.textContent = appState.showWeightGrid ? "馬体重入力を閉じる" : "馬体重を手入力";
+  }
   const ar = appState.activeRace;
   if (!ar) return;
   grid.hidden = !appState.showWeightGrid;
@@ -1265,8 +1629,8 @@ function renderQuickWeightGrid() {
           ${wtPill}
         </div>
         <div class="qw-inputs">
-          <input type="number" min="340" max="640" step="1" placeholder="馬体重" data-qw-hw="${h.u}" value="${hw ?? ""}" aria-label="${h.u}番 馬体重" />
-          <input type="number" min="-150" max="150" step="1" placeholder="増減" data-qw-hwd="${h.u}" value="${hwd ?? ""}" aria-label="${h.u}番 増減" />
+          <input type="number" inputmode="numeric" min="340" max="640" step="1" placeholder="馬体重" data-qw-hw="${h.u}" value="${hw ?? ""}" aria-label="${h.u}番 馬体重" />
+          <input type="number" inputmode="numeric" min="-150" max="150" step="1" placeholder="増減" data-qw-hwd="${h.u}" value="${hwd ?? ""}" aria-label="${h.u}番 増減" />
         </div>
       </div>`;
   }).join("");
@@ -1349,8 +1713,9 @@ function formatHorseWeightHtml(h, hw, hwd, hasManualWt) {
 
 function formatHorseEvHtml(ev) {
   if (ev == null) return `<span style="color:var(--ink-3);">—</span>`;
-  const evCls = ev >= 110 ? "ev-pos" : (ev >= 85 ? "ev-mid" : "ev-neg");
-  return `<span class="ev-badge ${evCls}">${ev.toFixed(0)}%</span>`;
+  const mult = ev / 100;
+  const evCls = mult >= 1.1 ? "ev-pos" : (mult >= 0.85 ? "ev-mid" : "ev-neg");
+  return `<span class="ev-badge ${evCls}" title="回収見込 ${ev.toFixed(0)}%">${mult.toFixed(2)}</span>`;
 }
 
 function sortedJraRows(rows) {
@@ -1471,7 +1836,7 @@ function renderRunnerTable(sim) {
               <td class="r num mono" style="color:var(--ink-2);">${formatOdds(r.winP)}</td>
               <td class="r num">
                 <span class="odds-cell-wrap">
-                  <input type="number" step="0.1" min="1.0" class="odds-inline-input" data-horse-odds="${h.u}"
+                  <input type="number" inputmode="decimal" step="0.1" min="1.0" class="odds-inline-input" data-horse-odds="${h.u}"
                     value="${r.liveOdds != null ? r.liveOdds : ""}" placeholder="オッズ" aria-label="${h.u}番 単勝オッズ" />
                   ${oddsPill}
                 </span>
@@ -1497,6 +1862,7 @@ function handleHorseOddsEvent(inp, isCommit) {
   } else {
     return;
   }
+  saveJraOverrides();
   const r = sim.rows.find(x => x.h.u === u);
   if (!r) return;
   r.hasManualOdds = appState.oddsOverrides.has(u);
@@ -1530,6 +1896,7 @@ function handleQuickWeightEvent(inp, isCommit) {
   else cur[key] = val;
   if (Object.keys(cur).length === 0) appState.weightOverrides.delete(u);
   else appState.weightOverrides.set(u, cur);
+  saveJraOverrides();
   const h = ar.race.horses.find(x => x.u === u);
   const hasM = appState.weightOverrides.has(u);
   const pillSlot = inp.closest(".qw-item")?.querySelector(".src-pill");
@@ -1587,32 +1954,10 @@ function renderRaceSimulation() {
     return;
   }
   const { race, jyo } = ar;
-  const surfCode = SURF_CODE[race.surf] ?? 0;
-  const condCode = COND_CODE[appState.simCond] ?? 0;
-  const gradeOrd = GRADE_ORD[race.grade] ?? 2;
-  const historical = ar.isPreset || ar.date <= DATA.meta.to;
-  const biases = race.biases ?? (historical ? [0, 0, 0, 0, 0] : getCourseBiases(jyo, surfCode, race.dist));
-  const curLogPrize = logPrizeVal(race.prize, gradeOrd);
-  const isHcap = /ハンデ/.test(race.wtc || "") ? 1.0 : 0.0;
-  const raceCtx = [surfCode, race.dist, condCode, gradeOrd, ...biases, curLogPrize, isHcap];
-
-  const entries = race.horses.map(h => {
-    const ov = appState.weightOverrides.get(h.u);
-    const { hw, hwd } = effectiveWeight(h, ov);
-    return [
-      h.u,
-      h.w || 1,
-      SEX_CODE[h.sex] ?? 0,
-      h.age || 4,
-      h.wt ?? 56.0,
-      h.alw || 0,
-      h.blk || 0,
-      h.st === "栗東" ? 1 : 0,
-      hw ?? null,
-      hwd ?? null,
-    ];
+  const { raceCtx, entries, snaps, biases } = buildJraRaceInputs(race, ar.date, jyo, ar.isPreset, {
+    cond: appState.simCond,
+    weightOverrides: appState.weightOverrides,
   });
-  const snaps = race.horses.map(h => h.snap || NEUTRAL_SNAP);
 
   const model = predictRace(MODEL, raceCtx, entries, snaps, true);
   const market = ar.isPreset ? null : marketForecast(race, ar.date);
@@ -1708,6 +2053,29 @@ function renderRaceSimulation() {
   renderTicketGrids(race, pred);
 }
 
+// Compute causal same-day track bias from earlier finished races merged via live-results.
+function computeLiveDayBias(race, jyo, date) {
+  const venueRaces = TODAY?.days?.[date]?.[jyo];
+  if (!Array.isArray(venueRaces)) return null;
+  let n = 0, in_w = 0, out_w = 0, fr_w = 0, cl_w = 0;
+  for (const r of venueRaces) {
+    if (r.rno >= race.rno || r.surf !== race.surf || !r.result?.podium?.length) continue;
+    const winners = r.result.podium.filter(p => p.fin === 1);
+    if (!winners.length) continue;
+    n++;
+    for (const w of winners) {
+      const h = (r.horses || []).find(x => x.u === w.u);
+      if (!h) continue;
+      if (h.w >= 1 && h.w <= 3) in_w++;
+      else if (h.w >= 6 && h.w <= 8) out_w++;
+      const style = horseStyleMeta(h.snap);
+      if (style?.cls === "st-nige" || style?.cls === "st-senko") fr_w++;
+      else if (style?.cls === "st-sashi" || style?.cls === "st-oikomi") cl_w++;
+    }
+  }
+  return n > 0 ? { n, in_w, out_w, fr_w, cl_w, live: true } : null;
+}
+
 function renderRaceTactics(race, jyo, rows, pred, biases, isPreset) {
   const panel = document.getElementById("race-tactics-panel");
   const frontCount = rows.filter(r => (r.h.snap?.h?.[11] ?? 0.22) >= 0.42).length;
@@ -1751,16 +2119,18 @@ function renderRaceTactics(race, jyo, rows, pred, biases, isPreset) {
     alerts.push(`<span class="alert-pill is-danger">道悪（${esc(appState.simCond)}）：血統・パワー適性重視</span>`);
   }
   if (valuePicks.length) {
-    alerts.push(`<span class="alert-pill is-up">EV100%超：${valuePicks.map(v => `${v.h.u}番(EV${v.ev.toFixed(0)}%)`).join("・")}</span>`);
+    alerts.push(`<span class="alert-pill is-up">単勝EV 1.12超：${valuePicks.map(v => `${v.h.u}番(EV ${(v.ev / 100).toFixed(2)})`).join("・")}</span>`);
   }
 
-  // Same-day causal track bias text (earlier finished races on same date, venue, surface)
-  const db = race.day_bias;
+  // Same-day causal track bias text (prefer fresher live results from jra-results when available)
+  const liveDb = !isPreset && appState.activeRace?.date ? computeLiveDayBias(race, jyo, appState.activeRace.date) : null;
+  const db = (liveDb && liveDb.n >= (race.day_bias?.n || 0)) ? liveDb : race.day_bias;
   let dayBiasHtml = "";
   if (db && db.n > 0) {
     const wakuLean = db.in_w > db.out_w ? "内枠寄り" : (db.out_w > db.in_w ? "外枠寄り" : "枠フラット");
     const styleLean = db.fr_w > db.cl_w ? "先行有利" : (db.cl_w > db.fr_w ? "差し優勢" : "脚質互角");
-    dayBiasHtml = `<div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);" class="num"><strong>当日${esc(race.surf)}傾向</strong>（先行${db.n}R済）：内1-3枠 ${db.in_w}勝 / 外6-8枠 ${db.out_w}勝（${wakuLean}）・逃げ先行 ${db.fr_w}勝 / 差し追込 ${db.cl_w}勝（${styleLean}）</div>`;
+    const liveTag = db.live ? ` ${srcPill("api", "速報", "確定結果配信からリアルタイム集計")}` : "";
+    dayBiasHtml = `<div style="margin-top:4px;padding-top:4px;border-top:1px dashed var(--border);" class="num"><strong>当日${esc(race.surf)}傾向</strong>（先行${db.n}R済）${liveTag}：内1-3枠 ${db.in_w}勝 / 外6-8枠 ${db.out_w}勝（${wakuLean}）・逃げ先行 ${db.fr_w}勝 / 差し追込 ${db.cl_w}勝（${styleLean}）</div>`;
   } else {
     const baba = !isPreset ? TODAY?.baba?.[jyo] : null;
     if (baba?.cushion != null) {
@@ -1809,7 +2179,7 @@ function renderRaceTactics(race, jyo, rows, pred, biases, isPreset) {
           <div class="portfolio-row">
             <span class="portfolio-tag is-ev">単勝+EV</span>
             <span>${valuePicks.length
-              ? valuePicks.map(v => `<strong>${v.h.u}番${esc(v.h.name.slice(0, 6))}</strong>(EV${v.ev.toFixed(0)}%)`).join(" / ")
+              ? valuePicks.map(v => `<strong>${v.h.u}番${esc(v.h.name.slice(0, 6))}</strong>(EV ${(v.ev / 100).toFixed(2)})`).join(" / ")
               : "オッズ均衡（各馬オッズ入力で自動抽出）"}</span>
           </div>
         </div>
@@ -1896,19 +2266,65 @@ function renderRaceResultReview(race, rows, pred) {
   card.hidden = false;
 }
 
+function filterSurvivingRows(horses, source, lateScratched) {
+  if (!lateScratched?.length) return { rows: source, scale: 1, renormalized: false };
+  const scrSet = new Set(lateScratched);
+  if (!horses.some(h => scrSet.has(h.u))) return { rows: source, scale: 1, renormalized: false };
+  const rows = [];
+  let mass = 0;
+  for (let i = 0; i < source.length; i++) {
+    const r = source[i];
+    const k = r.length - 1;
+    let skip = false;
+    for (let j = 0; j < k; j++) {
+      if (scrSet.has(horses[r[j]]?.u)) { skip = true; break; }
+    }
+    if (skip) continue;
+    mass += r[k];
+    rows.push(r);
+  }
+  const renormalized = mass > 0 && Math.abs(mass - 1) > 1e-12;
+  return { rows, scale: renormalized ? (1 / mass) : 1, renormalized };
+}
+
 function updateJraEvFilterBadges(sim = lastJraSim) {
   const ticketOdds = appState.ticketOdds;
   const clearBtn = document.getElementById("jra-clear-ev-btn");
   if (clearBtn) clearBtn.hidden = ticketOdds.size === 0;
-  let entered = ticketOdds.size;
+  const auto = activeJraAutoOdds();
+  const auto3tMap = auto?.map ?? null;
+  const lateScratched = auto?.meta?.lateScratched || [];
+  let entered = 0;
   let plus = 0;
-  if (entered > 0 && sim?.race && sim?.pred) {
-    plus = quotedTickets(sim.race.horses, sim.pred, ticketOdds).filter(x => x.ev * 100 >= 100).length;
+  if (sim?.race && sim?.pred) {
+    if (auto3tMap) {
+      if (lastEvFormationState?.race === sim.race && !debouncedEvFormation.isPending()) {
+        entered = lastEvFormationState.ranked.totalWithOdds;
+        plus = lastEvFormationState.ranked.plusCount;
+      } else {
+        const ranked = rankTopEvTrifectas(sim.race.horses, sim.pred.trifecta, {
+          autoOdds: auto3tMap,
+          manualOdds: ticketOdds,
+          scratched: lateScratched,
+          limit: 0,
+        });
+        entered = ranked.totalWithOdds;
+        plus = ranked.plusCount;
+      }
+    } else if (ticketOdds.size > 0) {
+      const quoted = quotedTickets(sim.race.horses, sim.pred, ticketOdds, sim.pred.trifecta);
+      entered = quoted.length;
+      plus = quoted.filter(x => x.ev >= 1.0).length;
+    }
   }
   const enteredBtn = document.querySelector('[data-jra-ev-filter="entered"]');
-  if (enteredBtn) enteredBtn.textContent = entered > 0 ? `入力済 (${entered})` : "入力済";
+  if (enteredBtn) {
+    enteredBtn.textContent = auto3tMap
+      ? (entered > 0 ? `オッズあり (${entered.toLocaleString()})` : "オッズあり")
+      : (entered > 0 ? `入力済 (${entered})` : "入力済");
+  }
   const plusBtn = document.querySelector('[data-jra-ev-filter="plus"]');
-  if (plusBtn) plusBtn.textContent = plus > 0 ? `EV≥100% (${plus})` : "EV≥100%";
+  if (plusBtn) plusBtn.textContent = plus > 0 ? `EV≥1.0 (${plus.toLocaleString()})` : "EV≥1.0";
 }
 
 function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {}) {
@@ -1917,30 +2333,17 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
   const headNum = head === "all" ? null : Number(head);
   const evFilter = appState.ticketEvFilter;
   const ticketOdds = appState.ticketOdds;
+  const auto = activeJraAutoOdds();
+  const auto3tMap = auto?.map ?? null;
+  const lateScratched = auto?.meta?.lateScratched || [];
+  const limit = JRA_TICKET_LIMITS.includes(appState.ticketLimit) ? appState.ticketLimit : 15;
 
-  const selectTickets = (source, limit, makeItem, match = null) => {
-    const out = [];
-    if (evFilter === "all") {
-      for (let i = 0; i < source.length && out.length < limit; i++) {
-        const entry = source[i];
-        if (match && !match(entry)) continue;
-        out.push(makeItem(entry));
-      }
-      return out;
-    }
-    return quotedTickets(horses, pred, ticketOdds, source)
-      .filter(x => (!match || x.head === headNum) && (evFilter !== "plus" || x.ev * 100 >= 100))
-      .sort((a,b) => (evFilter === "plus" ? b.ev - a.ev : 0) || a.rank - b.rank)
-      .slice(0, limit);
-  };
-
-  const auto3tMap = activeJraAutoOdds()?.map ?? null;
   const renderTicketItem = ({ code, prob, key }) => {
     const manualOdds = ticketOdds.get(key);
     const autoOdds = manualOdds == null && key.startsWith("3t:") ? auto3tMap?.get(code) : null;
     const effOdds = manualOdds != null ? manualOdds : autoOdds;
-    const ev = effOdds != null ? prob * effOdds * 100 : null;
-    const evCls = ev == null ? "" : (ev >= 100 ? "is-up" : "is-down");
+    const evMult = effOdds != null ? prob * effOdds : null;
+    const evCls = evMult == null ? "" : (evMult >= 1.0 ? "is-up" : "is-down");
     const pill = manualOdds != null
       ? srcPill("manual", "手", "手入力オッズ")
       : (autoOdds != null ? srcPill("api", "4分前", "締切4分前公式オッズ") : "");
@@ -1952,61 +2355,116 @@ function renderTicketGrids(race, pred, { trifecta = true, secondary = true } = {
           <span class="combo-prob">${(prob * 100).toFixed(2)}%</span>
           <span class="combo-odds">理論 ${formatOdds(prob)}倍</span>
         </span>
-        <span class="ev-control ${ev != null && ev >= 100 ? "has-value" : ""}" style="display:flex;align-items:center;justify-content:space-between;gap:5px;margin-top:3px;">
-          <input type="number" step="0.1" min="1" class="odds-inline-input" style="width:98px;min-height:26px;"
-            data-ticket-key="${esc(key)}" data-ticket-prob="${prob}" value="${manualOdds ?? ""}" placeholder="${esc(placeholder)}" />
+        <label class="ev-control ${evMult != null && evMult >= 1.0 ? "has-value" : ""}">
+          <input type="number" inputmode="decimal" step="0.1" min="1" class="odds-inline-input"
+            data-ticket-key="${esc(key)}" data-ticket-prob="${prob}" value="${manualOdds ?? ""}"
+            placeholder="${esc(placeholder)}" aria-label="${esc(code)} の実オッズ" />
           <span class="ev-src-slot">${pill}</span>
-          <output class="num ${evCls}" style="font-size:11.5px;font-weight:800;">${ev != null ? `EV ${ev.toFixed(0)}%` : ""}</output>
-        </span>
+          <output class="num ${evCls}">${evMult != null ? `EV ${evMult.toFixed(2)}` : ""}</output>
+        </label>
       </div>`;
   };
 
-  const emptyMsg = evFilter === "plus"
-    ? "EV≥100% の入力済み買い目がありません"
-    : "実オッズ入力済みの買い目がありません（実オッズ欄に入力で抽出）";
-
   if (trifecta) {
-    const tris = selectTickets(
-      pred.trifecta,
-      15,
-      ([a, b, c, p]) => {
+    const titleEl = document.getElementById("jra-trifecta-title");
+    if (titleEl) {
+      titleEl.textContent = evFilter === "plus"
+        ? `3連単 EV≥1.0（最大${limit}点）`
+        : evFilter === "entered"
+          ? `3連単 ${auto3tMap ? "オッズあり" : "入力済"}（最大${limit}点）`
+          : `3連単 理論確率 TOP${limit}`;
+    }
+    const allHeadOpt = document.querySelector('#trifecta-head-filter option[value="all"]');
+    if (allHeadOpt) allHeadOpt.textContent = `全馬頭（TOP${limit}）`;
+
+    const surv = filterSurvivingRows(horses, pred.trifecta, lateScratched);
+    const covEl = document.getElementById("jra-ticket-coverage");
+    let tris = [];
+    if (evFilter === "all") {
+      const matched = headNum === null ? surv.rows : surv.rows.filter(([a]) => horses[a].u === headNum);
+      tris = matched.slice(0, limit).map(([a, b, c, p]) => {
         const code = `${horses[a].u}-${horses[b].u}-${horses[c].u}`;
-        return { code, prob: p, key: `3t:${code}` };
-      },
-      headNum === null ? null : ([a]) => horses[a].u === headNum,
-    );
+        return { code, prob: p * surv.scale, key: `3t:${code}` };
+      });
+      if (covEl) {
+        if (matched.length >= 5) {
+          const optsEl = covEl.querySelector(".coverage-options");
+          const capEl = covEl.querySelector(".coverage-caption");
+          const maxN = Math.min(matched.length, JRA_TICKET_LIMITS[JRA_TICKET_LIMITS.length - 1]);
+          let cum = 0;
+          const massAt = new Map();
+          for (let i = 0; i < maxN; i++) {
+            cum += matched[i][3] * surv.scale;
+            const k = i + 1;
+            if (JRA_TICKET_LIMITS.includes(k)) massAt.set(k, cum);
+          }
+          const shownCount = tris.length;
+          const shownMass = tris.reduce((s, x) => s + x.prob, 0);
+          optsEl.innerHTML = JRA_TICKET_LIMITS.filter(n => n <= matched.length || n === 5).map(n => {
+            const m = massAt.get(Math.min(n, matched.length)) ?? shownMass;
+            const active = n === limit;
+            return `<button type="button" class="chip-btn${active ? " is-active" : ""}" data-tlim="${n}" aria-pressed="${active}">${n}点 · ${(m * 100).toFixed(1)}%</button>`;
+          }).join("");
+          capEl.textContent = `上位${shownCount}点の合計的中率 ${(shownMass * 100).toFixed(1)}%（すべて外れる確率 ${(Math.max(0, 1 - shownMass) * 100).toFixed(1)}%${surv.renormalized ? "・取消再正規化済" : ""}）`;
+          covEl.hidden = false;
+        } else {
+          covEl.hidden = true;
+        }
+      }
+    } else {
+      if (covEl) covEl.hidden = true;
+      const ranked = rankTopEvTrifectas(horses, pred.trifecta, {
+        autoOdds: auto3tMap,
+        manualOdds: ticketOdds,
+        scratched: lateScratched,
+        limit: pred.trifecta.length,
+        onlyPlusEv: evFilter === "plus",
+      }).items.filter(x => headNum === null || x.u1 === headNum);
+      if (evFilter === "entered") {
+        ranked.sort((a, b) => a.probRank - b.probRank);
+      }
+      tris = ranked.slice(0, limit).map(x => ({ code: x.code, prob: x.prob, key: `3t:${x.code}` }));
+    }
+
+    const emptyMsg = evFilter === "plus"
+      ? "EV≥1.0 の買い目がありません"
+      : (auto3tMap ? "条件に一致する買い目がありません" : "実オッズ入力済みの買い目がありません（実オッズ欄に入力で抽出）");
     document.getElementById("race-trifecta-grid").innerHTML = tris.length
       ? tris.map(renderTicketItem).join("")
       : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${emptyMsg}</div>`;
   }
 
   if (secondary) {
+    // Secondary market (馬連/馬単/3連複) stays independent from the 3連単 EV filter.
     let secList;
     if (appState.secondaryTicket === "quinella") {
-      secList = selectTickets(pred.quinella, 12, ([a, b, p]) => {
+      const surv = filterSurvivingRows(horses, pred.quinella, lateScratched);
+      secList = surv.rows.slice(0, 12).map(([a, b, p]) => {
         const ua = horses[a].u;
         const ub = horses[b].u;
         const code = ua < ub ? `${ua}-${ub}` : `${ub}-${ua}`;
-        return { code, prob: p, key: `q:${code}` };
+        return { code, prob: p * surv.scale, key: `q:${code}` };
       });
     } else if (appState.secondaryTicket === "exacta") {
-      secList = selectTickets(pred.exacta, 12, ([a, b, p]) => {
+      const surv = filterSurvivingRows(horses, pred.exacta, lateScratched);
+      secList = surv.rows.slice(0, 12).map(([a, b, p]) => {
         const code = `${horses[a].u}→${horses[b].u}`;
-        return { code, prob: p, key: `ex:${code}` };
+        return { code, prob: p * surv.scale, key: `ex:${code}` };
       });
     } else {
-      secList = selectTickets(pred.trio, 12, ([a, b, c, p]) => {
+      const surv = filterSurvivingRows(horses, pred.trio, lateScratched);
+      secList = surv.rows.slice(0, 12).map(([a, b, c, p]) => {
         let u1 = horses[a].u, u2 = horses[b].u, u3 = horses[c].u;
         if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
         if (u2 > u3) { const t = u2; u2 = u3; u3 = t; }
         if (u1 > u2) { const t = u1; u1 = u2; u2 = t; }
         const code = `${u1}-${u2}-${u3}`;
-        return { code, prob: p, key: `3f:${code}` };
+        return { code, prob: p * surv.scale, key: `3f:${code}` };
       });
     }
     document.getElementById("race-secondary-grid").innerHTML = secList.length
       ? secList.map(renderTicketItem).join("")
-      : `<div class="section-sub" style="margin:0;grid-column:1/-1;">${emptyMsg}</div>`;
+      : `<div class="section-sub" style="margin:0;grid-column:1/-1;">該当する買い目がありません</div>`;
   }
   updateJraEvFilterBadges({ race, pred });
 }
@@ -2059,14 +2517,14 @@ function renderCoursesHeatmap() {
     </table>`;
 
   document.querySelectorAll("[data-hm-jyo]").forEach(tr => {
-    tr.onclick = () => {
+    bindRowActivation(tr, () => {
       appState.jyo = tr.dataset.hmJyo;
       document.getElementById("course-select").value = appState.jyo;
       renderWakuButtons();
       renderSinglePrediction();
       switchView("predict");
       showToast(`${JYO_NAMES[appState.jyo]}競馬場を勝率即時予測にセットしました`);
-    };
+    });
   });
 }
 
@@ -2140,7 +2598,7 @@ function renderRankings() {
   document.getElementById("rank-table-wrap").innerHTML = `<table class="data-table"><thead>${head}</thead><tbody>${body}</tbody></table>`;
 
   document.querySelectorAll("#rank-table-wrap [data-rk-jid]").forEach(tr => {
-    tr.onclick = () => {
+    bindRowActivation(tr, () => {
       const jid = tr.dataset.rkJid;
       if (jockeyById.has(jid)) selectMainJockey(jid);
       if (tr.dataset.rkJyo) {
@@ -2155,11 +2613,11 @@ function renderRankings() {
       renderSinglePrediction();
       switchView("predict");
       showToast(`${jockeyById.get(jid)?.name || ""}騎手を勝率予測にセットしました`);
-    };
+    });
   });
 
   document.querySelectorAll("#rank-table-wrap [data-rk-sire]").forEach(tr => {
-    tr.onclick = () => {
+    bindRowActivation(tr, () => {
       appState.sireName = tr.dataset.rkSire;
       document.getElementById("sire-select").value = appState.sireName;
       if (tr.dataset.rkSf) {
@@ -2170,7 +2628,7 @@ function renderRankings() {
       renderSinglePrediction();
       switchView("predict");
       showToast(`種牡馬「${appState.sireName}」を勝率予測にセットしました`);
-    };
+    });
   });
 }
 
@@ -2535,8 +2993,28 @@ function initScrollTopButton() {
   onScroll();
 }
 
+function attachTablistKeys(container) {
+  if (!container) return;
+  container.addEventListener("keydown", e => {
+    const tabs = [...container.querySelectorAll('[role="tab"]:not([disabled])')];
+    const idx = tabs.indexOf(e.target);
+    if (idx < 0 || tabs.length < 2) return;
+    let next = -1;
+    if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  });
+}
+
 function switchView(viewName) {
-  if (viewName !== "race" && location.hash === "#race") history.replaceState(null, "", location.pathname + location.search);
+  if (viewName !== "race" && (location.hash === "#race" || location.hash === "#compare")) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
   appState.view = viewName;
   document.querySelectorAll(".view-panel").forEach(p => {
     p.classList.toggle("is-active", p.id === `view-${viewName}`);
@@ -2552,19 +3030,41 @@ function switchView(viewName) {
     checkWeights();
     checkResults();
     refreshJraOdds({ force: false, silent: true });
+    renderJraCompareBoard();
   } else {
     clearJraOddsPoll();
   }
   window.scrollTo({ top: 0, behavior: "instant" });
 }
 
+function openCompareBoard() {
+  const details = document.getElementById("compare");
+  if (details) details.open = true;
+  if (appState.view !== "race") switchView("race");
+  else renderJraCompareBoard();
+}
+
 function syncUrl() {
   const url = new URL(window.location.href);
+  url.searchParams.delete("view");
+  url.searchParams.delete("date");
+  url.searchParams.delete("v");
+  url.searchParams.delete("r");
   if (appState.jockeyId) url.searchParams.set("j", appState.jockeyId);
   url.searchParams.set("c", appState.jyo);
   url.searchParams.set("sf", appState.surface === "ダート" ? "d" : "t");
   url.searchParams.set("d", String(appState.dist));
   url.searchParams.set("w", String(appState.waku));
+  if (appState.sireName) url.searchParams.set("sr", appState.sireName);
+  else url.searchParams.delete("sr");
+  if (appState.cond && appState.cond !== "良") url.searchParams.set("cd", appState.cond);
+  else url.searchParams.delete("cd");
+  if (appState.style && appState.style !== "std") url.searchParams.set("st", appState.style);
+  else url.searchParams.delete("st");
+  if (appState.form && appState.form !== "std") url.searchParams.set("fm", appState.form);
+  else url.searchParams.delete("fm");
+  if (appState.fieldSize && appState.fieldSize !== 16) url.searchParams.set("fs", String(appState.fieldSize));
+  else url.searchParams.delete("fs");
   window.history.replaceState(null, "", url.toString());
 }
 
@@ -2575,11 +3075,32 @@ function readInitialUrl() {
   const sf = p.get("sf");
   const d = Number(p.get("d"));
   const w = Number(p.get("w"));
+  const sr = p.get("sr");
+  const cd = p.get("cd");
+  const st = p.get("st");
+  const fm = p.get("fm");
+  const fs = Number(p.get("fs"));
   if (j && jockeyById.has(j)) appState.jockeyId = j;
   if (c && courseById.has(c.padStart(2, "0"))) appState.jyo = c.padStart(2, "0");
   if (sf === "d") appState.surface = "ダート";
   if ([1200, 1400, 1600, 1800, 2000, 2200, 2400].includes(d)) appState.dist = d;
   if (w >= 1 && w <= 8) appState.waku = w;
+  if (sr && sireByName.has(sr)) appState.sireName = sr;
+  if (cd && COND_CODE[cd] !== undefined) appState.cond = cd;
+  if (["std", "nige", "senko", "sashi", "oikomi"].includes(st)) appState.style = st;
+  if (["std", "debut", "hot", "slump"].includes(fm)) appState.form = fm;
+  if ([8, 10, 12, 14, 16, 18].includes(fs)) appState.fieldSize = fs;
+
+  const view = p.get("view");
+  const dateParam = p.get("date");
+  const vParam = p.get("v");
+  const rParam = Number(p.get("r"));
+  const validDate = dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : null;
+  const validJyo = vParam && JYO_NAMES[vParam.padStart(2, "0")] ? vParam.padStart(2, "0") : null;
+  const validRno = Number.isInteger(rParam) && rParam >= 1 && rParam <= 12 ? rParam : null;
+  if (view === "race" || validJyo || validRno != null || validDate) {
+    appState.urlRaceTarget = { date: validDate, jyo: validJyo, rno: validRno };
+  }
 }
 
 function initTheme() {
@@ -2647,7 +3168,7 @@ async function fetchAllPayloads(bustCache = false, { includeToday = true } = {})
   if (model.version !== report.model_version || model.as_of !== report.history?.[1] ||
       model.as_of !== data.meta?.model_as_of || model.model_id !== report.model_id ||
       model.model_id !== data.meta?.model_id) {
-    throw new Error("予測データの更新世代が一致しません");
+    throw new Error("配信更新中でした。数秒後に再実行してください");
   }
   if (bustCache && (!today || (TODAY && !today.dates?.length))) throw new Error("出馬表を取得できませんでした");
   return { data, model, report, hist, today };
@@ -2721,6 +3242,7 @@ async function refreshAllData() {
     lastResultCheck = Date.now();
     TODAY = today;
     todayLoaded = true;
+    clearJraBoardCache();
     hydrateCatalogMaps(DATA);
 
     refreshDataLabels();
@@ -2757,6 +3279,7 @@ async function refreshAllData() {
           loadRaceIntoSimulator(races[appState.raceIdx], appState.raceDate, appState.raceJyo, false, { preserveOverrides: true });
         }
       }
+      renderJraCompareBoard();
     }
     flushView(appState.view);
 
@@ -2787,8 +3310,11 @@ async function init() {
   initTheme();
   initScrollTopButton();
   try {
-    // Direct race links still start the card download in parallel.
-    if (location.hash === "#race") requestToday();
+    // Direct race/compare links start the card download in parallel.
+    const initQs = new URLSearchParams(window.location.search);
+    const wantRaceEarly = location.hash === "#race" || location.hash === "#compare" ||
+      initQs.get("view") === "race" || initQs.has("v") || initQs.has("r") || initQs.has("date");
+    if (wantRaceEarly) requestToday();
     const { data, model, report, hist } = await fetchAllPayloads(false, { includeToday: false });
     DATA = data;
     MODEL = model;
@@ -2814,18 +3340,23 @@ async function init() {
     courseSel.value = appState.jyo;
     document.getElementById("surface-select").value = appState.surface;
     document.getElementById("dist-select").value = String(appState.dist);
+    sireSel.value = appState.sireName;
+    document.getElementById("cond-select").value = appState.cond;
+    document.getElementById("style-select").value = appState.style;
+    document.getElementById("form-select").value = appState.form;
+    document.getElementById("field-select").value = String(appState.fieldSize);
     const initJ = jockeyById.get(appState.jockeyId) || DATA.jockeys[0];
     appState.jockeyId = initJ.id;
     document.getElementById("jockey-input").value = jockeyLabel(initJ);
 
-    // Quick chips for top 6 jockeys & 5 major courses
+    // Quick chips for top 6 jockeys & 6 major courses
     document.getElementById("quick-jockeys").innerHTML = DATA.jockeys.slice(0, 6).map(j =>
-      `<button type="button" class="chip-btn" data-qj="${esc(j.id)}">${esc(j.name)}</button>`
+      `<button type="button" class="chip-btn" data-qj="${esc(j.id)}" aria-pressed="false">${esc(j.name)}</button>`
     ).join("");
     document.querySelectorAll("[data-qj]").forEach(b => { b.onclick = () => selectMainJockey(b.dataset.qj); });
 
     document.getElementById("quick-courses").innerHTML = ["05", "06", "08", "09", "07", "04"].map(jyo =>
-      `<button type="button" class="chip-btn" data-qc="${jyo}">${esc(JYO_NAMES[jyo])}</button>`
+      `<button type="button" class="chip-btn" data-qc="${jyo}" aria-pressed="false">${esc(JYO_NAMES[jyo])}</button>`
     ).join("");
     document.querySelectorAll("[data-qc]").forEach(b => {
       b.onclick = () => {
@@ -2838,10 +3369,26 @@ async function init() {
 
     // Wire Navigation, Refresh & Controls
     document.querySelectorAll(".nav-btn").forEach(btn => { btn.onclick = () => switchView(btn.dataset.view); });
+    attachTablistKeys(document.querySelector(".main-nav"));
+    attachTablistKeys(document.querySelector('#race-ev-formation-card [role="tablist"]'));
     document.getElementById("brand-home").onclick = e => { e.preventDefault(); switchView("predict"); };
     document.getElementById("go-today-races").onclick = () => switchView("race");
+    document.querySelector(".compare-link")?.addEventListener("click", e => {
+      e.preventDefault();
+      openCompareBoard();
+    });
+    window.addEventListener("hashchange", () => {
+      if (location.hash === "#compare") openCompareBoard();
+      else if (location.hash === "#race" && appState.view !== "race") switchView("race");
+    });
     document.getElementById("header-refresh-btn")?.addEventListener("click", refreshAllData);
     document.getElementById("race-refresh-btn")?.addEventListener("click", refreshAllData);
+
+    // Cross-race compare board wiring
+    document.getElementById("compare")?.addEventListener("toggle", () => renderJraCompareBoard());
+    ["jra-board-sort", "jra-board-open", "jra-board-weights", "jra-board-graded"].forEach(id => {
+      document.getElementById(id)?.addEventListener("change", () => renderJraCompareBoard());
+    });
 
     attachJockeyAutocomplete();
     document.getElementById("jockey-clear").onclick = () => {
@@ -2852,7 +3399,7 @@ async function init() {
     courseSel.onchange = e => { appState.jyo = e.target.value; renderWakuButtons(); renderSinglePrediction(); };
     document.getElementById("surface-select").onchange = e => { appState.surface = e.target.value; renderWakuButtons(); renderSinglePrediction(); };
     document.getElementById("dist-select").onchange = e => { appState.dist = Number(e.target.value); renderSinglePrediction(); };
-    document.getElementById("sire-select").onchange = e => { appState.sireName = e.target.value; renderSinglePrediction(); };
+    sireSel.onchange = e => { appState.sireName = e.target.value; renderSinglePrediction(); };
     document.getElementById("cond-select").onchange = e => { appState.cond = e.target.value; renderSinglePrediction(); };
     document.getElementById("style-select").onchange = e => { appState.style = e.target.value; renderSinglePrediction(); };
     document.getElementById("form-select").onchange = e => { appState.form = e.target.value; renderSinglePrediction(); };
@@ -2861,7 +3408,11 @@ async function init() {
     document.querySelectorAll("[data-jtab]").forEach(btn => {
       btn.onclick = () => {
         appState.jockeyTab = btn.dataset.jtab;
-        document.querySelectorAll("[data-jtab]").forEach(b => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-jtab]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         renderJockeyDetailCard(jockeyById.get(appState.jockeyId));
       };
     });
@@ -2891,6 +3442,9 @@ async function init() {
       }
     });
     document.getElementById("view-race").addEventListener("focusout", event => {
+      if (event.target?.dataset?.ticketKey?.startsWith("3t:")) {
+        debouncedEvFormation.flush();
+      }
       if (event.target.matches("input, select")) setTimeout(() => {
         applyLatestWeights();
         if (appState.view === "race" && !document.activeElement?.matches("#view-race input")) flushView("race");
@@ -2901,14 +3455,16 @@ async function init() {
       if (!next || next === appState.forecast) return;
       appState.forecast = next;
       renderRaceSimulation();
+      renderJraCompareBoard();
     });
     document.getElementById("weight-restore").onclick = () => {
       appState.weightOverrides.clear();
+      saveJraOverrides();
       renderQuickWeightGrid();
       renderRaceSimulation();
     };
 
-    // T-3m EV Formation Card controls
+    // T-4m EV Formation Card controls
     document.getElementById("jra-refresh-odds-btn")?.addEventListener("click", () => {
       refreshJraOdds({ force: true, silent: false });
     });
@@ -2917,7 +3473,11 @@ async function init() {
         const lim = Number(btn.dataset.evLimit);
         if (![20, 40, 60].includes(lim)) return;
         appState.evLimit = lim;
-        document.querySelectorAll("[data-ev-limit]").forEach(b => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-ev-limit]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         if (lastJraSim) renderJraEvFormationCard(lastJraSim);
       };
     });
@@ -2971,6 +3531,7 @@ async function init() {
     document.getElementById("sim-cond-select").onchange = e => {
       appState.simCond = e.target.value;
       appState.manualCond = e.target.value !== (appState.activeRace?.race?.cond || "良");
+      saveJraOverrides();
       renderRaceSimulation();
     };
     document.getElementById("toggle-weights-btn").onclick = () => {
@@ -2979,15 +3540,19 @@ async function init() {
     };
     document.getElementById("reset-race-overrides-btn").onclick = () => {
       if (!appState.activeRace) return;
+      debouncedEvFormation.cancel();
       appState.simCond = appState.activeRace.race.cond || "良";
       appState.manualCond = false;
       document.getElementById("sim-cond-select").value = appState.simCond;
       appState.weightOverrides.clear();
       appState.oddsOverrides.clear();
       appState.ticketOdds.clear();
+      clearJraOverrides();
       appState.ticketEvFilter = "all";
       document.querySelectorAll("[data-jra-ev-filter]").forEach(b => {
-        b.classList.toggle("is-active", b.dataset.jraEvFilter === "all");
+        const act = b.dataset.jraEvFilter === "all";
+        b.classList.toggle("is-active", act);
+        b.setAttribute("aria-pressed", String(act));
       });
       renderQuickWeightGrid();
       renderRaceSimulation();
@@ -2996,7 +3561,11 @@ async function init() {
     document.querySelectorAll("[data-rsort]").forEach(btn => {
       btn.onclick = () => {
         appState.raceSort = btn.dataset.rsort;
-        document.querySelectorAll("[data-rsort]").forEach(b => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-rsort]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         if (lastJraSim) reorderRunnerTable(lastJraSim);
       };
     });
@@ -3004,18 +3573,34 @@ async function init() {
       appState.trifectaHead = e.target.value;
       if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
     };
+    document.querySelector("#jra-ticket-coverage .coverage-options")?.addEventListener("click", ({ target }) => {
+      const btn = target.closest("[data-tlim]");
+      if (!btn) return;
+      const lim = Number(btn.dataset.tlim);
+      if (!JRA_TICKET_LIMITS.includes(lim)) return;
+      appState.ticketLimit = lim;
+      if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
+    });
     document.querySelectorAll("[data-jra-ev-filter]").forEach(btn => {
       btn.onclick = () => {
         appState.ticketEvFilter = btn.dataset.jraEvFilter;
-        document.querySelectorAll("[data-jra-ev-filter]").forEach(b => b.classList.toggle("is-active", b === btn));
-        if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred);
+        document.querySelectorAll("[data-jra-ev-filter]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
+        if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
       };
     });
     document.getElementById("jra-clear-ev-btn")?.addEventListener("click", () => {
+      debouncedEvFormation.cancel();
       appState.ticketOdds.clear();
+      saveJraOverrides();
       appState.ticketEvFilter = "all";
       document.querySelectorAll("[data-jra-ev-filter]").forEach(b => {
-        b.classList.toggle("is-active", b.dataset.jraEvFilter === "all");
+        const act = b.dataset.jraEvFilter === "all";
+        b.classList.toggle("is-active", act);
+        b.setAttribute("aria-pressed", String(act));
       });
       if (lastJraSim) {
         renderJraEvFormationCard(lastJraSim);
@@ -3028,7 +3613,11 @@ async function init() {
     document.querySelectorAll("[data-ticket]").forEach(btn => {
       btn.onclick = () => {
         appState.secondaryTicket = btn.dataset.ticket;
-        document.querySelectorAll("[data-ticket]").forEach(b => b.classList.toggle("is-active", b === btn));
+        document.querySelectorAll("[data-ticket]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
         if (lastJraSim) renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: false, secondary: true });
       };
     });
@@ -3064,36 +3653,40 @@ async function init() {
       const out = box?.querySelector("output");
       if (val != null && Number.isFinite(val) && val >= 1) {
         appState.ticketOdds.set(key, val);
-        const ev = prob * val * 100;
+        const evMult = prob * val;
         if (slot) slot.innerHTML = srcPill("manual", "手", "手入力オッズ");
         if (out) {
-          out.textContent = `EV ${ev.toFixed(0)}%`;
-          out.className = `num ${ev >= 100 ? "is-up" : "is-down"}`;
+          out.textContent = `EV ${evMult.toFixed(2)}`;
+          out.className = `num ${evMult >= 1.0 ? "is-up" : "is-down"}`;
         }
-        box?.classList.toggle("has-value", ev >= 100);
+        box?.classList.toggle("has-value", evMult >= 1.0);
       } else {
         appState.ticketOdds.delete(key);
         const autoOdds = key.startsWith("3t:") ? activeJraAutoOdds()?.map?.get(key.slice(3)) : null;
         if (autoOdds != null) {
-          const ev = prob * autoOdds * 100;
+          const evMult = prob * autoOdds;
           if (slot) slot.innerHTML = srcPill("api", "4分前", "締切4分前公式オッズ");
           if (out) {
-            out.textContent = `EV ${ev.toFixed(0)}%`;
-            out.className = `num ${ev >= 100 ? "is-up" : "is-down"}`;
+            out.textContent = `EV ${evMult.toFixed(2)}`;
+            out.className = `num ${evMult >= 1.0 ? "is-up" : "is-down"}`;
           }
-          box?.classList.toggle("has-value", ev >= 100);
+          box?.classList.toggle("has-value", evMult >= 1.0);
         } else {
           if (slot) slot.innerHTML = "";
           if (out) out.textContent = "";
           box?.classList.remove("has-value");
         }
       }
+      saveJraOverrides();
       updateJraEvFilterBadges();
-      if (key.startsWith("3t:") && lastJraSim) renderJraEvFormationCard(lastJraSim);
+      if (key.startsWith("3t:") && lastJraSim) debouncedEvFormation();
     });
     viewRaceEl?.addEventListener("change", ({ target }) => {
-      if (target?.dataset?.ticketKey && appState.ticketEvFilter !== "all" && lastJraSim) {
-        renderTicketGrids(lastJraSim.race, lastJraSim.pred);
+      const key = target?.dataset?.ticketKey;
+      if (!key) return;
+      if (key.startsWith("3t:")) debouncedEvFormation.flush();
+      if (appState.ticketEvFilter !== "all" && lastJraSim) {
+        renderTicketGrids(lastJraSim.race, lastJraSim.pred, { trifecta: true, secondary: false });
       }
     });
 
@@ -3103,12 +3696,17 @@ async function init() {
 
     // Initial Render: only render the active tab (other 3 tabs render lazily on first open)
     refreshDataLabels();
-    if (location.hash !== "#race") flushView(appState.view);
+    const startInRace = location.hash === "#race" || location.hash === "#compare" || Boolean(appState.urlRaceTarget);
+    if (!startInRace) flushView(appState.view);
 
     document.getElementById("loading-state").hidden = true;
     document.getElementById("app-root").hidden = false;
 
-    if (location.hash === "#race") switchView("race");
+    if (location.hash === "#compare") {
+      openCompareBoard();
+    } else if (startInRace) {
+      switchView("race");
+    }
   } catch (err) {
     const el = document.getElementById("loading-state");
     el.hidden = false;

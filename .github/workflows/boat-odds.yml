@@ -53,6 +53,7 @@ jobs:
       - name: Verify T-3m odds parser and EV ranking logic
         run: |
           python -m unittest discover -s scripts -p test_boat_live_odds.py
+          python -m unittest discover -s scripts/shadow -p test_pace.py
           node --test scripts/test_boat_live_odds.mjs
       - id: capture
         name: Capture official 3連単 odds at T-3m (window 1 / 5.2h)

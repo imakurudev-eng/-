@@ -504,26 +504,44 @@ def qualifies(meta, forecast, completed):
                 <= instant(forecast["predicted"]) <= instant(completed) <= instant(forecast["cutoff"]))
 
 
+def _github_api_json(url, headers, attempts=3):
+    for attempt in range(attempts):
+        try:
+            return json.loads(url_bytes(url, headers))
+        except HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == attempts - 1:
+                raise
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+        time.sleep(1.5 * (attempt + 1))
+    return None
+
+
 def proof_time(meta, cache):
     key = (meta["run"], meta["attempt"])
     if key not in cache:
         endpoint = f"https://api.github.com/repos/{REPO}/actions/runs/{key[0]}/attempts/{key[1]}"
         headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"]}
-        try:
-            run = json.loads(url_bytes(endpoint, headers))
-        except HTTPError as exc:
-            if exc.code != 404:
-                raise
+        run = _github_api_json(endpoint, headers)
+        if run is None:
             return None
         expected_path = ".github/workflows/race-records.yml"
         matches = (run["head_branch"] == "main" and run["path"].split("@")[0] == expected_path
                    and (run.get("head_repository") or {}).get("full_name") == REPO)
         cache[key] = None
         if matches:
-            jobs = json.loads(url_bytes(f"{endpoint}/jobs", headers))["jobs"]
-            record = next((j for j in jobs if j["name"] == "record" and j["conclusion"] == "success"), None)
-            if record:
-                cache[key] = record["completed_at"]
+            for page in range(1, 6):
+                payload = _github_api_json(f"{endpoint}/jobs?per_page=100&page={page}", headers)
+                jobs = (payload or {}).get("jobs") or []
+                record = next((j for j in jobs if j["name"] == "record" and j["conclusion"] == "success"), None)
+                if record:
+                    cache[key] = record["completed_at"]
+                    break
+                if len(jobs) < 100:
+                    break
     return cache[key]
 
 

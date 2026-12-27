@@ -266,6 +266,28 @@ def main():
         for offset in range(0, (end - start).days + 1, args.chunk_days):
             chunk = list(days(start + timedelta(days=offset), min(end, start + timedelta(days=offset + args.chunk_days - 1))))
             ingest(db, [(kind, day) for day in chunk for kind in ("B", "K")], defer_unavailable=True)
+        # Self-heal any unpaired B/K days from the past 30 days caused by earlier transient 403/503 archive gaps.
+        heal_floor = max(months_ago(end, 24), end - timedelta(days=30)).isoformat()
+        unpaired_k = [
+            date.fromisoformat(r[0]) for r in db.execute(
+                """SELECT b.race_date FROM ingested b
+                   LEFT JOIN ingested k ON k.race_date=b.race_date AND k.kind='K'
+                   WHERE b.kind='B' AND k.race_date IS NULL AND b.race_date >= ? AND b.race_date <= ?""",
+                (heal_floor, end.isoformat()),
+            )
+        ]
+        unpaired_b = [
+            date.fromisoformat(r[0]) for r in db.execute(
+                """SELECT k.race_date FROM ingested k
+                   LEFT JOIN ingested b ON b.race_date=k.race_date AND b.kind='B'
+                   WHERE k.kind='K' AND b.race_date IS NULL AND k.race_date >= ? AND k.race_date <= ?""",
+                (heal_floor, end.isoformat()),
+            )
+        ]
+        heal_items = [("K", d) for d in unpaired_k] + [("B", d) for d in unpaired_b]
+        if heal_items:
+            print(f"Self-healing {len(heal_items)} unpaired B/K archive(s) from {heal_floor}..{end}", flush=True)
+            ingest(db, heal_items, defer_unavailable=True)
         latest_pair = db.execute("""SELECT MAX(k.race_date) FROM ingested k JOIN ingested b USING(race_date)
                                     WHERE k.kind='K' AND b.kind='B'""").fetchone()[0]
         job_summary("BOATRATE official archives", f"Latest paired B/K archive: {latest_pair or 'none'}. "
