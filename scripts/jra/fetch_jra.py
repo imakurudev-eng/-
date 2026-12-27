@@ -1688,6 +1688,9 @@ def cmd_racecard(args):
                 race_obj["scratched"] = hdr["scratched"]
             if res_info:
                 race_obj["result"] = res_info
+            elif any(h["odds"] is not None for h in horses_out):
+                # The live weight feed replaces fetched_at, so the page needs the time of these odds separately.
+                race_obj["odds_at"] = fetched_at
             days_out[rdate][jyo].append(race_obj)
 
             # A card read after the start is not a pre-race observation. Keeping one per visit also made the
@@ -1782,6 +1785,15 @@ def cmd_racecard(args):
                         st[3] += 1
                     elif wm["is_front"] is False:
                         st[4] += 1
+
+    if args.db.exists():
+        # An addition to v3. The cards go out without it when it fails.
+        try:
+            from market_prior import attach
+            scored, kept_scores = attach(args.db, days_out, published)
+            print(f"Market scores: {scored} cards scored, {kept_scores} kept from the previous publication.", flush=True)
+        except Exception as exc:
+            print(f"::warning::Market scores not updated: {exc!r}", flush=True)
 
     total_r = sum(len(rs) for venues in days_out.values() for rs in venues.values())
     if reused_index:

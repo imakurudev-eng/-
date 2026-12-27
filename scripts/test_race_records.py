@@ -53,6 +53,24 @@ class ForecastRecordsTest(unittest.TestCase):
         self.assertEqual(instant(forecast["start"]) - instant(forecast["cutoff"]), timedelta(minutes=15))
         self.assertIsNone(record("15:25:01"))
 
+    def test_the_market_forecast_is_stored_beside_v3_and_cannot_replace_it(self):
+        ids = [[u, f"h{u}"] for u in range(1, 6)]
+        top = [["-".join(map(str, t)), .01] for t in list(permutations(range(1, 6), 3))[:15]]
+        v3 = {"time": "15:40", "stamp": "2026-12-27T00:00:00Z", "mode": "pre", "weights": 0, "win": [.2] * 5,
+              "top": top, "weight_source": "card", "feed_unavailable": False}
+        blend = {"win": [.1, .6, .1, .1, .1], "top": top, "odds_at": "2026-12-27T00:00:00Z"}
+
+        def record(data):
+            at = "2026-12-27T12:00:00+09:00"
+            with patch("race_records.iso_now", return_value=at):
+                return make_forecast("2026-12-27", "06", 11, ids, "202606050811", data, [], at, False)
+
+        plain, both = record(v3), record({**v3, "blend": blend})
+        self.assertEqual(both.pop("blend"), {"top1": [2, .6], "top15": top, "mass": sum(p for _, p in top),
+                                             "odds_at": blend["odds_at"]})
+        self.assertEqual(both, plain)
+        self.assertEqual(record({**v3, "blend": {**blend, "win": [.6] * 5}}), plain)
+
     def test_returns_and_missing_are_distinct(self):
         hit = grade(self.forecast, self.outcome)
         miss = grade({**self.forecast, "top15": [["2-3-1", .4]]}, self.outcome)

@@ -52,8 +52,18 @@ export function withWeights(race, date, feed, now = Date.now()) {
   if (starters.length === race.horses.length && starters.some(h =>
     validWeight(h.hw) && weights.get(h.u).hw === null)) return race;
 
-  const horses = starters.map(h => ({ ...h, ...weights.get(h.u) }));
-  return { ...race, horses, scratched, time: row.time, programTime, fetched_at: row.fetched_at };
+  // The same page shows the win odds. Take them only for the whole field and only when they are newer.
+  const oddsAt = row.odds_at ?? row.fetched_at;
+  const market = new Map(row.runners.map(([u], i) => [u, row.market?.[i]]));
+  const priced = !(Date.parse(race.odds_at) >= Date.parse(oddsAt)) && starters.every(h => market.get(h.u)?.[0] >= 1);
+  const horses = starters.map(h => {
+    const next = { ...h, ...weights.get(h.u) };
+    if (priced) [next.odds, next.pop] = market.get(h.u);
+    return next;
+  });
+  const update = { horses, scratched, time: row.time, programTime, fetched_at: row.fetched_at };
+  if (priced) update.odds_at = oddsAt;
+  return { ...race, ...update };
 }
 
 // Keep a single validated version of each race for the selector and the simulator.
@@ -76,6 +86,7 @@ export function cardWeights(program, date) {
       races[r.rid] = {
         dcn: r.dcn, time: r.time, previous_time: r.programTime, fetched_at: r.fetched_at,
         runners: r.horses.map(h => [h.u, h.hid, h.hw, h.hwd]),
+        ...(r.odds_at && { odds_at: r.odds_at, market: r.horses.map(h => [h.odds, h.pop]) }),
         scratched: (r.scratched || []).map(s => [s.u, s.reason]),
       };
     }
@@ -110,10 +121,13 @@ export function effectiveWeight(horse, override) {
 // A successful HTTP response does not necessarily contain new predictions.
 export function refreshMessage(previous, current, cardsChanged, feedOK) {
   if (!current) return cardsChanged ? "出馬表を更新" : "出馬表に変更なし";
-  const changed = previous?.rid === current.rid && (
+  const same = previous?.rid === current.rid;
+  const changed = same && (
     current.time !== previous.time || current.horses.length !== previous.horses.length ||
     current.horses.some((h, i) => ["u", "hid", "hw", "hwd"].some(k => h[k] !== previous.horses[i][k])));
-  const label = changed ? "出走情報・馬体重を反映" : cardsChanged ? "出馬表を更新" : "出馬表・馬体重に変更なし";
+  const label = changed ? "出走情報・馬体重を反映" :
+    same && current.odds_at && current.odds_at !== previous.odds_at ? "単勝オッズを更新" :
+    cardsChanged ? "出馬表を更新" : "出馬表・馬体重に変更なし";
   if (!feedOK) return (changed || cardsChanged ? label + "・" : "") + "馬体重の配信未確認";
   return label + "（" + officialCount(current) + "/" + current.horses.length + "頭）";
 }

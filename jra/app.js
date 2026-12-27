@@ -13,7 +13,8 @@ import {
 } from "./live-odds.mjs?v=20261223-3";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
-} from "./live-weights.mjs?v=20261220-2";
+} from "./live-weights.mjs?v=20261227-1";
+import { marketForecast } from "./market-blend.mjs?v=20261227-1";
 import {
   COND_CODE,
   GRADE_ORD,
@@ -109,6 +110,7 @@ const appState = {
   weightOverrides: new Map(), // umaban -> { hw, hwd }
   oddsOverrides: new Map(),   // umaban -> odds
   ticketOdds: new Map(),      // ticketKey -> odds
+  forecast: "market",         // "market": mixed with the odds so far, "model": TURFRATE v3 without odds
   raceSort: "prob",
   trifectaHead: "all",
   ticketEvFilter: "all",
@@ -1037,9 +1039,15 @@ function applyLatestWeights() {
   const changed = next.time !== ar.race.time || next.horses.length !== ar.race.horses.length ||
     next.horses.some((h, i) => h.hw !== ar.race.horses[i].hw || h.hwd !== ar.race.horses[i].hwd);
   if (!changed) {
-    if (next.fetched_at === ar.race.fetched_at) return;
-    ar.race.fetched_at = next.fetched_at;
-    showWeightStatus();
+    if (next.odds_at !== ar.race.odds_at) {
+      // Only the win odds are new, so the race header and the open controls can stay.
+      ar.race = next;
+      renderRaceSimulation();
+      showToast("単勝オッズを更新しました");
+    } else if (next.fetched_at !== ar.race.fetched_at) {
+      ar.race.fetched_at = next.fetched_at;
+      showWeightStatus();
+    }
     return;
   }
   loadRaceIntoSimulator(next, ar.date, ar.jyo, false, { preserveOverrides: true });
@@ -1280,6 +1288,13 @@ function updateJraModeBadge(pred, hwCount, hwTotal) {
   showWeightStatus();
   const modeBadge = document.getElementById("race-model-mode");
   if (!modeBadge) return;
+  if (pred.market) {
+    const { odds } = pred.market;
+    modeBadge.textContent = odds
+      ? `オッズ込み（${odds.final ? "確定した単勝" : jstClock(odds.at) + "の単勝"}）`
+      : "オッズ発表前（過去の人気から計算）";
+    return;
+  }
   const ver = MODEL?.version ?? 3;
   const gbLbl = pred.nTrees
     ? (pred.engine === "hybrid_ens3" ? `3シード残差GBDT ${pred.nTrees}木` : `残差GBDT ${pred.nTrees}木`)
@@ -1291,6 +1306,37 @@ function updateJraModeBadge(pred, hwCount, hwTotal) {
   } else {
     modeBadge.textContent = `v${ver} 出走表モード（${gbLbl}）`;
   }
+}
+
+/** What the shown win chances are made of, in one sentence. */
+function forecastNote(market, ar) {
+  if (!market) return "オッズを使わないAI（TURFRATE v3）の勝率です。「予想実績」の成績はこの予想のものです。";
+  const learned = "過去のレースの人気の付き方を学んだAI";
+  const { odds } = market;
+  if (!odds) return `単勝オッズの発表前なので、${learned}だけで計算しています。`;
+  if (odds.final) return `確定した単勝オッズと${learned}を合わせた、発走後の再計算です。発走前の表示とは違います。`;
+  const day = jstDate(odds.at);
+  const when = (day === ar.date ? "" : day.slice(5).replace("-", "/") + " ") + jstClock(odds.at);
+  const lead = odds.minutes >= 90 ? `発走の約${Math.round(odds.minutes / 60)}時間前`
+    : odds.minutes >= 1 ? `発走の${Math.round(odds.minutes)}分前` : "発走の直前";
+  return `${when}（${lead}）の単勝オッズと、${learned}を合わせた勝率です。`;
+}
+
+// 2,536 races from 2026-04-01 to 12-20, each predicted from earlier days only. See docs/turfrate-market.md.
+const FORECAST_TEST = [
+  ["1位の馬が勝つ", 27.6, 29.9], ["馬連 5点", 36.6, 40.3], ["ワイド 5点", 60.3, 63.3],
+  ["3連複 10点", 33.6, 36.8], ["3連単 15点", 15.3, 18.1],
+];
+
+function forecastTestHtml() {
+  return `<details class="forecast-test">
+    <summary>的中率の検証</summary>
+    <p class="section-sub">2026年4月〜12月20日の2,536レースを、その日より前のデータだけで予想し直した的中率です（オッズは不使用）。</p>
+    <table class="num"><thead><tr><th>買い方（確率の高い順）</th><th>AIだけ</th><th>新しい計算</th></tr></thead>
+    <tbody>${FORECAST_TEST.map(([name, before, after]) =>
+      `<tr><td>${name}</td><td>${before.toFixed(1)}%</td><td><strong>${after.toFixed(1)}%</strong></td></tr>`).join("")}</tbody></table>
+    <p class="section-sub">「オッズ込み」は、これに発走前のオッズを混ぜます。発走が近いほどオッズを重く見ます。当たりやすさの検証で、回収率が上がることを示すものではありません。</p>
+  </details>`;
 }
 
 function formatHorseWeightHtml(h, hw, hwd, hasManualWt) {
@@ -1568,7 +1614,9 @@ function renderRaceSimulation() {
   });
   const snaps = race.horses.map(h => h.snap || NEUTRAL_SNAP);
 
-  const pred = predictRace(MODEL, raceCtx, entries, snaps, true);
+  const model = predictRace(MODEL, raceCtx, entries, snaps, true);
+  const market = ar.isPreset ? null : marketForecast(race, ar.date);
+  const pred = market && appState.forecast === "market" ? { ...model, ...market, market } : model;
   const condSum = document.getElementById("jra-cond-summary");
   if (condSum) condSum.innerHTML = goingHtml(appState.activeRace);
   const hwCount = pred.hwCount ?? 0;
@@ -1625,15 +1673,29 @@ function renderRaceSimulation() {
     const mass = pred.trifecta.slice(0, 15).reduce((sum, [, , , p]) => sum + p, 0);
     const percent = p => (100 * p).toFixed(1) + "%";
     const manual = rows.some(r => r.hasManualWt) || appState.manualCond;
+    const choice = (key, label) => `<button type="button" class="seg-btn ${appState.forecast === key ? "is-active" : ""}"
+      data-forecast="${key}" aria-pressed="${appState.forecast === key}">${label}</button>`;
+    // An update must not close the table that is being read or take the focus away.
+    const testOpen = Boolean(summary.querySelector(".forecast-test[open]"));
+    const focused = summary.contains(document.activeElement) ? document.activeElement : null;
     summary.innerHTML = `
-      <div class="section-heading"><h2>予想の要点</h2></div>
+      <div class="section-heading"><h2>予想の要点</h2>${market ? `
+        <div class="seg-tabs" role="group" aria-label="予想の計算方法">${choice("market", "オッズ込み")}${choice("model", "AIだけ")}</div>` : ""}
+      </div>
       <div class="meta-strip num">
         <span class="meta-chip">${race.horses[first].u}番 ${esc(race.horses[first].name)} <strong>${percent(pred.win[first])}</strong></span>
         <span class="meta-chip">2番手との差 <strong>${((pred.win[first] - pred.win[second]) * 100).toFixed(1)}pt</strong></span>
         <span class="meta-chip">標準 TOP15 <strong>${percent(mass)}</strong></span>
         <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       </div>
-      <p class="section-sub">馬体重 ${hwCount}/${hwTotal}頭${manual ? " ／ 手入力あり" : ""}${race.result ? " ／ 確定後の再計算" : ""}${race.scratched?.length ? " ／ 取消・除外あり" : ""}。確率上位15点、表示フィルター適用前。</p>`;
+      <p class="section-sub">馬体重 ${hwCount}/${hwTotal}頭${manual ? " ／ 手入力あり" : ""}${race.result ? " ／ 確定後の再計算" : ""}${race.scratched?.length ? " ／ 取消・除外あり" : ""}。確率上位15点、表示フィルター適用前。</p>
+      ${market ? `<p class="section-sub">${forecastNote(pred.market, ar)}${pred.market && (appState.manualCond || rows.some(r => r.hasManualWt))
+        ? "手入力した馬場・馬体重は「AIだけ」に反映します。" : ""}</p>${forecastTestHtml()}` : ""}`;
+    if (testOpen) summary.querySelector(".forecast-test")?.setAttribute("open", "");
+    if (focused) {
+      summary.querySelector(focused.dataset.forecast ? `[data-forecast="${focused.dataset.forecast}"]` : ".forecast-test summary")
+        ?.focus({ preventScroll: true });
+    }
     summary.hidden = false;
   } else {
     summary.hidden = true;
@@ -2833,6 +2895,12 @@ async function init() {
         applyLatestWeights();
         if (appState.view === "race" && !document.activeElement?.matches("#view-race input")) flushView("race");
       }, 0);
+    });
+    document.getElementById("race-forecast-summary").addEventListener("click", event => {
+      const next = event.target.closest("[data-forecast]")?.dataset.forecast;
+      if (!next || next === appState.forecast) return;
+      appState.forecast = next;
+      renderRaceSimulation();
     });
     document.getElementById("weight-restore").onclick = () => {
       appState.weightOverrides.clear();

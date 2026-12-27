@@ -29,6 +29,7 @@ class TestWeightFeed(unittest.TestCase):
         row = observation(DAY, CARD, (header, FIELD[:2], []), AT, "digest")
         self.assertEqual(row["runners"], [[1, "one", 480, None], [2, "two", 480, None]])
         self.assertEqual(row["scratched"], [[3, "取消"]])
+        self.assertEqual(row["market"], [[5, 2], [5, 2]], "win odds and popularity in the order of the runners")
         self.assertEqual(row["fetched_at"], AT)
 
     def test_reject_incomplete_or_mismatched_card(self):

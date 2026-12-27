@@ -1,6 +1,7 @@
 // Predict the standard public racecard with the same weight merge as the browser.
 import fs from "node:fs";
 import { jstDate, officialCount, withWeights } from "../jra/live-weights.mjs";
+import { marketForecast } from "../jra/market-blend.mjs";
 import { COND_CODE, GRADE_ORD, SEX_CODE, SURF_CODE, logPrizeVal, predictRace } from "../jra/race-model.mjs";
 
 const { cards, feed, day, now } = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -41,6 +42,13 @@ const rows = cards.map(card => {
     // The last two model inputs are race-day body weight and its change.
     const masked = inputs.map(entry => [...entry.slice(0, 8), null, null]);
     row.pre = summarize(predictRace(model, context, masked, snaps, false), race.horses);
+  }
+  // Kept beside v3 to compare the two on the same races later. A failure here must not lose the v3 forecast.
+  try {
+    const mixed = marketForecast(race, day);
+    if (mixed) row.blend = { ...summarize(mixed, race.horses), odds_at: mixed.odds ? race.odds_at : null };
+  } catch (error) {
+    console.error(`::warning::Market forecast skipped for ${card.rid}: ${error.message}`);
   }
   return row;
 });

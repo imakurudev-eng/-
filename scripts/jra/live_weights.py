@@ -1,4 +1,4 @@
-"""Collect JRA race-day weights from official racecards, without any result requests."""
+"""Collect JRA race-day weights and win odds from official racecards, without any result requests."""
 
 import argparse
 import gzip
@@ -65,6 +65,7 @@ def observation(day, card, parsed, fetched, body_sha):
         "dcn": card["dcn"], "time": header["start_time"], "fetched_at": fetched,
         "deadline": header.get("deadline"), "body_sha256": body_sha,
         "runners": runners, "scratched": scratches,
+        "market": [[horse["odds"], horse["pop"]] for horse in entries],  # in the order of the runners
     }
     if row["time"] != card["time"]:
         row["previous_time"] = card["time"]
