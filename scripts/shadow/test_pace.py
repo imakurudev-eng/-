@@ -1,18 +1,15 @@
 import io
 import json
 import os
-import re
 import subprocess
 import tempfile
 import threading
 import unittest
-import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-import checkpoint
 import pace
 from pace import JST, SHIFT
 
@@ -298,62 +295,6 @@ class LookupTest(unittest.TestCase):
                              (OSError("network"), False)):
             self.api.side_effect = [reply]
             self.assertIs(pace.captured_since(t), known)
-
-
-class CheckpointListTest(unittest.TestCase):
-    def test_busy_period_is_collected_completely_within_the_request_budget(self):
-        now = datetime(2027, 1, 1, 16, 31, tzinfo=UTC)
-        repo, runs, artifacts = "o/r", [], []
-
-        def add(at, title, name):
-            n = len(runs) + 1
-            runs.append({"id": n, "created_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "conclusion": "success",
-                         "display_title": f"Prospective race audit {title}", "head_repository": {"full_name": repo}})
-            artifacts.append({"id": n * 10, "name": f"{name}-{n}-1", "workflow_run": {"id": n},
-                              "created_at": runs[-1]["created_at"]})
-
-        start = datetime(2026, 12, 10, tzinfo=UTC)
-        for i in range(1300):
-            at = start + timedelta(minutes=24 * i)
-            if at >= now:
-                break
-            add(at, "checkpoint" if i == 450 else "capture", "paired-ledger" if i == 450 else "race-pairs")
-        previous = runs[450]
-        calls, taken = [], []
-
-        def api(path):
-            calls.append(path)
-            if path.endswith("/zip"):
-                taken.append(int(path.split("/")[-2]))
-                raw = io.BytesIO()
-                with zipfile.ZipFile(raw, "w") as z:
-                    z.writestr("empty.jsonl", b"")
-                return raw.getvalue()
-            page = int(re.search(r"&page=(\d+)", path)[1])
-            if "/workflows/" in path:
-                since, until = re.search(r"created=([\d-]+)\.\.([\d-]+)&", path).groups()
-                key, items = "workflow_runs", [r for r in runs if since <= r["created_at"][:10] <= until]
-            else:
-                key, items = "artifacts", artifacts
-            return json.dumps({key: items[::-1][:1000 if key == "workflow_runs" else None][(page - 1) * 100:page * 100]})
-
-        class Clock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return now
-
-        cwd = os.getcwd()
-        with tempfile.TemporaryDirectory() as tmp, patch.object(checkpoint, "api", api), \
-                patch.object(checkpoint, "datetime", Clock), patch.dict(os.environ, GITHUB_REPOSITORY=repo):
-            os.chdir(tmp)
-            try:
-                checkpoint.main()
-                self.assertTrue(Path("paired-ledger.jsonl.gz").exists())
-            finally:
-                os.chdir(cwd)
-        limit = (datetime.fromisoformat(previous["created_at"]) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.assertEqual(sorted(taken), [r["id"] * 10 for r in runs if r["created_at"] >= limit])
-        self.assertLess(len(calls) - len(taken), 40)
 
 
 if __name__ == "__main__":

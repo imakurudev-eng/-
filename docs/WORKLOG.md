@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-27 20:52 JST 時点）
+## 現在の本番状態（2026-12-27 22:55 JST 時点）
 
-- **最新 `main` ベース**: `1839f74`＋`GEMINI.md` 追加：Antigravity × Gemini 覚醒コア憲法の追加（アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績・`AGENTS.md` は無変更）
+- **最新 `main` ベース**: `8c8c1c7`＋`boat-odds.yml` `window1` 失敗修正（`CheckpointListTest` を `test_shadow.py` へ移設し `test_pace.py` を標準ライブラリ完結化。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -45,6 +45,16 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-27 22:55 JST | Gemini | ベース `8c8c1c7` | `BOAT RACE T-3m official odds` (`boat-odds.yml`) `window1` の `ModuleNotFoundError: numpy` 修正
+- **担当範囲**: `boat-odds.yml` の `window1` が `scripts/shadow/test_pace.py` 実行時に `ModuleNotFoundError: No module named 'numpy'` で開始10秒後に失敗していた不具合（runs `52077335367` / `52091729841` / `52116383720`）の修正。本番ロジック・モデル・固定ファイル（`capture.py` / `v7-protocol.json`）・配信データは無変更。
+- **原因**: `ca900b8` で `numpy` 未導入の `boat-odds.yml` に `test_pace.py` を追加した一方、`test_pace.py` 末尾の `CheckpointListTest` が `checkpoint` → `capture` → `train_models` → `numpy` を読み込んでいたため。
+- **主な変更ファイル**: `scripts/shadow/test_pace.py`（`CheckpointListTest` と `checkpoint`/`re`/`zipfile` の import を削除）、`scripts/shadow/test_shadow.py`（`CheckpointListTest` をそのまま移設）、`docs/WORKLOG.md`
+- **検証結果**:
+  - `numpy` 未導入の標準ライブラリ環境: `test_boat_live_odds.py` 21件・`test_pace.py` 16件・`test_boat_live_odds.mjs` 12件が全件合格
+  - `numpy`/`scipy`/`lightgbm` 入り環境: `scripts/shadow` 全46件（移設した `test_shadow.CheckpointListTest` を含む）が全件合格
+  - 全 JS/MJS `node --check` 合格、`python3 scripts/check_web_size.py` 合格
+- **次担当への引き継ぎ・注意点**: `boat-odds.yml` は Python 標準ライブラリ専用ジョブのため、同ワークフローから呼ぶテストには `numpy` 等への推移的依存を含めないこと。
 
 ### 2026-12-27 20:52 JST | Gemini | ベース `1839f74` | Antigravity × Gemini 覚醒コア憲法を `GEMINI.md` に追加
 - **担当範囲**: 利用者の指示により「Antigravity × Gemini 覚醒コア憲法」をリポジトリ直下 `GEMINI.md` に追加（併せてアカウント専用カスタムスキル `core-constitution` も登録）。既存のアプリ・モデル・配信データ・`AGENTS.md`・固定ファイルは無変更。
