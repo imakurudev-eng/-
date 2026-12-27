@@ -232,6 +232,7 @@ jobs:
                   for races in venues.values():
                       for race in races:
                           race.pop("fetched_at", None)
+                          race.pop("odds_at", None)
           sys.exit(0 if cur == prev else 1)
           PY
               then

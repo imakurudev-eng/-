@@ -2586,6 +2586,13 @@ button, input, select {
 .forecast-summary { margin-block: 12px; }
 .forecast-summary .section-sub { margin-top: 8px; margin-bottom: 0; }
 .forecast-summary .meta-strip { gap: 8px; }
+.forecast-summary .seg-btn { min-height: 32px; padding-inline: 14px; }
+.forecast-test { margin-top: 10px; font-size: 12.5px; }
+.forecast-test summary { cursor: pointer; font-weight: 700; color: var(--ink-2); padding-block: 4px; }
+.forecast-test table { border-collapse: collapse; margin-top: 8px; }
+.forecast-test th, .forecast-test td { padding: 4px 14px 4px 0; text-align: right; white-space: nowrap; }
+.forecast-test th { font-weight: 600; color: var(--ink-2); }
+.forecast-test th:first-child, .forecast-test td:first-child { text-align: left; }
 
 /* ---------- JRA T-3m Odds EV Top 60 Exact Formation Card ---------- */
 .ev-formation-card {

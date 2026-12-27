@@ -47,6 +47,28 @@ test("ignore older, future, post-start, unrelated and inconsistent observations"
   assert.equal(withWeights(race, date, feed(late), now + 3600000), race);
 });
 
+test("win odds of the same page replace older ones for the whole field only", () => {
+  const odds = r => [r.odds_at, ...r.horses.map(h => [h.odds, h.pop])];
+  const card = { ...race, odds_at: "2026-12-20T03:40:00Z",
+    horses: horses.map((h, i) => ({ ...h, odds: 2 + i, pop: i + 1 })) };
+  const market = [[7.1, 3], [1.4, 1], [4.4, 2]];
+  const merged = r => withWeights(card, date, feed({ ...row, ...r }), now);
+  assert.deepEqual(odds(merged({ market })), [row.fetched_at, ...market]);
+  assert.deepEqual(odds(merged({ market, runners: [...row.runners].reverse() })), [row.fetched_at, ...[...market].reverse()]);
+  for (const bad of [undefined, null, {}, [], market.slice(1), [[null, null], ...market.slice(1)]]) {
+    const next = merged({ market: bad });
+    assert.deepEqual(odds(next), odds(card), "odds of a part of the field cannot be compared");
+    assert.equal(next.horses[1].hw, 520, "the weights do not depend on the odds");
+  }
+  assert.deepEqual(odds(merged({ market, odds_at: "2026-12-20T03:00:00Z" })), odds(card), "older odds are not taken");
+
+  // A reloaded card from before the last check keeps the later odds of the page.
+  const shown = program(merged({ market }));
+  const reloaded = program({ ...card, fetched_at: "2026-12-20T03:40:00Z" });
+  keepConfirmedWeights(shown, reloaded, now);
+  assert.deepEqual(odds(reloaded.days[date]["06"][0]), [row.fetched_at, ...market]);
+});
+
 function program(card) {
   return { days: { [date]: { "06": [card] } } };
 }
@@ -98,4 +120,6 @@ test("manual refresh distinguishes newer weights, unchanged weights and unavaila
   assert.match(refreshMessage(live, { ...live, fetched_at: "later" }, false, true), /変更なし/);
   assert.match(refreshMessage(live, live, false, false), /配信未確認/);
   assert.match(refreshMessage(live, live, true, true), /出馬表を更新/);
+  assert.match(refreshMessage(live, { ...live, odds_at: "later" }, false, true), /単勝オッズを更新/);
+  assert.match(refreshMessage({ ...live, odds_at: "earlier" }, { ...live, result: {} }, true, true), /出馬表を更新/);
 });

@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts/jra"), str(ROOT / "scripts")]
@@ -39,7 +39,7 @@ class Official:
 
     def __init__(self):
         self.cards = {(day, venue, rno): {"clock": f"{9 + i}:50", "drawn": True, "up": True, "weather": "晴",
-                                          "going": "良", "career": "1.0.0.2", "jockey": "", "result": None}
+                                          "going": "良", "career": "1.0.0.2", "jockey": "", "odds": None, "result": None}
                       for day in (SAT, SUN) for venue in ("06", "09") for i, rno in enumerate(RACES)}
         self.asked = []
 
@@ -72,7 +72,8 @@ class Official:
     def card(self, card):
         rows = "".join(
             f'<tr><td class="waku"><img src="/waku/{u}.png"></td><td class="num">{u if card["drawn"] else ""}</td>'
-            + self.horse(u, f'<div class="cell result">({card["career"]})</div>' if card["career"] else "")
+            + self.horse(u, (f'<div class="cell result">({card["career"]})</div>' if card["career"] else "")
+                         + (f'<div class="odds_line"><strong>{card["odds"]}</strong></div>' if card["odds"] else ""))
             + f'<td class="jockey"><p class="age">牡3/鹿毛</p>{card["jockey"]}</td></tr>' for u in range(1, 6))
         return header(card["clock"], card["weather"], card["going"]) + f"<table><tbody>{rows}</tbody></table>"
 
@@ -139,7 +140,9 @@ class RacecardPublicationTests(unittest.TestCase):
         # The features take the career text of the card as it is.
         snapshots = lambda *a, **k: (lambda entry, hdr: {"career": entry["career"], "jockey": entry["jockey_name"]},
                                      lambda hdr: [0.0] * 5)
-        self.enterContext(patch.dict(sys.modules, {"train_jra": SimpleNamespace(build_latest_snapshots=snapshots)}))
+        self.market = MagicMock(return_value=(0, 0))
+        self.enterContext(patch.dict(sys.modules, {"train_jra": SimpleNamespace(build_latest_snapshots=snapshots),
+                                                   "market_prior": SimpleNamespace(attach=self.market)}))
 
     def run_at(self, moment):
         now = datetime.fromisoformat(moment + "+09:00")
@@ -238,6 +241,36 @@ class RacecardPublicationTests(unittest.TestCase):
         seen = {rno: {(h["jid"], h["j"], h["snap"]["jockey"]) for h in self.race(data, SAT, "06", rno)["horses"]}
                 for rno in (1, 2)}
         self.assertEqual(seen, {1: {("", "吉原 寛人", "")}, 2: {("01170", "横山 武史", "横山 武史")}})
+
+    def test_the_market_scores_are_added_and_never_hold_back_the_cards(self):
+        def attach(db, days, published):
+            self.assertEqual(db, self.args.db)
+            for race in days[SUN]["06"]:
+                race["mk_to"] = SAT
+            seen.append(sorted(day for day, _ in published))
+            if len(seen) == 2:
+                raise ValueError("no model")
+            return 3, 0
+
+        seen = []
+        self.market.side_effect = attach
+        data = self.run_at("2026-12-26T10:24:00")
+        self.assertEqual([r.get("mk_to") for r in data["days"][SUN]["06"] + data["days"][SAT]["06"]], [SAT] * 3 + [None] * 3)
+        again = self.run_at("2026-12-26T11:24:00")
+        self.assertEqual(self.count(again), self.count(data))
+        self.assertEqual(seen, [["2026-12-20"], [SAT] * 6 + [SUN] * 6])
+
+    def test_the_time_of_the_odds_is_published_until_the_result(self):
+        for card in self.site.select(day=SAT):
+            card["odds"] = "2.4"
+        self.site.cards[SAT, "06", 1]["result"] = ("晴", "良")
+        data = self.run_at("2026-12-26T11:05:00")
+        finished, waiting, unsold = (self.race(data, *key) for key in ((SAT, "06", 1), (SAT, "06", 2), (SUN, "06", 1)))
+        self.assertEqual(waiting["odds_at"], waiting["fetched_at"])
+        self.assertEqual(waiting["horses"][0]["odds"], 2.4)
+        # A finished race would otherwise look new in every run, and be published again.
+        self.assertNotIn("odds_at", finished)
+        self.assertNotIn("odds_at", unsold)
 
     def test_a_card_without_weather_before_the_race_is_not_filled_in(self):
         self.run_at("2026-12-26T08:07:00")

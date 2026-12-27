@@ -134,6 +134,7 @@ class Checks:
         data, day, venue, race, imminent = self.jra_day()
         page, remote, errors = self.open("jra", now or imminent, """
           window.harness = { state: appState, index: () => jraOddsIndex, held: () => pendingToday ?? null,
+            today: () => currentRacecard(appState.activeRace),
             busy: () => !!jraOddsIndexInFlight || jraOddsDetailInFlight.size > 0 };""", init=init)
         page.route("**/data/today_races.json*", today or (lambda r: r.fulfill(json=data)))
         return page, remote, errors, data, day, venue, race
@@ -208,6 +209,48 @@ class Checks:
         page.evaluate("document.activeElement.blur()")
         page.clock.run_for(200)
         page.wait_for_selector("#race-trifecta-grid .src-pill.is-api")
+        return page, errors
+
+    def jra_forecast_follows_the_odds(self):
+        """The mixed forecast uses the win odds of the card, then those read with the weights. v3 is one tap away."""
+        data, day, venue, race, now = self.jra_day()
+        for i, horse in enumerate(race["horses"]):
+            horse.update(mk=-.1 * i, odds=2.0 + i, pop=i + 1)
+        race.update(fetched_at=(now - timedelta(minutes=95)).isoformat(), odds_at=(now - timedelta(minutes=95)).isoformat())
+        page, remote, errors, *_ = self.jra(today=lambda r: r.fulfill(json=data))
+        page.goto(self.url + "jra/#race")
+        self.pick_jra(page, venue, race)
+        summary, table = page.locator("#race-forecast-summary"), page.locator("#race-table-wrap tbody")
+        assert "（発走の約2時間前）の単勝オッズ" in summary.inner_text(), summary.inner_text()
+        early = table.inner_text()
+        page.click('[data-forecast="model"]')
+        assert "TURFRATE v3" in summary.inner_text() and table.inner_text() != early, "the switch does not reach the table"
+        page.click('[data-forecast="market"]')
+        assert table.inner_text() == early, "switching back shows another forecast"
+
+        page.locator("#race-trifecta-grid input").first.focus()
+        market = [[h["odds"], h["pop"]] for h in reversed(race["horses"])]
+        row = {"dcn": race["dcn"], "time": race["time"], "fetched_at": now.isoformat(), "deadline": None,
+               "runners": [[h["u"], h["hid"], h["hw"], h["hwd"]] for h in race["horses"]],
+               "scratched": [[s["u"], s["reason"]] for s in race.get("scratched", [])], "market": market}
+        remote.pinned["weights.json"] = remote.branch["weights.json"] = {"date": day, "races": {race["rid"]: row}}
+        page.clock.run_for(62_000)  # The weights are checked every minute.
+        until(page, lambda: page.evaluate("harness.today().horses[0].odds") == market[0][0], "the odds did not arrive", 4)
+        assert page.evaluate("document.activeElement.matches('#race-trifecta-grid input')"), "new odds took the focus"
+        assert table.inner_text() == early, "the table changed during an edit"
+        page.evaluate("document.activeElement.blur()")
+        page.clock.run_for(200)
+        until(page, lambda: "（発走の5分前）の単勝オッズ" in summary.inner_text(), "the later odds are not used", 4)
+        assert table.inner_text() != early
+
+        # The next reading leaves the reader where they were.
+        page.click(".forecast-test summary")
+        page.click('[data-forecast="market"]')
+        row.update(market=market[::-1], fetched_at=(now + timedelta(minutes=1)).isoformat())
+        page.clock.run_for(62_000)
+        until(page, lambda: "（発走の4分前）の単勝オッズ" in summary.inner_text(), "the last odds are not used", 4)
+        assert page.evaluate("document.activeElement.dataset.forecast") == "market", "new odds took the focus of the switch"
+        assert page.locator(".forecast-test[open]").count(), "new odds closed the table of the test results"
         return page, errors
 
     @staticmethod

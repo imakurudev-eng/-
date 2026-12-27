@@ -157,6 +157,12 @@ def make_forecast(day, venue, number, ids, rid, data, evidence, seen, official):
         forecast["feed_unavailable"] = data["feed_unavailable"]
         if data["mode"] == "live" and data["weights"] == len(ids) and data.get("pre") and data.get("body"):
             forecast["pre"] = summary(data["pre"])
+        if data.get("blend"):
+            # Stored for a later comparison. The published record counts v3 only and must not depend on this.
+            try:
+                forecast["blend"] = {**summary(data["blend"]), "odds_at": data["blend"]["odds_at"]}
+            except ValueError as exc:
+                print(f"::warning::Market forecast not stored for {rid}: {exc}", flush=True)
     return forecast
 
 
@@ -273,7 +279,7 @@ def capture_jra(day, reasons=None):
                if card["surf"] in ("芝", "ダート") and 5 <= len(card["horses"]) <= 18}
     reasons.update(dict.fromkeys(targets, "invalid_card"))
     hashes = verified_files("jra", ["data/today_races.json", "data/model_params.json", "data/jra_data.json",
-                                    "race-model.mjs", "live-weights.mjs"], reasons)
+                                    "race-model.mjs", "live-weights.mjs", "market-blend.mjs"], reasons)
     if not hashes:
         return iso_now(), None, hashes, {}, list(targets)
     history = read_app("jra", "jra_data")["meta"]["to"]
