@@ -16,7 +16,8 @@ function validWeight(value) {
 }
 
 // Treat an observation as one field. Never splice partial weights from different polls.
-export function withWeights(race, date, feed, now = Date.now()) {
+// Only a later observation replaces the card, unless `olderCard` says that the card's own contents are older.
+export function withWeights(race, date, feed, now = Date.now(), olderCard = false) {
   const row = feed?.date === date && feed.races?.[race.rid];
   if (!row || !race.dcn || row.dcn !== race.dcn || race.result ||
       !Array.isArray(row.runners) || !Array.isArray(row.scratched) || row.runners.length < 2) return race;
@@ -26,7 +27,8 @@ export function withWeights(race, date, feed, now = Date.now()) {
   if (row.time !== race.time && row.time !== programTime && row.previous_time !== programTime) return race;
   const start = raceStart(date, row);
   if (row.deadline && !(at < Date.parse(date + "T" + row.deadline + ":00+09:00"))) return race;
-  if (!(at < start && at <= now) || jstDate(at) !== date || at <= Date.parse(race.fetched_at)) return race;
+  if (!(at < start && at <= now) || jstDate(at) !== date) return race;
+  if (!olderCard && at <= Date.parse(race.fetched_at)) return race;
 
   const byNumber = new Map(race.horses.map(h => [h.u, h]));
   const out = new Map((race.scratched || []).map(h => [h.u, h]));
@@ -55,7 +57,8 @@ export function withWeights(race, date, feed, now = Date.now()) {
   // The same page shows the win odds. Take them only for the whole field and only when they are newer.
   const oddsAt = row.odds_at ?? row.fetched_at;
   const market = new Map(row.runners.map(([u], i) => [u, row.market?.[i]]));
-  const priced = !(Date.parse(race.odds_at) >= Date.parse(oddsAt)) && starters.every(h => market.get(h.u)?.[0] >= 1);
+  const priced = (olderCard || !(Date.parse(race.odds_at) >= Date.parse(oddsAt))) &&
+    starters.every(h => market.get(h.u)?.[0] >= 1);
   const horses = starters.map(h => {
     const next = { ...h, ...weights.get(h.u) };
     if (priced) [next.odds, next.pop] = market.get(h.u);
@@ -66,6 +69,14 @@ export function withWeights(race, date, feed, now = Date.now()) {
   return { ...race, ...update };
 }
 
+// JRA serves copies of one page whose contents can differ in age by half an hour. A card without weights or
+// a scratch which an earlier reading already had is an older copy, although it was fetched later.
+function isOlderCopy(race, row) {
+  return Array.isArray(row?.runners) && Array.isArray(row.scratched) && (
+    row.scratched.length > (race.scratched?.length || 0) ||
+    row.runners.filter(r => validWeight(r?.[2])).length > officialCount(race));
+}
+
 // Keep a single validated version of each race for the selector and the simulator.
 // Replace array entries, leaving any object currently being edited intact.
 export function updateWeights(program, feed, now = Date.now()) {
@@ -73,7 +84,7 @@ export function updateWeights(program, feed, now = Date.now()) {
   if (feed?.date !== date || !feed.races) return;
   for (const races of Object.values(program?.days?.[date] || {})) {
     for (const [index, race] of races.entries()) {
-      races[index] = withWeights(race, date, feed, now);
+      races[index] = withWeights(race, date, feed, now, isOlderCopy(race, feed.races[race.rid]));
     }
   }
 }
@@ -96,19 +107,7 @@ export function cardWeights(program, date) {
 
 // A full Pages reload can lag the dedicated feed or omit a previously confirmed value.
 export function keepConfirmedWeights(previous, current, now = Date.now()) {
-  const date = jstDate(now);
-  const saved = cardWeights(previous, date);
-  for (const list of Object.values(current?.days?.[date] || {})) {
-    for (const [index, race] of list.entries()) {
-      const old = saved.races[race.rid];
-      if (!old || race.result) continue;
-      const lost = old.scratched.length > (race.scratched?.length || 0) ||
-        old.runners.filter(r => validWeight(r[2])).length > officialCount(race);
-      const base = lost ? { ...race, fetched_at: null } : race;
-      const next = withWeights(base, date, saved, now);
-      if (next !== base) list[index] = next;
-    }
-  }
+  updateWeights(current, cardWeights(previous, jstDate(now)), now);
 }
 
 export function effectiveWeight(horse, override) {

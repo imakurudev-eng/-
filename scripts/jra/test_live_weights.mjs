@@ -106,6 +106,33 @@ test("accept a time correction tied to the original start and respect an earlier
   assert.equal(withWeights(race, date, feed({ ...correction, deadline: "14:42" }), now), race);
 });
 
+test("a later card without weights is an older copy of the page, so the earlier reading of them is shown", () => {
+  const market = [[7.1, 3], [1.4, 1], [4.4, 2]];
+  const show = (card, r) => {
+    const cards = program(card);
+    updateWeights(cards, feed({ ...row, market, ...r }), now);
+    return cards.days[date]["06"][0];
+  };
+  const fetched_at = "2026-12-20T05:55:00Z"; // 13 minutes after the weights were read
+  const copy = { ...race, fetched_at, odds_at: fetched_at, horses: horses.map(h => ({ ...h, odds: 3, pop: 1 })) };
+  const shown = show(copy);
+  assert.deepEqual(shown.horses.map(h => h.hw), [460, 520, 477]);
+  assert.deepEqual([shown.fetched_at, shown.odds_at, ...shown.horses.map(h => h.odds)],
+    [row.fetched_at, row.fetched_at, 7.1, 1.4, 4.4], "its odds are older too");
+  assert.equal(show(shown), shown);
+  const unpriced = show(copy, { market: undefined });
+  assert.deepEqual([unpriced.horses[0].hw, unpriced.odds_at, unpriced.horses[0].odds], [460, fetched_at, 3]);
+
+  // Whatever else the later card says stays.
+  const weighed = { ...copy, horses: copy.horses.map(h => ({ ...h, hw: 480, hwd: 0 })) };
+  assert.equal(show(weighed), weighed);
+  assert.equal(show(copy, { runners: row.runners.map(([u, hid]) => [u, hid, null, null]) }), copy);
+  const out = { ...copy, horses: copy.horses.slice(1), scratched: [{ u: 1, name: "馬1", w: 1, reason: "取消" }] };
+  assert.equal(show(out), out);
+  const finished = { ...copy, result: { podium: [] } };
+  assert.equal(show(finished), finished);
+});
+
 test("a manual weight never inherits the delta of a different official weight", () => {
   const h = { hw: 498, hwd: 4 };
   assert.deepEqual(effectiveWeight(h, { hw: 511 }), { hw: 511, hwd: null });
