@@ -4,6 +4,7 @@
 
 ## 現在の本番状態（2026-12-29 07:49 JST 時点）
 
+- **公開待ち（作業ブランチ `claude/gifted-galileo-6axohk`、2026-12-29 08:20 JST）**: BOATRATE の予想に「調子補正」を重ねる変更（`702e5b0`）。利用者の承認を得てから `main` へ入れる。公開の直前に、`boatrace/data/form_state.json` の `as_of` を `main` の `racer_features.json` とそろえる（下の作業履歴）。
 - **最新 `main` ベース**: `4d09ca4`＋`AGENTS.md` 追記（CSS Grid 横スクロール表の `min-width: 0; max-width: 100%`・`#race-table-wrap` の `content-visibility: auto` 注意事項・マルチチェックアウトでの `actions/checkout@v5` 維持を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **直近の修正**: `f89124a`・`8d6f075`（TURFRATE の「割安な複勝（参考）」の一覧、3連単の的中確率順、締切4分前の単勝・複勝オッズの保存）を、利用者の承認を得て 2026-12-29 07:49 JST に `main` へ反映。単勝・複勝の収集は次の開催が初回なので、`odds.json` に `win_place` が入ったかを確認する。
 - **その前の修正**: `fedb841`（中止レースの扱い・一覧のタグ・トリガミ表示・ワイドの合成オッズ・JRA拒否後の待機）を、利用者の承認を得て 2026-12-28 18:59 JST に `main` へ反映。反映後の最初の成績照合で、12/25 と 12/26 の中止24Rが「結果待ち」から「中止」に変わる。
@@ -47,6 +48,32 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-29 08:20 JST | Claude Code | コミット `702e5b0`（ベース `9e599d4`） | BOATRATE の予想に「調子補正」を重ねて精度を上げた（作業ブランチ。`main` への公開は承認待ち）
+- **担当範囲**: 利用者の依頼「予想クオリティを0.1%でも上げる」への対応。v6の120通りの予想に、前日までの選手・モーター・ボートの調子と出走表の値で補正する層を足した。v6のモデル、v7固定ファイル、`scripts/shadow/capture.py` の `PINS`、ルート `index.html`・`eva/`・過去の予想実績は無変更。仕組み・結果・係数の作り直し方は `docs/boatrate-phases.md` の「調子補正」。
+- **主な変更ファイル**:
+  - `boatrace/refine.mjs`・`scripts/boat_refine.py`（新規）: 補正の計算。JavaScriptとPythonの両方にある。
+  - `scripts/boat_form.py`（新規、標準ライブラリのみ）: 夜の処理で `boatrace/data/form_state.json` を作る。`scripts/fit_boat_refine.py`（新規、手動）: 係数 `boatrace/data/refine_params.json` を作る。
+  - `scripts/forecast_boat.mjs`（新規）・`scripts/shadow/export_board.py`: 朝の一覧も補正後の確率にする。補正前の計算が固定の `predict.mjs` と一致しなければ、補正を使わない。
+  - `boatrace/app.js`・`boatrace/program-board.mjs`・`boatrace/index.html`: 画面への反映、一覧の注記と食い違いの注意、検証タブの「調子補正の効果」、「合計確率と過去の的中率を比べる」の表の更新。
+  - `boatrace/live-race.mjs`: 公開APIを読めないとき、番組表に保存済みのF/L・平均ST・3連対率・体重・レース格を使う。以前は、この場合だけ詳細画面と一覧の確率が違っていた。
+  - `scripts/stage_venues.py`: 当日の調子は開催場ごとのファイルに入れる。v6の画面が使わないv7用の値（`ratings`・`motors`・`motor_last_days`）を、当日用の `racer_features_active.json` から外した（全選手版はそのまま）。
+  - `scripts/race_records.py`・`boatrace/forecast-records.mjs`: 補正後の予想の記録に `refine`（係数のSHA-256）を残す。
+  - `.github/workflows/daily-pipeline.yml`: 夜の処理に `boat_form.py` を1行（約10秒）と、push時の対象ファイルを足した。予約とジョブは増やしていない。
+  - `scripts/fit_boat_odds_ev.py`: 公開前の予想で試す `--overlay` を足した。EVの係数（`live-odds.mjs`）は確かめて変えなかった（`docs/boat-odds-ev.md`）。
+- **検証結果**:
+  - 係数を11/6までで決め、11/7〜12/26の7,333Rで公開中のv6と比較。出走表は3連単LogLoss 3.7259→3.6824（差の95%区間 −0.049〜−0.037）、TOP15 64.6→65.7%（+0.7〜+1.6pt）。展示後は3.7018→3.6642、TOP15 65.0→65.8%（+0.1〜+1.4pt）。
+  - 使っていない12/27〜28の361R（その朝の番組表とモデル、展示後）でも、LogLoss 3.7216→3.6697（−0.084〜−0.022）、TOP15 61.8→62.9%。
+  - v6のパリティ300通り（すべて補正つきも照合）とv7の301通りは、最大差 4.44e-15。
+  - Node 81件、Python（`scripts` 82件・`scripts/jra` 87件・`scripts/shadow` 47件）、配信サイズ、`check_boat_browser.py`（390px・320px）、`check_refresh_browser.py` 33件、`check_mobile_memory.py` 5ケースに合格。numpyなしのPythonで、軽量ワークフローから呼ぶ試験も合格。
+  - 初回の読み込みは18場開催の12/29で671.9 KiB（上限722 KiB）。過去2年で最も多い20場でも約715 KiBの見込み。
+  - 翌朝の状態を手元で作り、一覧と詳細画面の確率が18場・270通りで一致することを、外部通信を止めた状態でも確かめた。
+- **次担当への引き継ぎ・注意点**:
+  - `form_state.json` の `as_of` が `racer_features.json` と違うと、補正は自動で外れてv6だけになる。公開の直前に、`main` の `racer_features.json` と同じ日までの履歴で `scripts/boat_form.py` を流し直す。
+  - 公開した日の一覧は補正なしのまま（朝に作成済みのため）で、詳細画面だけが補正後になる。一覧に注意文が出る。次の夜の処理からは一覧もそろう。
+  - 1着の確率のずれ（ECE）は 0.45→0.52% に少し増えた。1か月ほどたったら、予想実績と `fit_boat_refine.py --check` で効き目を確かめる。
+  - v7の前向き検証は補正なしのv6との比較のまま。v7へ替えるか決めるときは「v6＋調子補正」とも比べる。
+  - 照合試験の乱数ケースで、公開中のv6だけがPythonとJavaScriptで7e-5ずれることがある。公開中のモデルの木に `feature_scale` がなく、勝率がレース平均とちょうど同じときに最後の1ビットで枝が変わるため。公開物はすべてJavaScriptで計算しているので影響はない。以後のモデルには入る。試験側は `feature_scale` を補っている。
 
 ### 2026-12-29 07:32 JST | Claude Code | コミット `f89124a`・`8d6f075` | TURFRATE に「割安な複勝（参考）」・3連単の的中確率順・締切4分前の単勝/複勝の保存（2026-12-29 07:49 JST に `main` へ反映）
 - **担当範囲**: 利用者の承認を得て、過去の確定オッズで調べた結果を画面とデータ収集に反映した。画面の見本を見せ、公開の承認を得てから `main` に入れた。v3のモデル・「オッズ込み」の計算・v7固定ファイル・ルート `index.html`・`eva/`・過去の予想実績は無変更。
