@@ -4,6 +4,9 @@ Publishes a lightweight daily index (odds.json) and per-race lossless 3連単 od
 files (odds/{rid}.json) to a dedicated orphan branch (jra-odds) without touching
 main, Pages builds, model parameters, or prediction features. Odds are strictly
 post-prediction display inputs for EV ranking and formation generation.
+
+The ワイド odds join the 3連単 file of the race. The win and place odds (単勝・複勝) join
+the index, which lists the whole day. The history of the branch keeps them for past days.
 """
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ REQUEST_PAUSE_SEC = 1.0
 RETRY_COOLDOWN_SEC = 30
 MAX_FAILED_ATTEMPTS = 5
 RATE_BLOCK_PAUSE_SEC = 10 * 60  # The next window asks JRA again, and must not do so right after a refusal.
-WIDE_MAX_AGE_MIN = 10    # JRA can serve an old copy of a page. The 3連単 pages were at most 5 minutes behind.
+EXTRA_MAX_AGE_MIN = 10   # JRA can serve an old copy of a page. The 3連単 pages were at most 5 minutes behind.
 DEFAULT_MAX_HOURS = 5.2
 WINDOWS = 3             # The workflow runs up to three watch windows, one after the other.
 PREPARE_SEC = 70 * 60   # Look up the odds pages and start the weight watch this long before the first capture.
@@ -52,20 +55,26 @@ _PW158_RE = re.compile(
     r"pw158ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})(\d{8})[A-Z]?/[0-9A-F]{2}",
     re.I,
 )
-# The ワイド page of the same race. Its link stands on the 3連単 page.
+# The ワイド and the 単勝・複勝 page of the same race. Their links stand on the 3連単 page.
 _PW155_RE = re.compile(
     r"pw155ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})\d{8}[A-Z]?/[0-9A-F]{2}",
     re.I,
 )
+_PW151_RE = re.compile(
+    r"pw151ou[0-9A-Z]{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{2})\d{8}[A-Z]?/[0-9A-F]{2}",
+    re.I,
+)
 _WIDE_TABLE_RE = re.compile(
     r'<table class="[^"]*\bwide\b[^"]*">\s*<caption>\s*(\d+)\s*</caption>([\s\S]*?)</table>', re.I)
-_WIDE_RANGE_RE = re.compile(
+_RANGE_RE = re.compile(
     r'<span class="min">([\d,.]+)</span>\s*<span class="cap">[^<]*</span>\s*<span class="max">([\d,.]+)</span>', re.I)
+_WIN_PLACE_TABLE_RE = re.compile(r'<table class="[^"]*\btanpuku\b[^"]*">([\s\S]*?)</table>', re.I)
+_PAID_PLACES_RE = re.compile(r"複勝\s*\(\s*([23])\s*着払い")
+_CELL_CLASS_RE = re.compile(r'class="([\w-]+)')
 _PW15ORL_RE = re.compile(
     r"pw15orl\d{2}(\d{2})(\d{4})(\d{2})(\d{2})(\d{8})/[0-9A-F]{2}",
     re.I,
 )
-_PW151_RE = re.compile(r"pw151ou[0-9A-Z]+/[0-9A-F]{2}", re.I)
 _TAN3_UNIT_RE = re.compile(
     r'<div class="tan3_unit[^"]*">([\s\S]*?)(?=<div class="tan3_unit|<div class="caution|<div id="footer"|</body>|$)',
     re.I,
@@ -185,11 +194,24 @@ def _sale_state(header_scope: str) -> tuple[str | None, bool, bool]:
     return odds_updated, closed, previous_day
 
 
+def _is_of_day(header: str, day: str) -> bool:
+    m_date = _DATE_RE.search(jra.strip_tags(header))
+    return bool(m_date) and f"{int(m_date[1]):04d}-{int(m_date[2]):02d}-{int(m_date[3]):02d}" == day
+
+
+def _parse_range(body: str) -> tuple[int, int]:
+    """Return the lowest and the highest odds of a cell in tenths, (0, 0) while there are none."""
+    quoted = _RANGE_RE.search(body)
+    low, high = (_parse_odds_cell("", x)[0] for x in quoted.groups()) if quoted else (0, 0)
+    if low > high or bool(low) != bool(high):
+        raise ValueError(f"unexpected odds {low} to {high}")
+    return low, high
+
+
 def parse_jra_wide(html: str, day: str, horses: list[int], scratched: list[int]) -> dict | None:
     """Parse the official ワイド page (馬番順). `t` holds lowest and highest odds in tenths for each pair of `horses`."""
     header = _header(html)
-    m_date = _DATE_RE.search(jra.strip_tags(header))
-    if not m_date or f"{int(m_date[1]):04d}-{int(m_date[2]):02d}-{int(m_date[3]):02d}" != day:
+    if not _is_of_day(header, day):
         return None
     pairs: dict[tuple[int, int], tuple[int, int]] = {}
     for first, body in _WIDE_TABLE_RE.findall(html):
@@ -198,11 +220,9 @@ def parse_jra_wide(html: str, day: str, horses: list[int], scratched: list[int])
             if not th or not td:
                 return None
             pair = (int(first), int(th[1]))
-            quoted = _WIDE_RANGE_RE.search(td[2])
-            low, high = (_parse_odds_cell("", x)[0] for x in quoted.groups()) if quoted else (0, 0)
-            if pair in pairs or pair[0] >= pair[1] or low > high or bool(low) != bool(high):
+            if pair in pairs or pair[0] >= pair[1]:
                 return None
-            pairs[pair] = (low, high)
+            pairs[pair] = _parse_range(td[2])
     out = set(scratched)
     if {u for pair in pairs for u in pair} - out != set(horses):
         return None
@@ -212,6 +232,38 @@ def parse_jra_wide(html: str, day: str, horses: list[int], scratched: list[int])
     odds_updated, closed, previous_day = _sale_state(header)
     return {"odds_updated": odds_updated, "closed": closed, "previous_day": previous_day,
             "t": [x for pair in wanted for x in pairs[pair]]}
+
+
+def parse_jra_win_place(html: str, day: str, horses: list[int], scratched: list[int]) -> dict | None:
+    """Parse the official 単勝・複勝 page (馬番順). The odds are in tenths and in the order of `horses`.
+
+    `place` holds the lowest and the highest odds of each horse. `paid` is the number of places that the place
+    bet pays: it stays 3 when a late scratch leaves 7 runners, so it cannot be told from the runners.
+    """
+    header = _header(html)
+    table = _WIN_PLACE_TABLE_RE.search(html)
+    paid = _PAID_PLACES_RE.search(jra.strip_tags(table[1])) if table else None
+    if not paid or not _is_of_day(header, day):
+        return None
+    runners: dict[int, tuple[int, int, int]] = {}
+    out = set()
+    for row in _TR_RE.findall(table[1]):
+        cells = {m[1]: (attrs, body) for attrs, body in _TD_RE.findall(row) if (m := _CELL_CLASS_RE.search(attrs))}
+        if not cells:
+            continue  # The heading.
+        u = int(jra.strip_tags(cells["num"][1]))
+        if u in runners or u in out:
+            return None
+        win, cancelled = _parse_odds_cell(*cells["odds_tan"])
+        if cancelled:
+            out.add(u)
+        else:
+            runners[u] = (win, *_parse_range(cells["odds_fuku"][1]))
+    if set(runners) != set(horses) or not out <= set(scratched):
+        return None
+    odds_updated, closed, previous_day = _sale_state(header)
+    return {"odds_updated": odds_updated, "closed": closed, "previous_day": previous_day, "paid": int(paid[1]),
+            "win": [runners[u][0] for u in horses], "place": [x for u in horses for x in runners[u][1:]]}
 
 
 def parse_jra_odds3t(html: str, cname: str | None = None) -> dict | None:
@@ -569,23 +621,24 @@ def fetch_odds3t(
     return html, clock_now()
 
 
-def fetch_wide(html: str, day: str, rid: str, parsed: dict, fetched: datetime, *, requester=None) -> dict | None:
-    """Read the official ワイド odds linked from the 3連単 page, once. Without them the 3連単 odds are still published."""
-    name = next((m[0] for m in _PW155_RE.finditer(html) if f"{m[2]}{m[1]}{m[3]}{m[4]}{m[5]}" == rid), None)
+def fetch_extra(label: str, link: re.Pattern, parse, html: str, day: str, rid: str, parsed: dict, fetched: datetime,
+                *, requester=None, pause: float = 0.0) -> dict | None:
+    """Read other official odds linked from the 3連単 page, once. Without them the 3連単 odds are still published."""
+    name = next((m[0] for m in link.finditer(html) if f"{m[2]}{m[1]}{m[3]}{m[4]}{m[5]}" == rid), None)
     if not name:
         return None
     try:
-        page = (requester or jra.jra_request)(JRA_ODDS_PATH, name, retries=1, pause=0.0)
-        wide = parse_jra_wide(page or "", day, parsed["horses"], parsed["scratched"])
-        if not wide or wide["closed"] or wide["previous_day"] or not wide["odds_updated"]:
+        page = (requester or jra.jra_request)(JRA_ODDS_PATH, name, retries=1, pause=pause)
+        odds = parse(page or "", day, parsed["horses"], parsed["scratched"])
+        if not odds or odds["closed"] or odds["previous_day"] or not odds["odds_updated"]:
             raise ValueError("no current odds on the page")
-        age = (fetched - deadline_dt(day, wide["odds_updated"])).total_seconds() / 60
-        if age > WIDE_MAX_AGE_MIN:
-            raise ValueError(f"odds of {wide['odds_updated']} are too old")
+        age = (fetched - deadline_dt(day, odds["odds_updated"])).total_seconds() / 60
+        if age > EXTRA_MAX_AGE_MIN:
+            raise ValueError(f"odds of {odds['odds_updated']} are too old")
     except Exception as exc:  # An extra must never cost the 3連単 odds.
-        print(f"::warning::No official ワイド odds for {rid}: {exc}", flush=True)
+        print(f"::warning::No official {label} odds for {rid}: {exc}", flush=True)
         return None
-    return {"odds_updated": wide["odds_updated"], "t": wide["t"]}
+    return {key: value for key, value in odds.items() if key not in ("closed", "previous_day")}
 
 
 def write_github_output(name: str, value: str) -> None:
@@ -748,9 +801,14 @@ def capture_due_races(
             "scale": 10,
             "t": parsed["t"],
         }
-        wide = fetch_wide(html, day, rid, parsed, fetched, requester=requester)
+        page = (html, day, rid, parsed, fetched)
+        wide = fetch_extra("ワイド", _PW155_RE, parse_jra_wide, *page, requester=requester)
         if wide:
             detail["wide"] = wide
+        # A few numbers for each horse, so the index can hold them for every race of the day.
+        win_place = fetch_extra("単勝・複勝", _PW151_RE, parse_jra_win_place, *page, requester=requester, pause=pause)
+        if win_place:
+            summary["win_place"] = win_place
 
         feed["races"][rid] = summary
         feed["updated_at"] = fetched_iso
@@ -765,7 +823,8 @@ def capture_due_races(
         print(
             f"{rid} ({card['venue']} {card['number']}R): captured {parsed['valid_count']}/{parsed['total_count']} "
             f"odds at {fetched.strftime('%H:%M:%S')} JST (start {eff_start}, deadline {eff_deadline}, "
-            f"lead {lead_sec}s, official_upd {parsed['odds_updated']}, wide {wide['odds_updated'] if wide else 'none'})",
+            f"lead {lead_sec}s, official_upd {parsed['odds_updated']}, wide {wide['odds_updated'] if wide else 'none'}, "
+            f"win/place {win_place['odds_updated'] if win_place else 'none'})",
             flush=True,
         )
     return updated

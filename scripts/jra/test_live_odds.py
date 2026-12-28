@@ -157,6 +157,42 @@ def make_jra_wide_html(trifecta_cname: str, horses, scratched=(), *, updated="15
     return html, cname
 
 
+def make_jra_win_place_html(trifecta_cname: str, horses, scratched=(), *, updated="15:35", state="{}現在オッズ", paid=3, odds_fn=None):
+    """The 単勝・複勝 page as the official site had it on 2026-12-27: two horses to a bracket, short odds in red."""
+    cname = trifecta_cname.replace("pw158", "pw151").rsplit("/", 1)[0] + "/3C"
+    day = cname.split("Z/")[0][-8:]
+    hour, minute = updated.split(":")
+    rows = ""
+    for i, u in enumerate(horses):
+        win, low, high = odds_fn(u) if odds_fn else (u * 2.5, u, u + 0.4)
+        tan = f'<strong class="red">{win:.1f}</strong>' if win < 10 else f"{win:,.1f}"
+        cells = ('<td class="odds_tan cancel">取消</td><td class="odds_fuku cancel">取消</td>' if u in scratched else
+                 f'<td class="odds_tan">{tan}</td><td class="odds_fuku"><span class="inner"><span class="min">{low:,.1f}</span>'
+                 f'<span class="cap">-</span><span class="max">{high:,.1f}</span></span></td>')
+        bracket = "" if i % 2 else f'<td class="waku" rowspan="2"><img src="/JRADB/img/waku/{i // 2 + 1}.png" alt="枠{i // 2 + 1}" /></td>'
+        rows += f"""<tr>
+                {bracket}<td class="num">{u}</td>
+                <td class="horse"><a href="/JRADB/accessU.html?CNAME=pw01dud0020241{u:05d}/1E">ウマ{u}</a></td>
+                {cells}<td class="age">牡2</td>
+                <td class="h_weight">
+                528<span>(+6)</span></td>
+              </tr>"""
+    html = f"""<div class="race_header mt15"><div class="cell date">{day[:4]}年{int(day[4:6])}月{int(day[6:])}日（日曜） 5回中山6日</div>
+<div class="cell time">発走時刻：<strong>15時40分</strong></div>
+<div class="refresh_line"><div class="cell time"><strong>{state.format(f"{int(hour)}時{minute}分")}</strong></div></div></div>
+<div id="navigation_skip_odds"></div><div id="odds_list" class="mt25">
+      <table class="basic narrow-xy tanpuku">
+        <caption class="h3"><div class="inner"><div class="main">単勝・複勝オッズ（馬番順）</div></div></caption>
+        <thead><tr><th class="waku" scope="col">枠</th><th class="num" scope="col">馬番</th><th class="horse" scope="col">馬名</th>
+            <th class="odds_tan" scope="col">単勝</th>
+            <th class="odds_fuku" scope="col">複勝（{paid}着払い）</th><th class="age" scope="col">性齢</th></tr></thead>
+        <tbody>{rows}</tbody>
+      </table></div>
+<div class="mt20" id="votes"><table class="basic narrow auto"><caption class="simple title-s">発売票数</caption>
+<tbody><tr><th scope="row">単勝</th><td>632,515</td></tr><tr><th scope="row">複勝</th><td>890,016</td></tr></tbody></table></div>"""
+    return html, cname
+
+
 def make_card(
     *,
     day: str = "2026-12-20",
@@ -393,6 +429,64 @@ class JraLiveOddsTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsNone(capture(bad)[1])
 
+    def test_win_and_place_odds_join_the_day_index_and_never_cost_the_trifecta_odds(self):
+        day, runners = "2026-12-20", [(u, f"ウマ{u}") for u in range(1, 10)]
+        numbers = [u for u, _ in runners]
+        rid = make_card(day=day, horses=runners)["rid"]
+        page, cname = make_jra_odds_html(day=day, horses=runners, scratched={4: "取消"}, odds_updated="15:35")
+        odds = {8: (1234.5, 98.7, 1240.0), 9: (12.0, 0, 0)}
+        good, name = make_jra_win_place_html(cname, numbers, [4], odds_fn=lambda u: odds.get(u, (u + .5, 1 + u / 10, 1 + u / 5)))
+        wide, wide_name = make_jra_wide_html(cname, numbers, [4])
+        link = '<a href="#" onclick="return doAction(\'/JRADB/accessO.html\', \'{}\');">'
+        # The page links the other odds of its own race. The first link is one of another race.
+        linked = page.replace('<div id="odds_list">', "".join(link.format(x) for x in (name.replace("11202", "12202"), name, wide_name))
+                              + '<div id="odds_list">', 1)
+
+        def capture(win_place, trifecta=linked):
+            asked, details = [], {}
+
+            def request(_path, cname, **options):
+                asked.append((cname, options["retries"], options["pause"]))
+                got = {"pw158": trifecta, "pw155": wide}.get(cname[:5], win_place)
+                if isinstance(got, Exception):
+                    raise got
+                return got
+            feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+            with patch("builtins.print") as log:
+                self.assertEqual(lo.capture_due_races(
+                    day, [make_card(day=day, horses=runners)], {rid: cname}, feed, details,
+                    now_fn=lambda: datetime.fromisoformat(f"{day}T15:35:05+09:00"), requester=request, pause=0.25), 1)
+            self.assertEqual((len(details[rid]["t"]), len(feed["races"][rid]["horses"])), (8 * 7 * 6, 8))
+            self.assertNotIn("win_place", details[rid])
+            return asked, feed["races"][rid].get("win_place"), log.call_args_list[-1].args[0], details[rid]
+
+        asked, got, line, detail = capture(good)
+        self.assertEqual(asked, [(cname, 2, 0.0), (wide_name, 1, 0.0), (name, 1, 0.25)])  # Once, and only of this race.
+        self.assertEqual(got, {
+            "odds_updated": "15:35", "paid": 3, "win": [15, 25, 35, 55, 65, 75, 12345, 120],
+            "place": [11, 12, 12, 14, 13, 16, 15, 20, 16, 22, 17, 24, 987, 12400, 0, 0],
+        })
+        self.assertIn("wide 15:35, win/place 15:35)", line)
+        two = capture(make_jra_win_place_html(cname, numbers, [4], paid=2)[0])[1]
+        self.assertEqual((two["paid"], two["win"][:2], two["place"][:4]), (2, [25, 50], [10, 14, 20, 24]))
+        self.assertEqual(capture(good, page)[:2], ([(cname, 2, 0.0)], None))  # No link, no request.
+
+        wrong = lambda **k: make_jra_win_place_html(cname, numbers, [4], **k)[0]
+        for label, bad in {
+            "unread": None, "failed": OSError("timed out"), "another table": good.replace("tanpuku", "ninki"),
+            "no number of paid places": good.replace("複勝（3着払い）", "複勝"), "a missing horse": good.replace('<td class="num">7</td>', '<td class="num">17</td>'),
+            "a horse twice": good.replace('<td class="num">7</td>', '<td class="num">6</td>'), "no column for the place": good.replace('class="odds_fuku"', 'class="fuku"'),
+            "another scratch": make_jra_win_place_html(cname, numbers, [5])[0], "scratched on this page only": make_jra_win_place_html(cname, numbers, [4, 5])[0],
+            "low without high": good.replace('<span class="max">1.2</span>', '<span class="max">0.0</span>'), "high below low": wrong(odds_fn=lambda u: (5, 4, 3)),
+            "old copy": wrong(updated="15:20"), "final": wrong(state="最終オッズ"), "day before": wrong(state="前日最終オッズ"),
+            "another day": good.replace("12月20日", "12月19日"),
+        }.items():
+            with self.subTest(label):
+                _, got, line, detail = capture(bad)
+                self.assertIsNone(got)
+                self.assertIn("wide 15:35, win/place none)", line)
+                self.assertEqual(len(detail["wide"]["t"]), 8 * 7)
+
     def test_earlier_official_start_is_captured_once(self):
         day = "2026-12-20"
         card = make_card(day=day, start_time="15:41")  # deadline 15:40; the official page says 15:39
@@ -628,6 +722,8 @@ class JraLiveOddsTests(unittest.TestCase):
                 "odds_updated": "15:36", "fetched_at": f"{day}T15:36:05+09:00",
                 "lead_sec": 175, "valid_count": 4896, "total_count": 4896,
                 "file": f"odds/{rid}.json",
+                "win_place": {"odds_updated": "15:36", "paid": 3, "win": [rng.randint(10, 9999) for _ in range(18)],
+                              "place": [rng.randint(10, 9999) for _ in range(36)]},
             }
             details[rid] = {
                 "date": day, "rid": rid, "venue": jyo, "number": rno,
