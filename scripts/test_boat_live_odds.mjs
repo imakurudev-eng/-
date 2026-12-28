@@ -417,6 +417,15 @@ test("computeSyntheticOdds and allocateBoatStakes maximize worst-case payout in 
   assert.equal(gamiPlan.allGami, true);
   assert.equal(gamiPlan.gamiCount, 2);
 
+  // Synthetic odds below 1.0 still leave the long odds in profit under equal stakes.
+  const wideSet = [5, 6, 8, 8, 10, 12, 15, 15, 20, 20, 25, 30, 40, 50, 60]
+    .map((odds, i) => ({ code: TRIFECTA_CODES[i], odds, prob: 0.02 }));
+  const mixed = allocateBoatStakes(wideSet, { budget: 3000, mode: "equal" });
+  assert.ok(mixed.syntheticOdds < 1);
+  assert.equal(mixed.gamiCount, 6);
+  assert.equal(mixed.allGami, false);
+  assert.equal(allocateBoatStakes(gamiSet, { budget: 0 }).allGami, false);
+
   // Insufficient budget (¥200 across 3 tickets)
   const three = [
     { code: "1-2-3", odds: 8.0, prob: 0.12 },
@@ -440,6 +449,10 @@ test("computeSyntheticOdds and allocateBoatStakes maximize worst-case payout in 
   assert.match(memo, /投資 1,000円（2点） \/ 合成 1\.50倍/);
   assert.match(memo, /1-2-3\s+700円/);
   assert.match(memo, /全点プラス回収/);
+  // Getting the stake back is not a profit.
+  const even = allocateBoatStakes(three.map(t => ({ ...t, odds: 3.0 })), { budget: 3000, mode: "equal" });
+  assert.equal(even.minProfit, 0);
+  assert.match(formatBoatStakeMemo(even), /トリガミなし・最低±0円/);
 });
 
 test("evaluateBoatResultEv checks T-4m EV Top 10 and Quinella EV>=1.0 hits and ROI", () => {

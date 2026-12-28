@@ -565,7 +565,7 @@ export function allocateBoatStakes(
       expectedReturn: 0,
       expectedRoi: null,
       gamiCount: 0,
-      allGami: synth.syntheticOdds != null && synth.syntheticOdds < 1.0,
+      allGami: false,
     };
   }
 
@@ -674,7 +674,8 @@ export function allocateBoatStakes(
     expectedReturn,
     expectedRoi: totalStake > 0 && allocatedProb > 0 ? expectedReturn / totalStake : null,
     gamiCount,
-    allGami: allocSynth.syntheticOdds != null && allocSynth.syntheticOdds < 1.0,
+    // Synthetic odds below 1.0 do not decide this: equal stakes or 100-yen steps can leave long odds in profit.
+    allGami: gamiCount > 0 && gamiCount === allocatedRows.length,
   };
 }
 
@@ -694,7 +695,7 @@ export function formatBoatStakeMemo(plan, { title = "" } = {}) {
   const rangeStr = plan.minReturn === plan.maxReturn
     ? `${plan.minReturn.toLocaleString()}円`
     : `${plan.minReturn.toLocaleString()}〜${plan.maxReturn.toLocaleString()}円`;
-  lines.push(`想定払戻 ${rangeStr}${plan.gamiCount > 0 ? `（トリガミ注意 ${plan.gamiCount}点）` : "（全点プラス回収）"}`);
+  lines.push(`想定払戻 ${rangeStr}${plan.gamiCount > 0 ? `（トリガミ注意 ${plan.gamiCount}点）` : plan.minProfit > 0 ? "（全点プラス回収）" : "（トリガミなし・最低±0円）"}`);
   return lines.join("\n");
 }
 

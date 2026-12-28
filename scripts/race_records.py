@@ -357,6 +357,22 @@ def boat_outcomes(day):
     return outcomes
 
 
+def boat_cancelled(targets, outcomes):
+    """Races of a finished day which the official K file omits.
+
+    It has no row for a cancelled race. Racing stops for the rest of the day, so only the races after the last
+    listed one of a venue count, or all of its races. A gap before a listed race stays unexplained.
+    """
+    if not outcomes:
+        return set()
+    last = {}
+    for key in outcomes:
+        venue, number = key.rsplit("-", 1)
+        last[venue] = max(last.get(venue, 0), int(number))
+    return {key for key in targets
+            if key not in outcomes and int(key.rsplit("-", 1)[1]) > last.get(key.rsplit("-", 1)[0], 0)}
+
+
 def jra_outcomes(day, races=None):
     from jra.fetch_jra import cname_to_race_id
 
@@ -479,9 +495,9 @@ def cache_jra_outcomes(ledger, feed=None):
             print(f"Stored JRA results: {day}, {len(outcomes)} races")
 
 
-def grade(forecast, outcome):
+def grade(forecast, outcome, cancelled=False):
     if not outcome:
-        return {"status": "pending"}
+        return {"status": "cancelled" if cancelled else "pending"}
     if (forecast["rid"] != outcome.get("rid") or sorted(forecast["ids"]) != outcome["ids"]):
         return {"status": "field_changed", "source": outcome["source"]}
     if outcome.get("start") and instant(outcome["start"]) != instant(forecast["start"]):
@@ -577,7 +593,7 @@ def tally(rows):
             "predicted_mass": math.fsum(row.get("forecast", {}).get("mass", 0) for row in scored),
             "confirmed_return": returns, "missing_pay": sum(r["return"] is None for r in graded),
             "pending": states["pending"], "field_changed": states["field_changed"],
-            "special_result": states["special_result"]}
+            "special_result": states["special_result"], "cancelled": states["cancelled"]}
 
 
 def receipt(file, raw, meta, receipts, cache):
@@ -638,10 +654,13 @@ def settle_day(ledger, app, path, cache, *, quick=False):
             failures[key] = max(failures.get(key, (0,)), (priority, -seen.timestamp(), -meta["run"], -meta["attempt"], reason))
     if old_count != len(receipts):
         checked_write(proofs, receipts)
-    outcomes = {}
-    closed = datetime.now(JST).hour >= 22 or day < datetime.now(JST).date().isoformat()
+    outcomes, cancelled = {}, None
+    past = day < datetime.now(JST).date().isoformat()
+    closed = datetime.now(JST).hour >= 22 or past
     if selected and app == "boatrace" and closed and not quick:
         outcomes = boat_outcomes(day)
+        if past and outcomes:  # The file of today can still be incomplete.
+            cancelled = boat_cancelled(selected, outcomes)
     elif selected and app == "jra":
         outcomes = jra_outcomes(day)
         archive = ledger / "results" / "jra" / f"{day}.json"
@@ -654,10 +673,13 @@ def settle_day(ledger, app, path, cache, *, quick=False):
     if daily_path.is_file():
         old = json.loads(daily_path.read_bytes())
         outcomes = merge_outcomes(old["outcomes"], outcomes)
+        if cancelled is None:  # The archive was not read this time.
+            cancelled = {f"{r['forecast']['venue']}-{r['forecast']['number']}" for r in old["races"]
+                         if r["result"]["status"] == "cancelled"}
     rows = []
     for key, (_, group, forecast, meta, completed) in sorted(selected.items()):
         outcome = outcomes.get(key)
-        res = grade(forecast, outcome)
+        res = grade(forecast, outcome, key in (cancelled or ()))
         row = {"group": group, "forecast": forecast, "source_commit": meta["commit"],
                "history": meta["history"], "model": meta["hashes"]["data/model_params.json"],
                "run": meta["run"], "attempt": meta["attempt"], "proof_time": completed,

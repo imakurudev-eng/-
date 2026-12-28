@@ -14,7 +14,7 @@ import {
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
   rankWideEv,
-} from "./live-odds.mjs?v=20261227-4";
+} from "./live-odds.mjs?v=20261228-1";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261227-2";

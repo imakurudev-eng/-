@@ -3,10 +3,10 @@ import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261227-1";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261228-1";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261227-1";
-import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261227-2";
+import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261228-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -1506,10 +1506,10 @@ function renderBoatStakePlanner(sim = lastBoatSim, auto = activeAutoOdds(), evRa
 
   const gamiClass = plan.allGami || plan.gamiCount > 0 ? "is-gami" : "is-good";
   const gamiText = plan.allGami
-    ? "合成1.0倍未満（全点トリガミ）"
+    ? "全点トリガミ"
     : plan.gamiCount > 0
       ? `トリガミ注意 ${plan.gamiCount}点`
-      : "全点プラス回収";
+      : plan.minProfit > 0 ? "全点プラス回収" : "トリガミなし・最低±0円";
   const retRange = plan.totalStake > 0
     ? (plan.minReturn === plan.maxReturn
       ? `${plan.minReturn.toLocaleString()}円`
@@ -2303,6 +2303,7 @@ function renderRaceResultReview(simRace, modeLabel) {
     }
   }
   const auto = activeAutoOdds();
+  const oddsName = isProvisionalOdds(auto?.meta) ? "締切繰下げ前の仮オッズ" : "締切4分前";
   const evCheck = evaluateBoatResultEv(res, simRace?.trifecta, {
     autoOdds: auto?.map ?? null,
     autoQuinella: auto?.quinellaMap ?? null,
@@ -2316,7 +2317,7 @@ function renderRaceResultReview(simRace, modeLabel) {
     const plusBit = t.plusCount > 0
       ? ` ／ EV≥1.00（${t.plusCount}点）：${t.plusHit ? `<strong class="is-up">的中${t.plusRoi != null ? `（回収率 ${(t.plusRoi * 100).toFixed(0)}%）` : ""}</strong>` : "不的中"}`
       : "";
-    checks.push(`<div>締切4分前 3連単EV：${top10Badge}${plusBit}</div>`);
+    checks.push(`<div>${oddsName} 3連単EV：${top10Badge}${plusBit}</div>`);
   }
   if (evCheck?.quinella) {
     const q = evCheck.quinella;
@@ -2325,7 +2326,7 @@ function renderRaceResultReview(simRace, modeLabel) {
         ? `<span class="alert-pill is-up">EV≥1.00的中</span>（${q.plusCount}点回収率 <strong>${q.plusRoi != null ? (q.plusRoi * 100).toFixed(0) + "%" : "—"}</strong>）`
         : `<span class="badge-soft">EV≥1.00（${q.plusCount}点）不的中</span>`)
       : '<span class="badge-soft">EV≥1.00該当なし</span>';
-    checks.push(`<div>締切4分前 2連複 <strong class="mono">${escapeHTML(q.code)}</strong>：EV ${q.rank ?? "—"}位 / ${q.total}通り · ${qPlusBit}</div>`);
+    checks.push(`<div>${oddsName} 2連複 <strong class="mono">${escapeHTML(q.code)}</strong>：EV ${q.rank ?? "—"}位 / ${q.total}通り · ${qPlusBit}</div>`);
   }
 
   const venue = stadiumById.get(ACTIVE_RACE.jcd)?.name ?? ACTIVE_RACE.jcd;

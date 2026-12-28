@@ -834,10 +834,25 @@ class JraLiveOddsTests(unittest.TestCase):
         )
         self.assertIsNone(lo.next_wait_seconds(day, [card], feed, t0, failures_closed))
 
-    def test_rate_block_with_remaining_races_hands_off_to_next_window(self):
+    def test_rate_block_with_remaining_races_pauses_before_the_next_window(self):
+        # The windows and their handover would otherwise ask JRA again within a minute, all day long.
+        self.assertEqual(self.run_until_rate_block("15:00:00"), ([lo.RATE_BLOCK_PAUSE_SEC], ("finished", "false")))
+        self.assertGreaterEqual(lo.RATE_BLOCK_PAUSE_SEC, 600)
+        # The last sale closes during the pause, so no window is left to start.
+        self.assertEqual(self.run_until_rate_block("15:35:00"), ([lo.RATE_BLOCK_PAUSE_SEC], ("finished", "true")))
+        # The pause never outlasts the window of the job.
+        self.assertEqual(self.run_until_rate_block("15:30:00", max_hours="0.1"), ([360.0], ("finished", "false")))
+
+    def run_until_rate_block(self, clock_time, max_hours="1"):
         day = "2026-12-20"
         card = make_card(day=day, start_time="15:40")
-        now = datetime.fromisoformat(f"{day}T15:35:00+09:00")
+        now = datetime.fromisoformat(f"{day}T{clock_time}+09:00")
+        start, slept = now, []
+
+        def sleep(seconds):
+            nonlocal now
+            slept.append(seconds)
+            now += timedelta(seconds=seconds)
 
         def hit_block(*_a, **_k):
             lo.jra._RATE_BLOCKED = True
@@ -845,13 +860,14 @@ class JraLiveOddsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(lo, "datetime", wraps=datetime) as clock, \
-                patch.object(lo.time, "monotonic", return_value=now.timestamp()), \
+                patch.object(lo.time, "monotonic", side_effect=lambda: (now - start).total_seconds()), \
+                patch.object(lo.time, "sleep", side_effect=sleep), \
                 patch.object(lo, "load_program", return_value={}), \
                 patch.object(lo, "build_race_cards", return_value=[card]), \
                 patch.object(lo, "discover_odds3t_cnames", return_value={card["rid"]: "pw158/00"}), \
                 patch.object(lo, "capture_due_races", side_effect=hit_block), \
                 patch.object(lo, "write_github_output") as output, \
-                patch.object(sys, "argv", ["live_odds.py", "--publish", tmp, "--max-hours", "1"]), \
+                patch.object(sys, "argv", ["live_odds.py", "--publish", tmp, "--max-hours", max_hours]), \
                 patch("builtins.print"):
             clock.now.side_effect = lambda _tz=None: now
             prev_blocked = lo.jra._RATE_BLOCKED
@@ -860,7 +876,7 @@ class JraLiveOddsTests(unittest.TestCase):
                 lo.main()
             finally:
                 lo.jra._RATE_BLOCKED = prev_blocked
-        self.assertEqual(output.call_args.args, ("finished", "false"))
+        return slept, output.call_args.args
 
 
 if __name__ == "__main__":

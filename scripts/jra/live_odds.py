@@ -37,6 +37,7 @@ DEFAULT_IPAT_LEAD_MIN = 1  # JRA IPAT betting closes 1 minute before scheduled p
 REQUEST_PAUSE_SEC = 1.0
 RETRY_COOLDOWN_SEC = 30
 MAX_FAILED_ATTEMPTS = 5
+RATE_BLOCK_PAUSE_SEC = 10 * 60  # The next window asks JRA again, and must not do so right after a refusal.
 WIDE_MAX_AGE_MIN = 10    # JRA can serve an old copy of a page. The 3連単 pages were at most 5 minutes behind.
 DEFAULT_MAX_HOURS = 5.2
 WINDOWS = 3             # The workflow runs up to three watch windows, one after the other.
@@ -1003,6 +1004,8 @@ def main():
             print("::warning::Stopping politely due to JRA rate block.", flush=True)
             if pending_push:
                 publish(args.publish, feed, {}, force_push=True)
+            if next_wait_seconds(day, cards, feed, datetime.now(jra.JST), failures) is not None:
+                time.sleep(max(0.0, min(RATE_BLOCK_PAUSE_SEC, stop - time.monotonic())))
             remaining_after_block = next_wait_seconds(day, cards, feed, datetime.now(jra.JST), failures)
             write_github_output("finished", "true" if remaining_after_block is None else "false")
             return

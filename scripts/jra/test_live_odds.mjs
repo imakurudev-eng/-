@@ -596,6 +596,7 @@ test("allocateStake performs discrete 100-yen min-max dutching, equal sizing, an
   assert.equal(tiny.skippedCount, 1);
   assert.equal(tiny.totalStake, 200);
   assert.equal(tiny.hitProb, null);
+  assert.equal(tiny.syntheticOdds, null); // Two wide tickets can both pay.
 
   // Large budget finishes with exact budget usage and no loop blowup.
   const large = allocateStake(items, 500000, { mode: "dutch", unit: 100 });

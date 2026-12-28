@@ -95,15 +95,23 @@ function matchOddsStatus(oddsFeed, date, venue, number, ids) {
   return Number.isFinite(row.lead_sec) && row.lead_sec > 270 ? "provisional" : "captured";
 }
 
+const GRADE_TAG = { 1: "SG", 2: "G1", 3: "G2", 4: "G3", 6: "PG1" };
+
 function resolveMajorTag(card, race) {
-  const gl = race?.gradeLabel || "";
-  if (gl === "SG" || gl === "PG1" || gl === "G1" || gl === "G2" || gl === "G3") return gl;
-  const text = `${race?.title || ""} ${race?.subtitle || ""} ${card?.[2] || ""} ${card?.[4] || ""}`;
-  if (/\bSG\b|グランプリ|ボートレースダービー|全日本選手権|オーシャンカップ|メモリアル|クラシック|グランドチャンピオン|チャレンジカップ|オールスター/i.test(text)) return "SG";
-  if (/PG1|G[ⅠI1]|開設.{0,5}周年記念|地区選手権|ヤングダービー|名人戦|マスターズ/i.test(text)) return "G1";
-  if (/優勝/.test(text)) return "優勝";
-  if (/準優/.test(text)) return "準優";
-  if (/ドリーム|選抜|特選/.test(text)) return "特選";
+  // The sources state the grade as a number (5 = 一般). Names can only replace a missing one: a general series
+  // may be called "BTS横浜開設19周年記念", or have 特選 in the title of all its races.
+  const grade = race?.gradeNumber ?? card?.[5]?.g;
+  const stated = GRADE_TAG[grade] || Object.values(GRADE_TAG).find(tag => tag === race?.gradeLabel);
+  if (stated) return stated;
+  const series = `${race?.title || ""} ${card?.[2] || ""}`;
+  if (grade == null) {
+    if (/\bSG\b|ボートレース(?:ダービー|メモリアル|クラシック|オールスター)|全日本選手権|オーシャンカップ|グランドチャンピオン|チャレンジカップ|グランプリ/i.test(series)) return "SG";
+    if (/G[ⅠI1]|地区選手権|ヤングダービー|マスターズチャンピオン/i.test(series)) return "G1";
+  }
+  const name = `${race?.subtitle || ""} ${card?.[4] || ""}`;
+  if (/準優/.test(name)) return "準優"; // Before 優勝, because the official name is 準優勝戦.
+  if (/優勝/.test(name)) return "優勝";
+  if (/ドリーム|選抜|特選/.test(name)) return "特選";
   return "";
 }
 

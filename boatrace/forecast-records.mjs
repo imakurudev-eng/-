@@ -101,7 +101,7 @@ export function dayTotal(day) {
 
 export function aggregate(rows) {
   const totals = { recorded: 0, graded: 0, win: 0, top15: 0, stake: 0, confirmed_return: 0,
-    pending: 0, missing_pay: 0, field_changed: 0, special_result: 0, pre: 0, live: 0 };
+    pending: 0, missing_pay: 0, field_changed: 0, special_result: 0, cancelled: 0, pre: 0, live: 0 };
   const comparison = { hits: 0, races: 0, mass: 0 };
   let scoredDays = 0;
   for (const row of rows) {
@@ -160,7 +160,7 @@ export function filterDayRaces(races, { venue = "", state = "" } = {}) {
 }
 
 export function summarizeDayRaces(races) {
-  const out = { recorded: 0, graded: 0, top15: 0, win: 0, pending: 0, missingPay: 0, stake: 0, confirmedReturn: 0 };
+  const out = { recorded: 0, graded: 0, top15: 0, win: 0, pending: 0, cancelled: 0, missingPay: 0, stake: 0, confirmedReturn: 0 };
   for (const row of races || []) {
     out.recorded++;
     const r = row.result || {};
@@ -168,6 +168,7 @@ export function summarizeDayRaces(races) {
       out.pending++;
       continue;
     }
+    if (r.status === "cancelled") out.cancelled++;
     if (r.status !== "graded") continue;
     out.graded++;
     if (r.rank) out.top15++;
@@ -251,11 +252,14 @@ function renderCoverage(selected, totals) {
   if (overall.unavailable) add(notes, "p", "記録済みのうち体重配信の取得失敗　" + count(overall.unavailable));
   if (totals.recorded) {
     const labels = [["pending", "結果待ち"], ["missing_pay", "払戻未確認"],
-      ["field_changed", "出走・発走変更"], ["special_result", "同着・返還等"]];
+      ["field_changed", "出走・発走変更"], ["special_result", "同着・返還等"],
+      ["cancelled", "中止"]];
     const status = ["照合完了 " + count(totals.graded)];
     for (const [key, label] of labels) if (totals[key]) status.push(label + " " + count(totals[key]));
     add(notes, "p", status.join(" ／ "));
-    if (totals.field_changed + totals.special_result) add(notes, "p", "出走・発走変更と同着・返還等は的中率と収支の対象外です。");
+    if (totals.field_changed + totals.special_result + totals.cancelled) {
+      add(notes, "p", "出走・発走変更、同着・返還等、中止は的中率と収支の対象外です。");
+    }
   }
 }
 
@@ -551,7 +555,7 @@ function renderRace(parent, row) {
   add(summary, "strong", raceName(f));
   const label = {
     graded: r.rank ? "3連単 " + r.rank + "位で的中" : "3連単TOP15圏外",
-    field_changed: "出走・発走変更", special_result: "同着・返還等", pending: "結果待ち",
+    field_changed: "出走・発走変更", special_result: "同着・返還等", cancelled: "中止", pending: "結果待ち",
   }[r.status];
   add(summary, "span", label || "未確認", r.rank ? "hit" : "");
   // Keep the summary and immutable forecast, not hidden ticket DOM.
@@ -611,7 +615,7 @@ function renderVenueSummary(allRaces, activeVenue) {
     add(btn, "span", venues[Number(v.venue) - 1] || v.venue);
     const val = v.graded > 0
       ? v.top15 + "/" + v.graded + (settled ? " " + rate(v.confirmedReturn, v.stake) : "")
-      : (v.pending ? "待" + v.pending : count(v.recorded));
+      : (v.pending ? "待" + v.pending : v.cancelled === v.recorded ? "中止" : count(v.recorded));
     add(btn, "strong", val);
   }
   bar.hidden = false;

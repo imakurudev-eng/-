@@ -897,7 +897,8 @@ export function allocateStake(items, budget, { mode = "dutch", unit = 100, exclu
     unallocated: Math.max(0, cleanBudget - totalStake),
     selectedCount: allocations.length,
     skippedCount,
-    syntheticOdds: invSum > 0 ? (1 / invSum) : null,
+    // Several wide tickets can hit in one race, so they have no single combined payout.
+    syntheticOdds: exclusive && invSum > 0 ? (1 / invSum) : null,
     hitProb: exclusive ? Math.min(1, probSum) : null,
     expectedReturn,
     expectedRoi: totalStake > 0 ? expectedReturn / totalStake : 0,

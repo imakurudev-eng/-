@@ -61,6 +61,14 @@ test("compare TOP15 rates for the same graded races and count older results only
   assert.equal(result.field_changed, 1);
 });
 
+test("cancelled races do not keep a day out of the settled totals", () => {
+  const day = { day: "2026-12-26", official: { recorded: 156, graded: 138, win: 71, top15: 83, stake: 207000,
+    confirmed_return: 150630, pending: 0, missing_pay: 0, special_result: 6, cancelled: 12 } };
+  assert.equal(settledAggregate([day]).days, 1);
+  assert.equal(settledAggregate([day]).cancelled, 12);
+  assert.equal(summarizeDailyTrend([day])[0].settled, true);
+});
+
 test("settledAggregate exposes confirmed past-day ROI even while today has pending races", () => {
   const selected = [
     { day: "2026-12-21", official: { recorded: 144, graded: 0, stake: 0, confirmed_return: 0, pending: 144, missing_pay: 0 } },
@@ -92,8 +100,10 @@ test("filterDayRaces supports venue and hit/graded/pending/excluded filters and 
     { forecast: { venue: "09", number: 1 }, result: { status: "graded", win: true, rank: 5, return: null } },
     { forecast: { venue: "09", number: 2 }, result: { status: "pending" } },
     { forecast: { venue: "09", number: 3 }, result: { status: "field_changed" } },
+    { forecast: { venue: "10", number: 1 }, result: { status: "cancelled" } },
   ];
-  assert.equal(filterDayRaces(races, { venue: "", state: "" }).length, 5);
+  assert.equal(filterDayRaces(races, { venue: "", state: "" }).length, 6);
+  assert.equal(filterDayRaces(races, { venue: "", state: "cancelled" }).length, 1);
   assert.equal(filterDayRaces(races, { venue: "06", state: "" }).length, 2);
   assert.equal(filterDayRaces(races, { venue: "", state: "hit" }).length, 2);
   assert.equal(filterDayRaces(races, { venue: "06", state: "hit" }).length, 1);
@@ -102,7 +112,7 @@ test("filterDayRaces supports venue and hit/graded/pending/excluded filters and 
 
   const allSum = summarizeDayRaces(races);
   assert.deepEqual(allSum, {
-    recorded: 5,
+    recorded: 6,
     graded: 3,
     win: 2,
     top15: 2,
@@ -110,6 +120,7 @@ test("filterDayRaces supports venue and hit/graded/pending/excluded filters and 
     confirmedReturn: 4800,
     missingPay: 1,
     pending: 1,
+    cancelled: 1,
   });
   const v06Sum = summarizeDayRaces(filterDayRaces(races, { venue: "06", state: "" }));
   assert.equal(v06Sum.stake, 3000);

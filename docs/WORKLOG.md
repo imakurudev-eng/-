@@ -5,6 +5,7 @@
 ## 現在の本番状態（2026-12-28 17:21 JST 時点）
 
 - **最新 `main` ベース**: `4d09ca4`＋`AGENTS.md` 追記（CSS Grid 横スクロール表の `min-width: 0; max-width: 100%`・`#race-table-wrap` の `content-visibility: auto` 注意事項・マルチチェックアウトでの `actions/checkout@v5` 維持を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
+- **`main` 未反映の修正**: 作業ブランチ `claude/gifted-galileo-6axohk`（2026-12-28 17:36 JST、下の作業履歴の先頭）。反映後の最初の成績照合で、12/25 と 12/26 の中止24Rが「結果待ち」から「中止」に変わる。
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -45,6 +46,20 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-28 17:36 JST | Claude Code | ベース `c171dc8` | 直近の修正の見直し（中止レースの扱い・一覧のタグ・トリガミ表示・ワイドの合成オッズ・JRA拒否後の待機）
+- **担当範囲**: 利用者の依頼で、12/27〜28 の変更（`ca900b8`・`e35868f`・`31bf378`・`4d09ca4`・`c171dc8`）を見直し、見つかった不具合を修正した。モデル・予測計算・v7固定ファイル・ルート `index.html`・`eva/`・記録済みの予想は無変更。
+- **主な変更ファイル**:
+  - `scripts/race_records.py`・`boatrace/forecast-records.mjs`・`boatrace/forecast-records.html`・`docs/race-records.md`: 公式Kは中止レースを載せないため、12/25（丸亀9〜12R・大村5〜12R）と 12/26（三国の全12R）が「結果待ち」のまま残り、2開催日分が確定日の回収率から外れ、公式Kも毎回取り直していた。新しい状態 `cancelled`（中止）を足した。
+  - `boatrace/program-board.mjs`: 一覧のタグは、番組表のグレード番号とレース名だけで決める。準優勝戦が「優勝」、一般戦の「BTS横浜開設19周年記念」が「G1」、シリーズ名に「特選」が入る開催の全レースが「特選」になっていた。グレード番号だけが分かるPG1の開催は、タグが付いていなかった。
+  - `boatrace/live-odds.mjs`・`boatrace/app.js`: 合成オッズ1.0倍未満を一律に「全点トリガミ」としていた。配分した全点が投資額を下回るときだけにした。払戻が投資額と同じ買い目があるときは「全点プラス回収」としない。結果との照合の見出しも、繰下げ前のオッズなら「仮オッズ」と書く。
+  - `jra/live-odds.mjs`: ワイドは1レースで複数点が当たり得るため、合成オッズを出さない。
+  - `scripts/jra/live_odds.py`: JRAに拒否されたあと、残りレースがあれば10分待ってから次の枠へ渡す。待たないと、3枠と `handover` が開催日のあいだ短い間隔で繰り返し、拒否された直後の問い合わせが続く。
+  - `?v=` は `boatrace/app.js`・`jra/app.js`・`boatrace/forecast-records.mjs` が `20261228-2`、`boatrace/program-board.mjs`・`boatrace/live-odds.mjs`・`jra/live-odds.mjs` が `20261228-1`。
+- **検証結果**: 構文、配信サイズ、Node 76件、Python（`scripts` 74件・`scripts/jra` 82件・`scripts/shadow` 46件）、numpyなしのPython 3.12での軽量ワークフロー対象試験、v6/v7実データのパリティ（最大差 4.4e-15）、`check_boat_browser.py`（390px・320px）、`check_refresh_browser.py`、`check_mobile_memory.py` の全5ケースに合格。公開済みの記録の写しで照合をやり直し、変わったのは中止24Rの状態だけ（予想・的中・払戻は一致）。確定日分は 6開催日895R・73.64% → 8開催日1,192R・75.92%。同じ照合の2回目は公式Kを読まない。
+- **次担当への引き継ぎ・注意点**:
+  - モデルに渡す格の判定（`boatrace/live-race.mjs` の `resolveRaceGrade`）は、番組表で一般戦と分かっていても「BTS○○開設N周年記念」をG1とみなす。学習側（`scripts/train_models.py` の `meet_grade`）も同じ規則なので、片方だけ直すと学習と予測がずれる。次の再学習の候補とし、v7の検証期間（〜2027-01-20）中は変えない。
+  - JRAの開催中止・レース中止は、まだ例がなく扱いを決めていない。起きると「結果待ち」のまま残る。
 
 ### 2026-12-28 17:21 JST | Gemini | ベース `4d09ca4` | CSS Grid 横スクロール・`#race-table-wrap`・`actions/checkout@v5` の注意事項を `AGENTS.md` に追記
 - **担当範囲**: 利用者の承認により、今回の実装・検証で判明した3点（CSS Grid 配下の横スクロール表での `min-width: 0; max-width: 100%` 必須、`#race-table-wrap` の `content-visibility: auto` における `textContent` 参照、マルチチェックアウト構成での `actions/checkout@v5` 維持）を `AGENTS.md` へ追記。コード・モデル・配信データは無変更。

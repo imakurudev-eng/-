@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from race_records import (boat_outcomes, grade, grade_blend, has_unsettled, instant, make_forecast, number_one,
+from race_records import (boat_cancelled, boat_outcomes, grade, grade_blend, has_unsettled, instant, make_forecast, number_one,
                           public_bytes, qualifies, settle, settle_day, tally)
 
 
@@ -84,6 +84,46 @@ class ForecastRecordsTest(unittest.TestCase):
         self.assertEqual(grade(self.forecast, {**self.outcome, "ids": []})["status"], "field_changed")
         self.assertEqual(grade(self.forecast, {**self.outcome, "special": True})["status"], "special_result")
         self.assertEqual(grade(self.forecast, None)["status"], "pending")
+
+    def test_races_after_the_last_listed_one_of_a_finished_day_are_cancelled(self):
+        targets = {f"{v}-{n}" for v in ("10", "15", "24") for n in range(1, 13)}
+        listed = {f"15-{n}": {} for n in range(1, 9)} | {f"24-{n}": {} for n in range(1, 13) if n != 5}
+        self.assertEqual(boat_cancelled(targets, listed),
+                         {f"15-{n}" for n in range(9, 13)} | {f"10-{n}" for n in range(1, 13)})
+        self.assertEqual(boat_cancelled(targets, {}), set())  # No file is no evidence.
+        self.assertEqual(grade(self.forecast, None, True), {"status": "cancelled"})
+        self.assertEqual(grade(self.forecast, self.outcome, True)["status"], "graded")
+
+    def test_cancelled_races_settle_the_day_and_a_later_result_still_counts(self):
+        def outcome_of(number):
+            return {**self.outcome, "rid": self.forecast["rid"]} if number == 1 else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, day = Path(tmp), "2026-12-19"
+            path = ledger / "observations" / "boatrace" / day
+            path.mkdir(parents=True)
+            forecasts = {f"01-{n}": {**self.forecast, "venue": "01", "number": n, "mode": "pre", "official": True}
+                         for n in (1, 2)}
+            (path / "1-1.json").write_text(json.dumps({
+                "run": 1, "attempt": 1, "commit": "c", "history": day, "seen": day + "T10:00:00+09:00",
+                "hashes": {"data/model_params.json": "m"}, "targets": list(forecasts), "forecasts": forecasts}))
+
+            def run(archive, **options):
+                with patch("race_records.receipt", return_value=day + "T10:01:00+09:00"), \
+                        patch("race_records.qualifies", return_value=True), \
+                        patch("race_records.boat_outcomes", return_value=archive):
+                    return settle_day(ledger, "boatrace", path, {}, **options)["official"]
+
+            first = {"01-1": outcome_of(1)}
+            self.assertEqual(run({})["pending"], 2)
+            stopped = run(first)
+            self.assertEqual((stopped["graded"], stopped["pending"], stopped["cancelled"]), (1, 0, 1))
+            self.assertFalse(has_unsettled({"official": stopped}))
+            # Neither an unavailable archive nor a quick pass turns it back into a pending race.
+            self.assertEqual(run({}), stopped)
+            self.assertEqual(run(first, quick=True), stopped)
+            late = run({**first, "01-2": outcome_of(1)})
+            self.assertEqual((late["graded"], late["cancelled"]), (2, 0))
 
     def test_official_boat_tokens(self):
         boats = [[f, 4000 + f, f, f, None, None] for f in range(1, 7)]

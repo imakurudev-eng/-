@@ -160,6 +160,22 @@ test("analyzeProgramRows annotates T-4m odds status, course change, major race t
   assert.equal(r.c1Win, 0.2);
   assert.equal(r.imminent, true); // 1 second before deadline
 
+  // The tag follows the stated grade and the name of the race itself, never the name of the series.
+  const tag = (series, name, grade, fields) => {
+    const card = [1, "09:15", series, entries, name, ...(grade === undefined ? [] : [{ g: grade }])];
+    return programRows({ ...time, venues: { "01": [card] } }, scores, fields ? live(fields) : null, now)[0].majorTag;
+  };
+  assert.equal(tag("多摩川カップ", "準優勝戦", 5), "準優");
+  assert.equal(tag("多摩川カップ", "優勝戦", 5), "優勝");
+  assert.equal(tag("多摩川カップ", "予選特選", 5), "特選");
+  assert.equal(tag("BTS横浜開設19周年記念", "予選", 5), "");
+  assert.equal(tag("歳末特選・福岡ソフトバンクホークス杯", "一般", 5), "");
+  assert.equal(tag("企業杯メモリアル競走", "予選", 5), "");
+  assert.equal(tag("企業杯メモリアル競走", "予選"), "");
+  assert.equal(tag("ボートレースメモリアル", "予選"), "SG");
+  assert.equal(tag("クイーンズクライマックス", "トライアル", 6), "PG1");
+  assert.equal(tag("優勝争奪杯", "", 5, { title: "優勝争奪杯", subtitle: "準優勝戦", gradeNumber: 5, gradeLabel: "一般" }), "準優");
+
   // Provisional odds (>270s) and mismatched lineup rejection
   const provFeed = { date, races: { "01-1": { ids, lead_sec: 500, trifecta } } };
   assert.equal(programRows(program, scores, liveRace, now, provFeed)[0].oddsStatus, "provisional");
