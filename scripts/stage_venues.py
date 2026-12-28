@@ -8,7 +8,9 @@ from pathlib import Path
 
 
 SOURCE_NAMES = ("local_affinity.json", "local_course_counts.json")
-BUNDLE_NAMES = ("boatrace_data.json", "racer_features.json", "model_params.json", "model_eval.json", "eval_history.json")
+BUNDLE_NAMES = ("boatrace_data.json", "racer_features.json", "model_params.json", "refine_params.json", "form_state.json",
+                "model_eval.json", "eval_history.json")
+RATING_STATE = ("ratings", "motors", "motor_last_days")  # of racer_features.json, read by the page from model v7 on
 
 
 def history_receipt(data):
@@ -25,6 +27,11 @@ def stage(root):
     if affinity.pop("_as_of") != day or courses["as_of"] != day:
         raise ValueError("Local history dates are inconsistent")
 
+    today_path = data / "today_races.json"
+    today_raw = today_path.read_bytes() if today_path.exists() else b""
+    today_obj = json.loads(today_raw) if today_raw else {}
+    venues_today = today_obj.get("venues") or {}
+
     by_venue = {
         s["jcd"]: {"jcd": s["jcd"], "as_of": day, "affinity": {}, "courses": {}}
         for s in base["stadiums"]
@@ -35,6 +42,14 @@ def stage(root):
                 continue
             for jcd, value in venues.items():
                 by_venue[jcd][name][reg] = value
+    # The daily form of a race of today comes with its venue. The page loads the whole form_state.json for any other race.
+    form = json.loads((data / "form_state.json").read_bytes())
+    for jcd, races in venues_today.items():
+        ids = {str(b[1]) for race in races for b in race[3]}
+        by_venue[jcd]["form"] = {
+            name: {key: v for key, v in table.items() if (key in ids if name in ("racers", "meets") else key[:2] == jcd)}
+            if isinstance(table, dict) else table for name, table in form.items()
+        }
 
     receipt = history_receipt(data)
     output = data / "venues"
@@ -57,8 +72,6 @@ def stage(root):
     for name in BUNDLE_NAMES:
         assets[name] = (data / name).read_bytes()
         bundle.update(hashlib.sha256(assets[name]).digest())
-    today_path = data / "today_races.json"
-    today_raw = today_path.read_bytes() if today_path.exists() else b""
     if today_raw:
         bundle.update(hashlib.sha256(today_raw).digest())
     tag = bundle.hexdigest()[:16]
@@ -69,9 +82,7 @@ def stage(root):
 
     active_date = ""
     if today_raw:
-        today_obj = json.loads(today_raw)
         active_date = str(today_obj.get("date") or "")
-        venues_today = today_obj.get("venues") or {}
         today_ids = sorted({
             int(b[1]) for races in venues_today.values() for r in races for b in r[3]
         })
@@ -88,6 +99,7 @@ def stage(root):
                 "active_only": True,
                 "active_date": active_date,
                 "active_ids": sorted(keep_ids),
+                "form_as_of": form["as_of"],
             }
             active_base_raw = json.dumps(active_base, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
             if len(gzip.compress(active_base_raw, mtime=0)) >= 500 * 1024:
@@ -96,7 +108,10 @@ def stage(root):
 
             full_feat = json.loads(assets["racer_features.json"])
             active_feat = {}
+            rated = json.loads(assets["model_params.json"])["version"] >= 7
             for k, v in full_feat.items():
+                if k in RATING_STATE and not rated:
+                    continue
                 if k in ("racers", "recent", "tactical", "ratings") and isinstance(v, dict):
                     active_feat[k] = {rid: val for rid, val in v.items() if rid in keep_strs}
                 elif k in ("motors", "motor_last_days") and isinstance(v, dict):

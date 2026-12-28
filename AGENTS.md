@@ -13,10 +13,14 @@
 - 公開 JSON は各 gzip 500 KiB 未満（`boatrace/data/racer_features.json` は 320 KiB 未満）。
 - Python ↔ JavaScript の確率差は `< 1e-9` を厳守（許容誤差やテスト閾値の緩和禁止）。
 - モデル精度・数値精度・既存機能を犠牲にした軽量化を禁止。
-- 未検証候補（例: BOATRATE v7）を昇格条件達成前に本番昇格させない（現行本番: BOATRATE v6 / TURFRATE v3）。
+- 未検証候補（例: BOATRATE v7）を昇格条件達成前に本番昇格させない（現行本番: BOATRATE v6＋調子補正 / TURFRATE v3）。
 - 固定ピンや凍結済みプロトコルを変更しない:
   - `scripts/shadow/capture.py` (`PINS`、`boatrace/frozen/race-model-v6.mjs`、`jra/frozen/race-model-v3.mjs`)
   - `scripts/shadow/v7-protocol.json`（試験期間 `2026-12-22`〜`2027-01-20` JST 開始後は変更禁止）
+- BOATRATEの画面・一覧・予想実績の確率は「v6＋調子補正」（`docs/boatrate-phases.md`）。計算は `boatrace/refine.mjs` と `scripts/boat_refine.py` にあり、直すときは両方を直して `verify_boat_real_parity.py` と `test_boat_refine.py` で一致を確かめる。
+  - `boatrace/data/refine_params.json` は手で書き換えず、`scripts/fit_boat_refine.py` で作る。モデルの `version` を変えたら作り直す（合わない間は自動で補正なしになる）。
+  - `boatrace/data/form_state.json` は夜の処理が `racer_features.json` と同じ日付で作る。片方だけを更新・復旧すると補正が外れる。
+  - 当日の調子は `data/venues/` の開催場ごとのファイルに入れて配信する。初回の読み込みに `form_state.json` 全体を足さない（18場開催で約672 KiB、上限722 KiB）。
 - `scripts/requirements.txt` を導入しない軽量ワークフロー（`boat-odds.yml` / `jra-odds.yml` / `jra-weights.yml` / `jra-results.yml` / `race-records.yml` 等）から呼ぶスクリプト・テストは Python 標準ライブラリのみで完結させ、`numpy` 等への推移的 import を入れない（変更時は `numpy` 未導入環境で対象テストを実行して確認）。
 - GitHub Actions のマルチチェックアウト（`git -C` で配信ブランチへ push する構成）は認証配置互換のため `actions/checkout@v5`（Node 24）を維持し、挙動変更のある `v6` 以降へ検証なしで更新しない。
 - モバイル画面で CSS Grid 配下に横スクロール表（`overflow-x: auto`）を含むカード・`<details>` を配置する場合は、親グリッド項目に `min-width: 0; max-width: 100%` を指定して 320px/390px 幅の横はみ出しを防ぐ。

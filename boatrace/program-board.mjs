@@ -293,6 +293,7 @@ export function mountProgramBoard({
     const isStale = program.date !== todayDate();
     date.textContent = isStale ? `${program.date}（本日分 取得待ち）` : `${program.date}　朝・出走表`;
     date.classList.toggle("is-stale", isStale);
+    document.getElementById("board-refined").hidden = !scores.refine_sha256;
 
     const notices = [];
     if (isStale) {
@@ -307,6 +308,8 @@ export function mountProgramBoard({
     );
     if (modelMismatch) {
       notices.push("一覧は更新前のモデル・成績データで作成されています。詳細画面は最新の計算値です。");
+    } else if (modelMeta && Boolean(scores.refine_sha256) !== modelMeta.refined) {
+      notices.push("調子補正が一覧と詳細画面の片方だけに入っているため、確率が変わります。");
     }
     if (alertEl) {
       alertEl.hidden = !notices.length;

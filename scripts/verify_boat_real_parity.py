@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 from urllib.request import urlopen
 
+import boat_refine
 import rank_model as rank
 from train_models import race_prediction
 
@@ -20,6 +21,9 @@ def main():
     )
     parser.add_argument(
         "--model", type=Path, default=Path("boatrace/data/model_params.json")
+    )
+    parser.add_argument(
+        "--refine", type=Path, default=Path("boatrace/data/refine_params.json"), help="Correction of that model"
     )
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
@@ -38,9 +42,11 @@ def main():
         )
     )
     model = json.loads(args.model.read_bytes())
-    fixtures = []
+    refinement = json.loads(args.refine.read_bytes())
+    refined = refinement["base_version"] == model["version"]
+    fixtures, races = [], []
     for index, row in enumerate(rows):
-        for count in [6] if index < 50 else [3, 2, 4, 5]:
+        for count in [6, 0] if index < 50 else [3, 2, 4, 5]:
             slots = deepcopy(row["slots"])
             for i, slot in enumerate(slots):
                 if (i - index) % 6 >= count:
@@ -54,6 +60,10 @@ def main():
                     "probabilities": rank.marginal(p[None])[0].tolist(),
                 }
             )
+            races.append((slots, row["contexts"], row["form"]))
+    if refined:
+        for fixture, q in zip(fixtures, boat_refine.forecast(model, refinement, races), strict=True):
+            fixture["refined"] = [q.tolist(), rank.marginal(q[None])[0].tolist()]
     if model["version"] == 7:
         # Neutral motor state for manual paste, OCR, presets and simulator fixtures.
         row = rows[0]
@@ -72,7 +82,7 @@ def main():
     output = args.work / "real-boat-parity.json"
     output.write_text(json.dumps(fixtures, allow_nan=False))
     subprocess.run(
-        ["node", "scripts/verify_parity.mjs", output, args.model], check=True
+        ["node", "scripts/verify_parity.mjs", output, args.model, args.refine], check=True
     )
 
 

@@ -1551,8 +1551,8 @@ def _score_linear(x_sub, cols, w_bin, w_win, prior_logits, prior_log_win, need_z
     return z, wl
 
 
-def boat_tickets(model, x_sub, pv_courses_sub, mode):
-    """Compute one of the two components used by the deployed policy."""
+def boat_scores(model, x_sub, mode):
+    """Raw target scores and winner logits of one component."""
     is_live = mode == "live"
     cols = model["live_cols"] if is_live else model["pre_cols"]
     w_key = "live_weights" if is_live else "pre_race_weights"
@@ -1571,10 +1571,14 @@ def boat_tickets(model, x_sub, pv_courses_sub, mode):
     gb = model[gb_key]
     if gb.get("trees") and gb.get("alpha", 0.0) > 0.0:
         wl = wl + gb["alpha"] * eval_trees_batch(gb["trees"], build_gbdt_matrix(x_sub, cols, gb.get("feature_scale"))).reshape(-1, 6)
-    wl = model[t_key] * wl
-    win = softmax(wl, axis=1)
-    crs = pv_courses_sub if is_live else None
-    return rank.distribution_v5(z, wl, win, model["rank_heads"][mode], courses=crs)
+    return z, model[t_key] * wl
+
+
+def boat_tickets(model, x_sub, pv_courses_sub, mode):
+    """Compute one of the two components used by the deployed policy."""
+    z, wl = boat_scores(model, x_sub, mode)
+    crs = pv_courses_sub if mode == "live" else None
+    return rank.distribution_v5(z, wl, softmax(wl, axis=1), model["rank_heads"][mode], courses=crs)
 
 
 def score_boat_model(model, x_sub, place_sub, pv_courses_sub, mode):

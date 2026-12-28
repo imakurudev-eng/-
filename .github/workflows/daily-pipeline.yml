@@ -29,6 +29,10 @@ on:
       - 'scripts/shadow/test_board.py'
       - 'scripts/shadow/capture.py'
       - 'scripts/shadow/predict.mjs'
+      - 'scripts/forecast_boat.mjs'
+      - 'scripts/boat_form.py'
+      - 'scripts/boat_refine.py'
+      - 'scripts/test_boat_refine.py'
       - 'scripts/official.py'
       - 'scripts/test_boat_board.mjs'
       - 'scripts/boat_live_odds.py'
@@ -205,6 +209,7 @@ jobs:
           python scripts/train_models.py --champion-eval boatrace/data/model_eval.json
           python scripts/verify_boat_real_parity.py --work "$RUNNER_TEMP/candidate-real" --model .work/model_params.json
           python scripts/export_web_json.py
+          python scripts/boat_form.py || echo "::warning::Daily form not updated. The site uses the model alone until the next evening run"
           python - <<'PY'
           import json, sys
           sys.path.insert(0, "scripts/shadow")
@@ -259,7 +264,7 @@ jobs:
             fi
           fi
           if [ "$PHASE" = evening ]; then
-            git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,model_params,model_eval,eval_history}.json
+            git add boatrace/data/{boatrace_data,local_affinity,local_course_counts,racer_features,form_state,model_params,model_eval,eval_history}.json
           fi
           committed=false
           if ! git diff --cached --quiet; then

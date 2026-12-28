@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { ratingFeatures } from "../boatrace/ratings.mjs";
 import { HIGH_CLASS_RE, normalizeOpenApiDay, resolveGradeP, resolveRaceGrade } from "../boatrace/live-race.mjs";
 import { assembleModelContext, CLASS_MAP } from "../boatrace/race-model.mjs";
+import { formRows } from "../boatrace/refine.mjs";
 
 const BRANCHES = "群馬 埼玉 東京 東京 東京 静岡 愛知 愛知 三重 福井 滋賀 大阪 兵庫 徳島 香川 岡山 広島 山口 山口 福岡 福岡 福岡 佐賀 長崎".split(" ");
 const [path, date] = process.argv.slice(2);
@@ -11,6 +12,8 @@ const histories = new Map(base.racers.map(row => [row[0], row]));
 const extra = read("racer_features");
 const locality = read("local_affinity");
 const direct = read("local_course_counts").counts;
+// Any values of a realistic size serve this comparison, so the published state stands in for the state before that day.
+const state = { ...read("form_state"), as_of: "" };
 const day = normalizeOpenApiDay(JSON.parse(fs.readFileSync(path)), date);
 const season = ["winter", "spring", "summer", "autumn"][Math.floor(Number(date.slice(5, 7)) % 12 / 3)];
 const rows = [];
@@ -40,7 +43,7 @@ for (const venue of day.venueCodes) {
       return assembleModelContext(r, stadium, b.frame, b.frame, season, grade, null, null,
         locality[b.reg]?.[venue], home, direct[b.reg]?.[venue]?.[b.frame - 1], meta);
     });
-    rows.push({ venue, race: race.rno, slots, contexts });
+    rows.push({ venue, race: race.rno, slots, contexts, form: formRows(state, state.as_of, venue, date, race.boats.map(b => [b.reg, b.motorNo, b.hullNo])) });
   }
 }
 if (rows.length < 100) throw new Error("Insufficient complete real exhibition races: " + rows.length);

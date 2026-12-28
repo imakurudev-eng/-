@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { assembleModelContext, harville, normalizeWin, predictRace, summarizeRace } from "../boatrace/race-model.mjs";
+import { refinedRace } from "../boatrace/refine.mjs";
 
 let maxError = 0;
 const sum = values => values.reduce((total, value) => total + value, 0);
@@ -32,6 +33,30 @@ function validate({ probabilities, exacta, trifecta }) {
   }
 }
 
+function compare(result, tickets, probabilities, label) {
+  validate(result);
+  result.probabilities.forEach((row, boat) => row.forEach((p, target) => {
+    const expected = probabilities[boat][target];
+    near(p, expected, `${label}, boat ${boat + 1}, target ${target}`);
+    assert.equal((p * 100).toFixed(2), (expected * 100).toFixed(2));
+  }));
+  const exactaByCode = new Map();
+  const frames = [1, 2, 3, 4, 5, 6];
+  let indexInOrder = 0;
+  for (const first of frames) for (const second of frames) {
+    if (first === second) continue;
+    let mass = 0;
+    for (const third of frames) if (third !== first && third !== second) mass += tickets[indexInOrder++];
+    exactaByCode.set(first + "-" + second, mass);
+  }
+  for (const [code, p] of result.exacta) near(p, exactaByCode.get(code), "Exacta " + code);
+  const byCode = [...result.trifecta].sort(([a], [b]) => a.localeCompare(b));
+  for (const [i, [code, p]] of byCode.entries()) {
+    near(p, tickets[i], `${label}, ticket ${code}`);
+    assert.equal((p * 100).toFixed(2), (tickets[i] * 100).toFixed(2));
+  }
+}
+
 const equal = normalizeWin([.5, .5, .5, .5, .5, .5]);
 equal.forEach(value => near(value, 1 / 6, "Uniform normalization"));
 const uniform = harville(equal);
@@ -44,6 +69,8 @@ if (process.argv[2]) {
     readFile(process.argv[3] ?? new URL("../boatrace/data/model_params.json", import.meta.url), "utf8").then(JSON.parse),
     readFile(process.argv[2], "utf8").then(JSON.parse),
   ]);
+  const refinement = process.argv[4] && JSON.parse(await readFile(process.argv[4], "utf8"));
+  let refined = 0;
   assert.ok([3, 4, 5, 6, 7].includes(model.version), `Unexpected model version: ${model.version}`);
   assert.ok(tests.length >= 7);
   for (const [index, test] of tests.entries()) {
@@ -75,30 +102,13 @@ if (process.argv[2]) {
         : assembleModelContext(racer, stadium, course, frame, "spring", grade, null, null, [0, 0, 0, 0, 0, ...local], home);
     });
     assert.deepEqual(assembled, test.contexts);
-    const result = predictRace(model, test.slots, assembled);
-    validate(result);
-    result.probabilities.forEach((row, boat) => row.forEach((p, target) => {
-      const expected = test.probabilities[boat][target];
-      near(p, expected, `Case ${index}, boat ${boat + 1}, target ${target}`);
-      assert.equal((p * 100).toFixed(2), (expected * 100).toFixed(2));
-    }));
-    const exactaByCode = new Map();
-    const frames = [1, 2, 3, 4, 5, 6];
-    let indexInOrder = 0;
-    for (const first of frames) for (const second of frames) {
-      if (first === second) continue;
-      let mass = 0;
-      for (const third of frames) if (third !== first && third !== second) mass += test.tickets[indexInOrder++];
-      exactaByCode.set(first + "-" + second, mass);
-    }
-    for (const [code, p] of result.exacta) near(p, exactaByCode.get(code), "Exacta " + code);
-    const byCode = [...result.trifecta].sort(([a], [b]) => a.localeCompare(b));
-    for (const [i, [code, p]] of byCode.entries()) {
-      near(p, test.tickets[i], `Case ${index}, ticket ${code}`);
-      assert.equal((p * 100).toFixed(2), (test.tickets[i] * 100).toFixed(2));
+    compare(predictRace(model, test.slots, assembled), test.tickets, test.probabilities, `Case ${index}`);
+    if (test.refined) {
+      compare(refinedRace(model, refinement, test.slots, assembled, test.form), ...test.refined, `Corrected case ${index}`);
+      refined++;
     }
   }
-  console.log(`Python ↔ JavaScript v${model.version} parity passed (${tests.length} fields and all 120 ordered finishes, maximum difference ${maxError}).`);
+  console.log(`Python ↔ JavaScript v${model.version} parity passed (${tests.length} fields, ${refined} with the correction, and all 120 ordered finishes, maximum difference ${maxError}).`);
 } else {
   console.log("Race and ticket probability invariants passed.");
 }

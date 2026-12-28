@@ -5,9 +5,10 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
-from export_board import DATA, ORDERS, add_details, export, summarize, without_exhibition
-from capture import predict
+from export_board import DATA, ORDERS, add_details, corrected, export, summarize, without_exhibition
+from capture import digest, predict
 from fetch_enrichment import _extract_day_previews
 from train_models import CLASS_MAP, DEFAULT_RECENT, DEFAULT_TACTICAL, race_prediction
 
@@ -98,6 +99,40 @@ class TestProgram(unittest.TestCase):
         self.assertLess(max(abs(a-b) for a, b in zip(with_details["pre"], expected, strict=True)), 1e-9)
         self.assertGreater(max(abs(a-b) for a, b in zip(with_details["pre"], plain["pre"], strict=True)), 1e-3)
 
+    def test_the_correction_starts_from_the_forecast_of_the_published_model(self):
+        # forecast_boat.mjs builds its inputs on its own. They must equal those of predict.mjs, with and without exhibition.
+        state, features = (json.loads((DATA / f"{name}.json").read_bytes()) for name in ("form_state", "racer_features"))
+        if state["as_of"] != features["as_of"]:
+            self.skipTest("The form state was not updated with the results")
+        racers = json.loads((DATA / "boatrace_data.json").read_bytes())["racers"]
+        cards = []
+        for n in range(8):
+            entries = [[i, r[0], r[1], r[4], 10+i, 32.+i, 20+i, 38.-i, "12 3", 4.+i/3, 21., 5., 30., 25+i, 50.+i]
+                       for i, r in enumerate(racers[6*n:6*n+6], 1)]
+            entries[n % 6][1:4] = [9990+n, "新人", "B2"]
+            ids = [e[1] for e in entries]
+            details = {"g": n, "sub": "準優勝戦" if n % 2 else "予選", "b": [
+                [20+i, 50.+i/2, i % 3, i % 2, .12+i/100, 40.+i, 35.-i, 30.+2*i, 45.-3*i] for i in range(1, 7)]}
+            preview = without_exhibition(details, ids) if n else None
+            if n > 2:
+                preview["pv"] = [4+n, 3, 5, None, None, 11.5]
+                for i, b in enumerate(preview["b"][:n], 1):
+                    b[11:18] = [7-i if n == 6 else i, .02*i, 6.7+i/100, -.5, .5, 1, 2]
+            cards.append(dict(day="2099-12-20", venue=f"{n+1:02d}", number=n+3, clock=f"{10+n}:30", grade="general",
+                              entries=entries, ids=ids, board_only=True, preview=preview))
+        program = {"date": "2099-12-20", "venues": {c["venue"]: [[c["number"], c["clock"], "", c["entries"]]] for c in cards}}
+        plain = [p["pre"] for p in predict("boatrace", cards)]
+        refined = corrected(program, cards, plain)
+        self.assertEqual(len(refined), len(cards))
+        for a, b in zip(plain, refined, strict=True):
+            summarize(b)
+            self.assertGreater(max(abs(x-y) for x, y in zip(a, b, strict=True)), 1e-3)
+        plain[3] = plain[4]
+        self.assertIsNone(corrected(program, cards, plain))
+        # Results of the race day itself are never used.
+        card = {**cards[0], "day": state["as_of"]}
+        self.assertIsNone(corrected({**program, "date": state["as_of"]}, [card], [predict("boatrace", [card])[0]["pre"]]))
+
     def test_details_follow_the_lineup_of_the_official_card(self):
         def race(number, first):
             racers = {str(i): {"number": first+i, "age": 30, "weight": 52, "flying_count": 1, "late_count": 0,
@@ -167,6 +202,16 @@ class TestProgram(unittest.TestCase):
             self.assertEqual(out["model_as_of"], model["as_of"])
             self.assertEqual(out["features_as_of"], features["as_of"])
             self.assertEqual(len(out["model_sha256"]), 64)
+            state = json.loads((DATA / "form_state.json").read_bytes())
+            self.assertEqual(out["refine_sha256"], digest((DATA / "refine_params.json").read_bytes())
+                             if state["as_of"] == features["as_of"] else None)
+            with patch("export_board.corrected", return_value=None):  # The model alone also makes a board.
+                export(dst, fetch=lambda day: {})
+            alone = json.loads((dst / "program_scores.json").read_bytes())
+            self.assertIsNone(alone["refine_sha256"])
+            self.assertEqual([r["ids"] for r in alone["races"]], [r["ids"] for r in out["races"]])
+            if out["refine_sha256"]:
+                self.assertNotEqual(alone["races"][0]["win"], out["races"][0]["win"])
             self.assertGreater(len(out["races"]), 0)
             venue, (number, _, _, entries, *_) = next((v, races[0]) for v, races in today["venues"].items())
             details = {(venue, number): {"g": 5, "sub": "予選", "b": [

@@ -3,9 +3,10 @@ import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261228-1";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261229-1";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261227-1";
+import { formRows, refinedRace, usableRefinement } from "./refine.mjs?v=1";
+import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261229-1";
 import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261228-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
@@ -60,6 +61,8 @@ let MODEL = null;
 let EVALUATION = null;
 let EVAL_HISTORY = null;
 let BOAT_FEATURES = null;
+let REFINEMENT = null; // numbers of refine.mjs that fit MODEL, or null: the forecast model alone
+let FORM_STATE = null; // all of form_state.json with the full roster. Before that every venue file brings its part
 let TODAY = null;
 let OFFICIAL_TODAY_RAW = null;
 let ACTIVE_RACE = null;
@@ -877,6 +880,9 @@ function getSlotRacer(slot) {
 function raceGrade(title, racers, gradeNumber = null) {
   return resolveRaceGrade(title, racers.map(r => r.gender), gradeNumber);
 }
+
+/** Last day whose results the page is built on. */
+const resultsUntil = () => DATA.meta.features_as_of ?? DATA.meta.model_as_of;
 
 function modelContext(racer, stadium, course, frame, season, grade, wind, wave, raceMeta) {
   const home = (BRANCH_TO_JCDS[racer.branch] || []).includes(stadium.jcd);
@@ -1896,6 +1902,11 @@ function renderRaceSimulation() {
   ];
   const contexts = slots.map(([frame, course], i) => modelContext(
     racers[i], stadium, course, frame, appState.raceSeason, grade, weather ?? legacyWind, wave, raceMeta));
+  // The daily form must end before the race day. Otherwise the race is forecast by the model alone.
+  const raceDay = ACTIVE_RACE?.date ?? getJstDate();
+  const form = REFINEMENT && formRows(FORM_STATE ?? venues.get(stadium.jcd)?.form, resultsUntil(), stadium.jcd, raceDay,
+    appState.raceSlots.map(s => [s.reg, s.motorNo ?? null, s.hullNo ?? null]), currentCards?.flatMap(r => r[3]));
+  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form) : predictRace(MODEL, boats, contexts);
   const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null, ...s.slice(12)]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
@@ -1913,19 +1924,19 @@ function renderRaceSimulation() {
     MODEL?.model_id || MODEL?.version || 0,
     venues.get(stadium.jcd)?.as_of,
     stadium.jcd, appState.raceSeason, appState.raceWind, grade, weather, wave, raceMeta,
-    racers.map(r => r.reg), withoutExhibition,
+    racers.map(r => r.reg), withoutExhibition, form,
   ]);
   let before;
   if (lastBeforeCache && lastBeforeCache.model === MODEL && lastBeforeCache.key === beforeKey) {
     before = lastBeforeCache.pred;
   } else {
-    before = MODEL ? predictRace(MODEL, withoutExhibition, contexts) : summarizeRace(fallback(false));
+    before = MODEL ? predict(withoutExhibition) : summarizeRace(fallback(false));
     lastBeforeCache = { key: beforeKey, model: MODEL, pred: before };
   }
   let race = before;
   if (fraction > 0) {
     if (MODEL) {
-      race = predictRace(MODEL, slots, contexts);
+      race = predict(slots);
     } else {
       const pre = fallback(false);
       const live = fallback(true);
@@ -1936,7 +1947,7 @@ function renderRaceSimulation() {
     race = conditionOnStarters(race, refundSet) || race;
     before = conditionOnStarters(before, refundSet) || before;
   }
-  const verTag = MODEL?.version ? `v${MODEL.version} ` : "従来モデル · ";
+  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""} ` : "従来モデル · ";
   const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
   document.getElementById("race-model-mode").textContent = `${verTag}${mode}${count}`;
@@ -3446,6 +3457,25 @@ function renderEvaluation() {
     `TOP15的中率 ${percent(calibration.holdout.before.top15_hit)} → ${percent(calibration.holdout.after.top15_hit)}（差は統計的に未確定）` : "";
   document.getElementById("eval-footnote").textContent =
     `未来60日 ${test[0]}〜${test[1]} · 学習 ${train_races.toLocaleString()}R / テスト ${test_races.toLocaleString()}R${detail}${rankCalibration}`;
+  renderRefinementCheck();
+}
+
+/** What the correction by daily form changed on races after the ones it was fitted on. */
+function renderRefinementCheck() {
+  const panel = document.getElementById("refine-eval");
+  const check = REFINEMENT?.check;
+  panel.hidden = !check;
+  if (!check) return;
+  const percent = p => `${(100 * p).toFixed(1)}%`;
+  const columns = [["log_loss", "3連単LogLoss", v => v.toFixed(3)], ["top15", "TOP15的中", percent],
+    ["top10", "TOP10的中", percent], ["winner", "1着的中", percent]];
+  const row = (label, { before, after }) => `<tr><th scope="row">${label}</th>${columns.map(([key, , show]) =>
+    `<td class="r">${show(before[key])} → <strong>${show(after[key])}</strong></td>`).join("")}</tr>`;
+  const { first, last, races } = check.pre;
+  panel.innerHTML = `<h3>調子補正の効果（補正前 → 補正後）</h3><table class="data-table num">
+    <thead><tr><th>対象</th>${columns.map(([, name]) => `<th class="r">${name}</th>`).join("")}</tr></thead>
+    <tbody>${row("出走表", check.pre)}${row("展示後", check.live)}</tbody></table>
+    <p class="section-sub">${first}〜${last} の${races.toLocaleString()}R。補正の係数は、この期間より前のレースだけで決めて確かめました。</p>`;
 }
 
 function renderVenueDrift() {
@@ -4441,10 +4471,20 @@ async function init() {
     );
     let fullRosterRequest;
     let pendingFullFeatures = null;
+    const showBoardModel = () => programBoard.setModelMeta({
+      version: MODEL.version,
+      as_of: MODEL.as_of,
+      features_as_of: resultsUntil(),
+      refined: Boolean(REFINEMENT) && (FORM_STATE ?? { as_of: DATA.meta.form_as_of }).as_of === resultsUntil(),
+    });
     ensureFullRoster = () => {
       if (fullRosterLoaded) return Promise.resolve(true);
       if (fullRosterRequest) return fullRosterRequest;
-      fullRosterRequest = Promise.all([optional("boatrace_data"), optional("racer_features")]).then(([full, fullFeatures]) => {
+      fullRosterRequest = Promise.all([
+        optional("boatrace_data"),
+        optional("racer_features"),
+        optional("form_state"),
+      ]).then(([full, fullFeatures, fullForm]) => {
         const expectedModelAsOf = DATA.meta.model_as_of;
         const expectedFeatAsOf = DATA.meta.features_as_of ?? expectedModelAsOf;
         const fullMetaOk = Boolean(
@@ -4478,6 +4518,8 @@ async function init() {
         }
         partialRoster = false;
         fullRosterLoaded = true;
+        FORM_STATE = fullForm ?? {};
+        if (MODEL) showBoardModel();
         if (!featureBundleFailed) clearDataWarning();
         lastBeforeCache = null;
         lastBoatSim = null;
@@ -4533,8 +4575,10 @@ async function init() {
       const latest = DATA.meta.model_as_of;
       const expectedFeatAsOf = DATA.meta.features_as_of ?? latest;
       const featureAsset = partialRoster ? "racer_features_active" : "racer_features";
-      let [model, features] = await Promise.all([
+      let [model, params, state, features] = await Promise.all([
         optional("model_params"),
+        optional("refine_params"),
+        partialRoster ? null : optional("form_state"),
         optional(featureAsset).then(f => {
           if (featuresValidFor(f, expectedFeatAsOf, null)) return f;
           return partialRoster ? optional("racer_features") : f;
@@ -4557,12 +4601,10 @@ async function init() {
           BOAT_FEATURES = model.version === 7 ? bindRatingState(features) : null;
         }
         MODEL = model;
+        REFINEMENT = usableRefinement(params, model) ? params : null;
+        if (!partialRoster) FORM_STATE ??= state ?? {};
+        showBoardModel();
         clearDataWarning();
-        programBoard.setModelMeta({
-          version: MODEL.version,
-          as_of: MODEL.as_of,
-          features_as_of: expectedFeatAsOf,
-        });
         document.getElementById("exh-select").hidden = true;
         refreshDataLabels();
         lastBeforeCache = null;
@@ -4574,6 +4616,7 @@ async function init() {
       } else if (latest) {
         featureBundleFailed = true;
         MODEL = null;
+        REFINEMENT = null;
         BOAT_FEATURES = null;
         showDataWarning("特徴量またはモデルデータの取得に失敗したため、不完全な状態での予測を停止しています。ページを再読み込みしてください。");
         document.getElementById("eval-footnote").textContent = "検証結果の更新を確認中です。ページを再読み込みしてください。";

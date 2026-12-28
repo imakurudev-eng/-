@@ -161,6 +161,11 @@ with sync_playwright() as pw:
          p.expect_response(lambda r: urlsplit(r.url).path.endswith("eval_history.json")):
         p.locator("#nav-analytics").click()
     assert len(analytics_requests()) == 2
+    # The daily correction is used, and its check shown, only while its form state ends with the published results.
+    corrected = len({json.loads((stage / f"data/{name}.json").read_bytes())["as_of"] for name in ("form_state", "racer_features")}) == 1
+    p.wait_for_function("document.querySelectorAll('#eval-table-wrap tbody tr').length > 0")
+    assert p.locator("#refine-eval tbody tr").count() == (2 if corrected else 0)
+    assert p.evaluate("document.documentElement.scrollWidth") <= args.width
     p.locator('[data-view="race"]').click()
     width, height = p.evaluate(
         "[document.documentElement.scrollWidth,document.querySelector('.site-header').getBoundingClientRect().height]"
@@ -261,6 +266,11 @@ with sync_playwright() as pw:
     if p_cmp.locator("#ev-quinella-toggle-btn").is_visible():
         p_cmp.locator("#ev-quinella-toggle-btn").click()
         assert p_cmp.locator("#ev-quinella-grid .ev-quinella-item").count() == 15
+    mode = p_cmp.locator("#race-model-mode").inner_text()
+    assert mode.startswith("v") and mode.endswith("出走表モード") and ("＋調子補正" in mode) == corrected, mode
+    board = json.loads((stage / "data/program_scores.json").read_bytes())
+    if bool(board.get("refine_sha256")) != corrected:
+        assert "片方だけ" in p_cmp.locator("#board-alert").text_content()
     # The odds cover both pools: every view shows the same EV, from the corrected chance and the expected payout.
     p_cmp.locator("#all-tickets-btn").click()
     views = p_cmp.evaluate(r"""() => {
@@ -383,6 +393,9 @@ with sync_playwright() as pw:
     p_fb1.wait_for_function('document.getElementById("res-meta-line").textContent.includes("出走表モード")')
     assert any(urlsplit(u).path.endswith("boatrace_data.json") for u in fb1_requests)
     assert p_fb1.locator("#data-reload-warning").is_hidden()
+    p_fb1.locator("#nav-analytics").click()
+    p_fb1.wait_for_function("document.querySelectorAll('#eval-table-wrap tbody tr').length > 0")
+    assert p_fb1.locator("#refine-eval tbody tr").count() == (2 if corrected else 0)
     assert not fb1_errors, fb1_errors
     p_fb1.close()
     print("boatrace_active abort -> boatrace_data fallback verified")

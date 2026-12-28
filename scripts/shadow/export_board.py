@@ -3,10 +3,11 @@ import argparse
 import itertools
 import json
 import math
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 
-from capture import ROOT, boat_cards, digest, predict, stamp
+from capture import ROOT, boat_cards, digest, encode, predict, stamp
 from fetch_enrichment import OPENAPI_V1, _extract_day_previews, _fetch_json
 from fetch_results_and_programs import utc_now_iso
 from official import write_json
@@ -58,6 +59,22 @@ def without_exhibition(details, ids):
     ]}
 
 
+def corrected(program, cards, plain):
+    """Forecasts of the cards with the daily correction (boatrace/refine.mjs).
+
+    None if its published numbers do not fit the model and results, or if it does not start from the forecasts `plain`.
+    """
+    payload = {"day": program["date"], "races": cards,
+               "entries": {venue: [e for race in races for e in race[3]] for venue, races in program["venues"].items()}}
+    out = subprocess.run(["node", ROOT / "scripts/forecast_boat.mjs"], cwd=ROOT, input=encode(payload),
+                         stdout=subprocess.PIPE, check=True).stdout
+    found = json.loads(out)
+    if any(abs(a - b) >= 1e-9 for p, f in zip(plain, found, strict=True) for a, b in zip(p, f["plain"], strict=True)):
+        return None
+    refined = [f["refined"] for f in found]
+    return refined if all(refined) else None
+
+
 def export(directory, fetch=race_card_details):
     path = directory / "today_races.json"
     program = json.loads(path.read_bytes())
@@ -79,14 +96,17 @@ def export(directory, fetch=race_card_details):
     if not cards or model_meta["as_of"] >= day:
         raise ValueError("A program and history ending before race day are required")
     rows = []
-    pairs = predict("boatrace", [
+    cards = [
         dict(card, board_only=True, preview=without_exhibition(found, card["ids"]) if found else None)
         for card in cards for found in [details.get((card["venue"], card["number"]))]
-    ])
-    for card, pair in zip(cards, pairs, strict=True):
-        if not pair:
-            continue
-        win, top = summarize(pair["pre"])
+    ]
+    scored = [(card, pair) for card, pair in zip(cards, predict("boatrace", cards), strict=True) if pair]
+    if not scored:
+        raise ValueError("No valid six-boat forecasts")
+    plain = [pair["pre"] for _, pair in scored]
+    refined = corrected(program, [card for card, _ in scored], plain)
+    for (card, pair), probabilities in zip(scored, refined or plain, strict=True):
+        win, top = summarize(probabilities)
         rows.append({
             "venue": card["venue"],
             "number": card["number"],
@@ -96,8 +116,6 @@ def export(directory, fetch=race_card_details):
         })
         if pair.get("missing_history"):
             rows[-1]["missing_history"] = pair["missing_history"]
-    if not rows:
-        raise ValueError("No valid six-boat forecasts")
     write_json(directory / "program_scores.json", {
         "date": day,
         "fetched_at": program["fetched_at"],
@@ -106,9 +124,12 @@ def export(directory, fetch=race_card_details):
         "model_version": model_meta.get("version"),
         "model_as_of": model_meta.get("as_of"),
         "features_as_of": features_meta.get("as_of"),
+        "refine_sha256": digest((DATA / "refine_params.json").read_bytes()) if refined else None,
         "races": rows,
     })
     print(f"{day}: {len(rows)} six-boat program forecasts, {len(details)} cards with Open API details")
+    if not refined:
+        print("::warning::The daily correction does not fit the published data. The board shows the model alone")
     if len(details) < len(cards):
         print(f"::warning::{len(cards) - len(details)} of {len(cards)} cards were scored from the B file alone")
 

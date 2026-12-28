@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { formRows } from "../boatrace/refine.mjs";
 import { venueData } from "../boatrace/venue-data.mjs";
 import { quotedTickets } from "../jra/ticket-index.mjs";
 
@@ -58,7 +59,8 @@ test("every venue has the same inputs as the original files", {skip: !process.en
   assert.deepEqual(await read("data/generation/" + tag + "/model_eval.json"), await source("model_eval"));
   const activeDay = page.match(/name="boat-active-roster" content="([^"]*)"/)?.[1];
   if (activeDay) {
-    const [fullBase, activeBase, fullFeat, activeFeat, today] = await Promise.all([
+    const [model, fullBase, activeBase, fullFeat, activeFeat, today] = await Promise.all([
+      source("model_params"),
       source("boatrace_data"),
       read("data/generation/" + tag + "/boatrace_active.json"),
       source("racer_features"),
@@ -67,6 +69,7 @@ test("every venue has the same inputs as the original files", {skip: !process.en
     ]);
     assert.equal(activeDay, today.date);
     assert.equal(activeBase.meta.active_only, true);
+    assert.deepEqual(activeFeat.ratings && activeFeat.motors, model.version >= 7 ? activeFeat.motors : undefined);
     const fullById = new Map(fullBase.racers.map(r => [r[0], r]));
     const activeById = new Map(activeBase.racers.map(r => [r[0], r]));
     for (const races of Object.values(today.venues || {})) {
@@ -88,12 +91,22 @@ test("every venue has the same inputs as the original files", {skip: !process.en
     return stub(await read(url));
   });
   const ids=new Set([...Object.keys(affinity),...Object.keys(courses.counts)]);
+  const [form, today] = await Promise.all([source("form_state"), source("today_races")]);
   for (let n=1;n<=24;n++) {
     const jcd=String(n).padStart(2,"0");
     const shard=await loader.ensure(jcd);
     for (const id of ids) {
       assert.deepEqual(shard.affinity[id],affinity[id]?.[jcd]);
       assert.deepEqual(shard.courses[id],courses.counts[id]?.[jcd]);
+    }
+    const card = today.venues[jcd]?.flatMap(race => race[3]);
+    assert.equal(Boolean(shard.form), Boolean(card));
+    for (const race of today.venues[jcd] ?? []) {
+      const rows = state => formRows(state, form.as_of, jcd, "2099-12-20", race[3].map(b => [b[1], b[4], b[6]]), card);
+      assert.equal(rows(form).length, 6);
+      assert.deepEqual(rows(shard.form), rows(form));
+      const near = state => formRows(state, form.as_of, jcd, today.date, race[3].map(b => [b[1], b[4], b[6]]), card);
+      assert.deepEqual(near(shard.form), near(form));
     }
   }
 });

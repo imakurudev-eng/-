@@ -5,14 +5,19 @@ with the official odds 4 minutes before the deadline and the payout. Fetch the h
 
     git fetch --shallow-since=2026-12-21 origin main boat-odds
     python3 scripts/fit_boat_odds_ev.py 2026-12-22 2026-12-23 2026-12-24 2026-12-25
+
+To try a change of the forecast before it is published, put its files in DIR/all and those of a single day in
+DIR/<day>, and pass --overlay DIR. They are laid over the files published on each day.
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import itertools
 import json
 import multiprocessing
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,7 +45,7 @@ def commits(branch, day, *path):
                f"origin/{branch}", "--", *path).decode().split()
 
 
-def collect(day):
+def collect(day, overlay=None):
     """Runs in a process of its own, since it imports the modules published that day."""
     odds = json.loads(git("show", commits("boat-odds", day)[0] + ":odds.json"))
     card = "boatrace/data/today_races.json"
@@ -53,13 +58,17 @@ def collect(day):
     with tempfile.TemporaryDirectory() as folder:
         archive = git("archive", commit, "boatrace", "jra/frozen", "jra/race-model.mjs", "jra/data/model_params.json", "scripts")
         subprocess.run(["tar", "-x", "-C", folder], input=archive, check=True)
+        for files in (overlay / "all", overlay / day) if overlay else ():
+            if files.is_dir():
+                shutil.copytree(files, folder, dirs_exist_ok=True)
         sys.path[:0] = [folder + "/scripts/shadow", folder + "/scripts"]
         from capture import boat_cards, predict
         from fetch_enrichment import _extract_day_previews
 
         previews = {(v, n): json.loads(raw) for _, _, v, n, raw in _extract_day_previews(day, api)}
         work = []
-        for race in boat_cards(json.loads((Path(folder) / card).read_bytes()), day):
+        program = json.loads((Path(folder) / card).read_bytes())
+        for race in boat_cards(program, day):
             seen = previews.get((race["venue"], race["number"]))
             row = odds["races"].get(f"{race['venue']}-{race['number']}")
             result = api["programs"]["stadiums"][str(int(race["venue"]))]["races"][str(race["number"])].get("result")
@@ -77,8 +86,14 @@ def collect(day):
             work.append((dict(race, board_only=True, preview=seen), row["trifecta"], ORDERS.index(won[0]["combination"]),
                          won[0]["amount"] / 100, quinella if has_pair else [np.nan] * 15,
                          pair[0]["amount"] / 100 if has_pair else np.nan))
-        forecasts = predict("boatrace", [x[0] for x in work])
-    return [(day, p["pre"], *x[1:]) for x, p in zip(work, forecasts, strict=True) if p]
+        scored = [(x, p["pre"]) for x, p in zip(work, predict("boatrace", [x[0] for x in work]), strict=True) if p]
+        work, forecasts = zip(*scored)
+        if (Path(folder) / "boatrace/data/refine_params.json").exists():  # published since 2026-12-29
+            from export_board import corrected
+            refined = corrected(program, [x[0] for x in work], forecasts)
+            print(f"{day}: {len(work)} races, {'with' if refined else 'WITHOUT'} the daily correction", flush=True)
+            forecasts = refined or forecasts
+    return [(day, p, *x[1:]) for x, p in zip(work, forecasts, strict=True)]
 
 
 def pooled(exponents, p, odds):
@@ -133,9 +148,10 @@ def check(title, p, odds, won, payout, days, top, likely, published):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("days", nargs="+")
+    parser.add_argument("--overlay", type=lambda path: Path(path).resolve())
     args = parser.parse_args()
     with ProcessPoolExecutor(4, mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1) as pool:
-        races = [race for rows in pool.map(collect, args.days) for race in rows]
+        races = [race for rows in pool.map(partial(collect, overlay=args.overlay), args.days) for race in rows]
     days, p, odds, won, payout, odds2, payout2 = (np.array(x) for x in zip(*races))
     source = (ROOT / "boatrace/live-odds.mjs").read_text(encoding="utf-8")
     prob, share, share2 = (json.loads(re.search(rf"const {name} = (\[.*?\]);", source)[1])

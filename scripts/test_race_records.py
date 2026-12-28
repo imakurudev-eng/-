@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import race_records
 from race_records import (boat_cancelled, boat_outcomes, grade, grade_blend, has_unsettled, instant, make_forecast, number_one,
                           public_bytes, qualifies, settle, settle_day, tally)
 
@@ -70,6 +71,37 @@ class ForecastRecordsTest(unittest.TestCase):
                                              "odds_at": blend["odds_at"]})
         self.assertEqual(both, plain)
         self.assertEqual(record({**v3, "blend": {**blend, "win": [.6] * 5}}), plain)
+
+    def test_a_board_with_the_daily_correction_is_marked_as_such(self):
+        day, before = "2026-12-29", "2026-12-28"
+        entries = [[i, 4000 + i, "選手", "B1", 10 + i, 30.0, 20 + i, 30.0, "", 5.0, 30.0, 5.0, 30.0] for i in range(1, 7)]
+        codes = ["-".join(map(str, order)) for order in permutations(range(1, 7), 3)]
+        row = {"venue": "01", "number": 1, "ids": [e[1] for e in entries], "win": [.5, .1, .1, .1, .1, .1],
+               "top": [[code, .02] for code in codes[:15]]}
+        board = {"date": day, "fetched_at": before + "T20:00:00Z", "generated_at": before + "T20:01:00Z",
+                 "model_sha256": "m", "model_as_of": before, "features_as_of": before, "races": [row]}
+        files = {
+            "today_races": {"date": day, "fetched_at": board["fetched_at"], "venues": {"01": [[1, "20:00", "", entries, ""]]}},
+            "boatrace_data": {"meta": {"to": before}, "racers": [[e[1]] for e in entries]},
+            "local_affinity": {"_as_of": before}, "local_course_counts": {"as_of": before}, "racer_features": {"as_of": before},
+        }
+        checked = []
+
+        def pages(app, names, reasons):
+            checked.append(names)
+            return {"data/model_params.json": "m"}
+
+        for refine in ("c" * 64, None):
+            files["program_scores"] = {**board, "refine_sha256": refine}
+            with patch.object(race_records, "read_app", lambda app, name: files[name]), \
+                 patch.object(race_records, "verified_files", pages), \
+                 patch.object(race_records, "iso_now", lambda: day + "T01:00:00+00:00"):
+                *_, forecasts, targets = race_records.capture_boat(day)
+            self.assertEqual(targets, ["01-1"])
+            self.assertEqual(forecasts["01-1"].get("refine"), refine)
+            self.assertEqual(forecasts["01-1"]["top15"], row["top"])
+        for name in ("data/refine_params.json", "data/form_state.json", "refine.mjs"):
+            self.assertIn(name, checked[0])
 
     def test_returns_and_missing_are_distinct(self):
         hit = grade(self.forecast, self.outcome)

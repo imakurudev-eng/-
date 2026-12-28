@@ -455,8 +455,11 @@ export function normalizeOfficialToday(officialToday) {
     const jcd = padJcd(rawJcd);
     const list = [];
     for (const item of races || []) {
-      const [rno, deadline, title, rawBoats, header] = item;
+      const [rno, deadline, title, rawBoats, header, details] = item;
       if (!Array.isArray(rawBoats) || rawBoats.length !== 6) continue;
+      // Open API card fields saved with the card (export_board.py). The published list is computed with them as well.
+      const saved = details?.b?.length === 6 ? details : null;
+      const field = (i, at) => finiteOrNull(saved?.b[i][at]);
       const boats = rawBoats.map((b, i) => ({
         frame: b[0] ?? i + 1,
         course: b[0] ?? i + 1,
@@ -464,26 +467,26 @@ export function normalizeOfficialToday(officialToday) {
         name: b[2],
         grade: b[3] || "—",
         branch: "",
-        age: null,
-        weight: null,
+        age: field(i, 0),
+        weight: field(i, 1),
         bAge: finiteOrNull(b[13]),
         bWeight: finiteOrNull(b[14]),
         weightAdj: null,
-        flying: null,
-        late: null,
-        avgSt: null,
+        flying: field(i, 2),
+        late: field(i, 3),
+        avgSt: field(i, 4),
         natWr: finiteOrNull(b[9]),
         natTop2: finiteOrNull(b[10]),
-        natTop3: null,
+        natTop3: field(i, 5),
         locWr: finiteOrNull(b[11]),
         locTop2: finiteOrNull(b[12]),
-        locTop3: null,
+        locTop3: field(i, 6),
         motorNo: finiteOrNull(b[4]),
         motor: finiteOrNull(b[5]),
-        motorTop3: null,
+        motorTop3: field(i, 7),
         hullNo: finiteOrNull(b[6]),
         hullRate: finiteOrNull(b[7]),
-        hullTop3: null,
+        hullTop3: field(i, 8),
         series: b[8] || "",
         previewCourse: null,
         previewExh: null,
@@ -498,12 +501,13 @@ export function normalizeOfficialToday(officialToday) {
         rno,
         deadline: deadline || null,
         title: title || "",
-        subtitle: raceHeader,
+        subtitle: saved?.sub || raceHeader,
         header: raceHeader,
-        hasOpenApiProgram: false,
+        hasOpenApiProgram: Boolean(saved),
         dayLabel: "",
-        gradeLabel: "",
-        modelGrade: "",
+        gradeNumber: finiteOrNull(saved?.g),
+        gradeLabel: saved ? GRADE_LABEL[saved.g] || "一般" : "",
+        modelGrade: saved ? modelGradeFromOpenApi(saved.g, title) : "",
         boats,
         preview: null,
         result: null,

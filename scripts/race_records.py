@@ -152,6 +152,8 @@ def make_forecast(day, venue, number, ids, rid, data, evidence, seen, official):
     }
     if data.get("missing_history"):
         forecast["missing_history"] = data["missing_history"]
+    if data.get("refine"):
+        forecast["refine"] = data["refine"]
     if rid:
         forecast["weight_source"] = data["weight_source"]
         forecast["feed_unavailable"] = data["feed_unavailable"]
@@ -189,7 +191,7 @@ def capture_boat(day, reasons=None):
     targets = list(reasons)
     names = ["data/today_races.json", "data/program_scores.json", "data/model_params.json",
              "data/boatrace_data.json", "data/local_affinity.json", "data/local_course_counts.json",
-             "data/racer_features.json", "race-model.mjs"]
+             "data/racer_features.json", "data/refine_params.json", "data/form_state.json", "race-model.mjs", "refine.mjs"]
     hashes = verified_files("boatrace", names, reasons)
     seen = iso_now()
     if not hashes:
@@ -220,7 +222,8 @@ def capture_boat(day, reasons=None):
             or len(set(row["ids"])) != 6 or [i for _, i in ids] != row["ids"]):
             reasons[key] = "invalid_card"
             continue
-        data = {**row, "time": card[1], "deadline": card[1], "stamp": program["fetched_at"], "mode": "pre"}
+        data = {**row, "time": card[1], "deadline": card[1], "stamp": program["fetched_at"], "mode": "pre",
+                "refine": board.get("refine_sha256")}
         forecast = make_forecast(day, venue, number, ids, None, data, card, seen, True)
         if forecast:
             forecasts[key] = forecast

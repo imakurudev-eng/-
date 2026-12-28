@@ -417,6 +417,20 @@ process.stdout.write(JSON.stringify({ appTri, shadowTri }));
                     # Backward compatibility: v6 B-only predictions must be identical on old 13-col and new 15-col B files
                     self.assertLess(float(np.max(np.abs(v6_old_pre - tri_pre))), 1e-12)
 
+    def test_the_saved_card_fields_replace_an_unreachable_api(self):
+        """Without the API the page computes the same forecast as the published list (export_board.py)."""
+        _, p_rec = self._make_openapi(6)
+        details = {"g": p_rec["g"], "sub": p_rec["sub"], "b": [b[2:11] for b in p_rec["b"]]}
+        card = {**details, "cl": self.clock, "pv": None,
+                "b": [[*b[:11], None, None, None, None, None, 0, 0] for b in p_rec["b"]]}
+        for path, model in (("boatrace/data/model_params.json", self.v6), ("scripts/shadow/v7-model.json", self.v7)):
+            saved = json.loads(json.dumps(self.new_today))
+            bare = self._assert_all_paths_match(path, model, saved, None, None, "B only")
+            race = saved["venues"][self.venue][0]
+            race[4:] = [race[4] if len(race) > 4 else "", details]
+            found = self._assert_all_paths_match(path, model, saved, None, card, "saved fields")
+            self.assertGreater(float(np.max(np.abs(found - bare))), 1e-3)
+
 
 if __name__ == "__main__":
     unittest.main()
