@@ -280,6 +280,89 @@ class Checks:
         assert page.locator("details.ev-form-block[open] .ev-ticket-row").count(), "the odds check closed the opened block"
         return page, errors
 
+    def jra_order_of_the_tickets(self):
+        """The likeliest tickets come first, also for the stakes. One tap sorts by EV, which does not change the odds."""
+        page, remote, errors, _, day, venue, race = self.jra()
+        self.jra_odds(remote, day, venue, race)
+        page.goto(self.url + "jra/#race")
+        self.pick_jra(page, venue, race)
+        heading, meta = page.locator("#ev-formation-heading"), page.locator("#jra-alloc-summary-meta")
+        page.click('[data-ev-mode="list"]')
+        tickets = page.locator("#jra-ev-body .ev-rank-card")
+        until(page, lambda: tickets.count() == 60, "the list of tickets is missing", 4)
+
+        def numbers(label):
+            return [float(re.search(label + r" ([\d.]+)", text)[1]) for text in tickets.all_text_contents()]
+
+        assert numbers("確率") == sorted(numbers("確率"), reverse=True), "the likeliest ticket is not first"
+        assert "的中確率の上位60点" in heading.inner_text() and "的中確率の上位10点" in meta.text_content(), meta.text_content()
+        page.click('[data-ev-order="ev"]')
+        assert numbers("EV") == sorted(numbers("EV"), reverse=True), "the highest EV is not first"
+        assert "期待値の上位60点" in heading.inner_text() and "期待値の上位10点" in meta.text_content(), meta.text_content()
+        page.click('[data-ev-mode="wide"]')
+        assert not page.locator("#jra-ev-order").is_visible(), "ワイド has one order only"
+        page.click('[data-ev-mode="list"]')
+        assert page.locator('[data-ev-order="ev"]').get_attribute("aria-pressed") == "true", "the choice is lost"
+        return page, errors
+
+    def jra_place_board_follows_the_day(self):
+        """割安な複勝: a bet comes with the odds of its race, closes on time and is settled by the result."""
+        page, remote, errors, data, day, venue, race = self.jra()
+        now = self.jra_day()[-1]
+        remote.pinned["odds.json"] = {"date": day, "updated_at": None, "races": {}}
+        page.goto(self.url + "jra/#race")
+        other = next(v for v in data["days"][day] if v != venue)
+        self.pick_jra(page, other, data["days"][day][other][0])
+        status, rows = page.locator("#place-board-status"), page.locator("#place-board-rows button")
+        page.locator("#place-board > summary").click()
+        until(page, lambda: "次の確認は" in status.inner_text(), "the next look is not announced", 4)
+        settle(page)
+        assert not rows.count()
+
+        # All horses have the same win odds, but the place odds of the first are far better.
+        self.jra_odds(remote, day, venue, race)
+        horses = race["horses"]
+        remote.pinned["odds.json"]["races"][race["rid"]]["win_place"] = {
+            "odds_updated": "10:00", "paid": 3, "win": [100] * len(horses), "place": [70, 90] + [20, 30] * (len(horses) - 1)}
+        before = remote.polls("jra-odds")
+        page.clock.run_for(6_000)
+        until(page, lambda: rows.count() == 1, "the bet did not arrive with the odds", 4)
+        assert remote.polls("jra-odds") == before + 1, "one look takes more than one call"
+        row = rows.first
+        text = row.text_content()
+        assert "受付中" in text and horses[0]["name"] in text and f"{race['rno']}R" in text, text
+        assert "受付中 1点" in page.locator("#place-board-date").inner_text()
+
+        page.clock.run_for(4 * 60_000)
+        until(page, lambda: "結果待ち" in row.text_content(), "a bet after the close is still offered", 4)
+        fetched = now + timedelta(minutes=12)
+        compact = day.replace("-", "")
+        remote.pinned["results.json"] = {"date": day, "races": {race["rid"]: {
+            "venue": venue, "number": race["rno"], "fetched_at": fetched.isoformat(),
+            "result": {"result_cname": f"pw01sde10{venue}{race['rid'][:4]}{race['rid'][6:]}{compact}/00", "time": race["time"],
+                       "starters": [[h["u"], h["hid"]] for h in horses],
+                       "podium": [{"fin": i + 1, "u": h["u"]} for i, h in enumerate(horses[:3])],
+                       "payouts": {"複勝": [{"c": str(h["u"]), "p": 760, "pop": 9} for h in horses[:3]]}}}}}
+        page.clock.run_for(10 * 60_000)
+        until(page, lambda: "的中 760円" in row.text_content(), "the result does not reach the bet", 4)
+        assert "1点・的中1点・回収率 760.0%" in page.locator("#place-board-totals").inner_text()
+
+        # On return after a while the board does not wait for the next race.
+        page.evaluate(HIDE, True)
+        page.clock.run_for(60_000)
+        before = remote.polls("jra-odds")
+        page.evaluate(HIDE, False)
+        until(page, lambda: remote.polls("jra-odds") == before + 1, "the board is not brought up to date on return", 4)
+        settle(page)
+
+        # The bet leads to its race, also from another day.
+        page.select_option("#today-date", data["dates"][0])
+        row.click()
+        page.wait_for_function("rid => harness.state.activeRace?.race?.rid === rid", arg=race["rid"])
+        assert page.locator("#today-date").input_value() == day and page.locator("#today-venue").input_value() == venue
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "the board is wider than the screen"
+        return page, errors
+
     def jra_unread_odds_are_not_called_missing(self):
         """The index lists the race, but its detail file cannot be downloaded."""
         day = self.jra_day()[1]

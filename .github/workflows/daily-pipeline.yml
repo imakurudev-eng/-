@@ -216,7 +216,7 @@ jobs:
         if: env.PHASE != 'snapshot'
         run: |
           for f in boatrace/*.js boatrace/*.mjs jra/*.js jra/*.mjs; do node --check "$f"; done
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs scripts/jra/test_market_blend.mjs
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs scripts/jra/test_market_blend.mjs scripts/jra/test_place_bets.mjs
           if [ "$PHASE" = evening ]; then
             python -m unittest discover -s scripts -p 'test_*.py'
             python -m unittest discover -s scripts/jra -p 'test_*.py'
@@ -349,7 +349,7 @@ jobs:
       - name: Verify and stage the existing site root
         run: |
           for f in boatrace/*.js boatrace/*.mjs jra/*.js jra/*.mjs; do node --check "$f"; done
-          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs scripts/jra/test_market_blend.mjs
+          node --test scripts/test_live_refresh.mjs scripts/test_boat_board.mjs scripts/test_boat_live_odds.mjs scripts/test_forecast_records.mjs scripts/jra/test_live_weights.mjs scripts/jra/test_live_odds.mjs scripts/jra/test_market_blend.mjs scripts/jra/test_place_bets.mjs
           python -m unittest discover -s scripts -p 'test_*.py'
           python -m unittest discover -s scripts/jra -p 'test_*.py'
           python -m unittest discover -s scripts/shadow -p 'test_*.py'

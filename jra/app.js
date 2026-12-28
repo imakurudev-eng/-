@@ -14,11 +14,12 @@ import {
   jraOddsScheduleInfo,
   rankTopEvTrifectas,
   rankWideEv,
-} from "./live-odds.mjs?v=20261228-1";
+} from "./live-odds.mjs?v=20261229-1";
 import {
   cardWeights, effectiveWeight, refreshMessage, jstDate, keepConfirmedWeights, officialCount, raceStart, updateWeights,
 } from "./live-weights.mjs?v=20261227-2";
 import { blendWin, marketForecast, marketOdds } from "./market-blend.mjs?v=20261227-2";
+import { nextPlaceLook, placeBets, placeTotal } from "./place-bets.mjs?v=20261229-1";
 import {
   COND_CODE,
   GRADE_ORD,
@@ -69,6 +70,7 @@ function ensureToday() {
     TODAY_RUNS = todayRuns;
     todayLoaded = true;
     initTodayRaceSelector();
+    renderPlaceBoard();
     if (appState.view === "race") flushView("race");
   });
 }
@@ -139,6 +141,7 @@ const appState = {
   secondaryAxis: "all",
   showWeightGrid: false,
   evLimit: 60,
+  evOrder: "prob",            // "prob": likeliest tickets first, "ev": highest EV first
   evOnlyPlus: false,
   evViewMode: "formation",
   allocBudget: 3000,
@@ -724,23 +727,142 @@ function renderJraCompareBoard() {
   }).join("")}</div>`;
 
   rowsEl.querySelectorAll(".jra-board-row").forEach(btn => {
-    btn.onclick = () => {
-      const jyo = btn.dataset.boardJyo;
-      const idx = Number(btn.dataset.boardIdx);
-      const races = TODAY?.days?.[day]?.[jyo] || [];
-      if (!races[idx]) return;
-      appState.activePresetKey = null;
-      appState.raceJyo = jyo;
-      appState.raceIdx = idx;
-      const venueSel = document.getElementById("today-venue");
-      if (venueSel && venueSel.value !== jyo) {
-        populateTodayVenues(false);
-      }
-      renderTodayRaceButtons(false);
-      loadRaceIntoSimulator(races[idx], day, jyo, false);
-      document.getElementById("today-race-summary")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    };
+    btn.onclick = () => openBoardRace(day, btn.dataset.boardJyo, Number(btn.dataset.boardIdx));
   });
+}
+
+function openBoardRace(day, jyo, idx) {
+  const race = TODAY?.days?.[day]?.[jyo]?.[idx];
+  if (!race) return;
+  appState.activePresetKey = null;
+  appState.raceJyo = jyo;
+  appState.raceIdx = idx;
+  const otherDay = appState.raceDate !== day;
+  if (otherDay) {
+    appState.raceDate = day;
+    document.getElementById("today-date").value = day;
+  }
+  if (otherDay || document.getElementById("today-venue")?.value !== jyo) populateTodayVenues(false);
+  renderTodayRaceButtons(false);
+  loadRaceIntoSimulator(race, day, jyo, false);
+  if (otherDay) renderJraCompareBoard();
+  document.getElementById("today-race-summary")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// 割安な複勝: place bets picked by the official win and place odds 4 minutes before the close (place-bets.mjs).
+let placeRecord = null;
+let placePollTimer = null;
+let placeRowsHtml = "";
+
+function clearPlacePoll() {
+  clearTimeout(placePollTimer);
+  placePollTimer = null;
+}
+
+function placeBetState(bet, now) {
+  if (bet.state === "hit") return ["is-up", `的中 ${bet.payout.toLocaleString("ja-JP")}円`];
+  if (bet.state === "miss") return ["is-down", "はずれ"];
+  if (bet.state === "refund") return ["", "取消・返還"];
+  return bet.closesAt > now ? ["is-open", `受付中 〜${bet.deadline}`] : ["", "結果待ち"];
+}
+
+function renderPlaceBoard() {
+  const details = document.getElementById("place-board");
+  const dateEl = document.getElementById("place-board-date");
+  const statusEl = document.getElementById("place-board-status");
+  const totalsEl = document.getElementById("place-board-totals");
+  const rowsEl = document.getElementById("place-board-rows");
+  if (!details || !rowsEl) return;
+  const day = jraOddsIndex?.date;
+  const venues = TODAY?.days?.[day];
+  // The names and results of an older day have left the racecards.
+  const board = placeBets(venues ? jraOddsIndex : null, venues);
+  const now = Date.now();
+  const bets = board.bets.map(b => ({ ...b, closesAt: Date.parse(`${day}T${b.deadline}:00+09:00`) }));
+  const waiting = b => b.state === "open" && b.closesAt > now;
+  // Bets that can still be made come first, then the latest race.
+  bets.sort((a, b) => waiting(b) - waiting(a) || (waiting(a) ? a.closesAt - b.closesAt : b.closesAt - a.closesAt));
+  const open = bets.filter(waiting).length;
+  dateEl.textContent = !board.races ? "" : open ? `受付中 ${open}点` : `${day.slice(5).replace("-", "/")} ${bets.length}点`;
+  if (!details.open) {
+    rowsEl.replaceChildren();
+    placeRowsHtml = "";
+    clearPlacePoll();
+    return;
+  }
+
+  const today = jstDate();
+  const wait = nextPlaceLook(jraOddsIndex, TODAY?.days?.[today], today, now);
+  const spoken = date => `${Number(date.slice(5, 7))}月${Number(date.slice(8))}日`;
+  const bits = [];
+  if (!jraOddsIndex) bits.push("締切4分前オッズの記録を読み込めていません。");
+  else if (board.races) {
+    bits.push(`${spoken(day)}は${board.races}レースで${bets.length}点${day === today ? "です" : "でした"}。`);
+    if (board.unread) bits.push(`単勝・複勝のオッズがそろわない${board.unread}レースは除いています。`);
+  } else if (venues) bits.push(`${spoken(day)}は単勝・複勝のオッズを保存していません。`);
+  if (wait !== null) bits.push(`${day === today ? "" : "今日の分は、"}締切の約4分前に1レースずつ増えます（次の確認は${jstClock(now + wait)}ごろ）。`);
+  else if (day !== today || !board.races) bits.push("次の開催日に、締切の約4分前から1レースずつ表示します。");
+  // This runs every minute. A screen reader reads the line again whenever it is replaced.
+  if (statusEl.textContent !== bits.join("")) statusEl.textContent = bits.join("");
+
+  const rate = t => `${t.bets}点・的中${t.hits}点・回収率 <strong>${(t.paid / t.bets).toFixed(1)}%</strong>`;
+  const total = placeTotal(placeRecord, board);
+  totalsEl.innerHTML = [
+    board.settled.bets ? `<span class="meta-chip">この日の結果 ${rate(board.settled)}</span>` : "",
+    total.bets > board.settled.bets ? `<span class="meta-chip">${total.from.slice(0, 4)}年${spoken(total.from)}からの${total.days}日 ${rate(total)}</span>` : "",
+  ].join("");
+
+  const html = bets.map(b => {
+    const idx = venues[b.venue]?.findIndex(r => r.rid === b.rid) ?? -1;
+    const [tone, state] = placeBetState(b, now);
+    return `
+      <button type="button" class="jra-board-row" data-place-jyo="${esc(b.venue)}" data-place-idx="${idx}"${idx < 0 ? " disabled" : ""}>
+        <div class="jra-board-place">
+          <div class="jra-board-place-top">
+            <strong>${esc(JYO_NAMES[b.venue] || b.venue)} ${b.number}R</strong>
+            <span class="place-state ${tone}">${state}</span>
+          </div>
+          <span class="jra-board-sub">${esc(b.start)}発走</span>
+        </div>
+        <div class="jra-board-fav">
+          <span class="waku-pill w${b.horse?.w || 1}">${b.u}</span>
+          <div class="jra-board-fav-text">
+            <span class="jra-board-fav-name">${esc(b.horse?.name || "")}</span>
+            <span class="jra-board-sub">複勝 ${b.low.toFixed(1)}〜${b.high.toFixed(1)}倍 · 単勝 ${b.win.toFixed(1)}倍</span>
+          </div>
+        </div>
+        <div class="jra-board-metrics">
+          <span class="jra-board-win">期待値 ${b.value.toFixed(2)}</span>
+          <span class="jra-board-meta">${b.places}着内 ${(b.chance * 100).toFixed(1)}%</span>
+        </div>
+      </button>`;
+  }).join("");
+  if (html !== placeRowsHtml) {
+    placeRowsHtml = html;
+    rowsEl.innerHTML = html ? `<div class="jra-board-list">${html}</div>` : "";
+    rowsEl.querySelectorAll("[data-place-idx]").forEach(btn => {
+      btn.onclick = () => openBoardRace(day, btn.dataset.placeJyo, Number(btn.dataset.placeIdx));
+    });
+  }
+
+  if (placePollTimer || wait === null || document.hidden || appState.view !== "race") return;
+  placePollTimer = setTimeout(async () => {
+    placePollTimer = null;
+    await fetchJraOddsIndexCached(true).catch(() => null);
+    renderPlaceBoard();
+  }, wait);
+}
+
+// Also on opening the board and on return to the page. The check of the race on display shares its request.
+async function refreshPlaceBoard() {
+  renderPlaceBoard();
+  if (!document.getElementById("place-board")?.open) return;
+  const [record] = await Promise.all([
+    placeRecord ?? fetchJsonPayload("place_record"),
+    fetchJraOddsIndexCached().catch(() => null),
+  ]);
+  placeRecord = record;
+  renderPlaceBoard();
 }
 
 function initTodayRaceSelector() {
@@ -916,7 +1038,10 @@ async function loadResults() {
 function applyResults(feed) {
   resultUnavailable = !feed?.revision;
   const changed = mergeResults(TODAY, feed, jstDate());
-  if (changed) clearJraBoardCache();
+  if (changed) {
+    clearJraBoardCache();
+    renderPlaceBoard();
+  }
   const ar = appState.activeRace;
   if (ar?.date === jstDate() && !ar.isPreset && appState.view === "race") {
     renderTodayRaceButtons(false);
@@ -1011,6 +1136,8 @@ async function fetchJraOddsIndexCached(force = false) {
       }
       jraOddsIndex = feed;
       jraOddsRevision = revision || null;
+      clearPlacePoll(); // The race it waited for may have come.
+      renderPlaceBoard();
     }
     return { feed: jraOddsIndex, revision: jraOddsRevision };
   }).finally(() => {
@@ -1102,6 +1229,13 @@ function formatTriProb(p) {
   return pct >= 0.01 ? `${pct.toFixed(2)}%` : `${pct.toFixed(3)}%`;
 }
 
+// Return in percent of the first 20, 40 and 60 tickets, equal stakes, on the final odds of 4,527 races from 2025-08-30
+// to 2026-12-20. "plus" is the list with EV >= 1.0 only. See docs/turfrate-market.md.
+const TRIFECTA_ORDERS = {
+  prob: { name: "的中確率", all: { 20: 69, 40: 73, 60: 71 }, plus: { 20: 76, 40: 76, 60: 75 } },
+  ev: { name: "期待値", all: { 20: 40, 40: 59, 60: 56 }, plus: { 20: 40, 40: 59, 60: 57 } },
+};
+
 function renderEvBlockDetailHtml(block, wakuByU) {
   const pillFor = u => `<span class="waku-pill ev-form-pill w${wakuByU.get(u) || 1}">${u}</span>`;
   return `<div class="ev-detail-grid">${block.tickets.map(item => {
@@ -1133,7 +1267,6 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   const statusEl = document.getElementById("jra-ev-odds-status");
   const badgeEl = document.getElementById("jra-ev-odds-badge");
   const headingEl = document.getElementById("ev-formation-heading");
-  const listTabEl = document.getElementById("jra-ev-list-tab");
   const summaryBarEl = document.getElementById("jra-ev-summary-bar");
   const copyBtn = document.getElementById("jra-ev-copy-btn");
   if (!card || !bodyEl) return;
@@ -1153,8 +1286,9 @@ function renderJraEvFormationCard(sim = lastJraSim) {
   const indexRow = activeJraOddsIndexRow(ar);
   const info = jraOddsScheduleInfo(ar, indexRow, autoMeta);
   const limit = appState.evLimit || 60;
-
   const wide = appState.evViewMode === "wide";
+  const order = appState.evOrder;
+  const orderName = wide ? "期待値" : TRIFECTA_ORDERS[order].name;
   const ranked = (wide ? rankWideEv : rankTopEvTrifectas)(sim.race.horses, sim.pred.trifecta, {
     autoOdds: autoMap,
     wideOdds: auto?.wide?.map,
@@ -1162,21 +1296,21 @@ function renderJraEvFormationCard(sim = lastJraSim) {
     scratched: autoMeta?.lateScratched || [],
     limit,
     onlyPlusEv: appState.evOnlyPlus,
+    order,
   });
   const official = Boolean(wide && auto?.wide);
-  const blocks = wide ? [] : buildExactFormations(ranked.items);
+  const blocks = wide ? [] : buildExactFormations(ranked.items, { order });
   const wakuByU = new Map(sim.race.horses.map(h => [h.u, h.w || 1]));
   // An automatic check redraws the same race. Keep the blocks the user has opened.
   const opened = new Set(lastEvFormationState?.race === sim.race
     ? [...bodyEl.querySelectorAll("details[open] .ev-form-notation")].map(el => el.textContent) : []);
-  lastEvFormationState = { blocks, ranked, wide, official, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
+  lastEvFormationState = { blocks, ranked, wide, official, orderName, race: sim.race, jyo: sim.jyo, date: ar.date, wakuByU };
 
   if (headingEl) {
-    headingEl.textContent = wide ? `ワイド 期待値ランキング（${official ? "公式" : "推定"}オッズ）` : `締切4分前オッズ 期待値フォーメーション（TOP${limit}）`;
+    headingEl.textContent = wide ? `ワイド 期待値ランキング（${official ? "公式" : "推定"}オッズ）` : `3連単 ${orderName}の上位${limit}点`;
   }
-  if (listTabEl) {
-    listTabEl.textContent = `EV順 ${limit}位`;
-  }
+  const orderEl = document.getElementById("jra-ev-order");
+  if (orderEl) orderEl.hidden = wide;
   if (badgeEl) {
     badgeEl.textContent = ranked.hasAuto && ranked.hasManual
       ? "4分前＋手入力"
@@ -1199,18 +1333,31 @@ function renderJraEvFormationCard(sim = lastJraSim) {
 
   if (summaryBarEl) {
     if (ranked.items.length > 0) {
-      const totalProb = ranked.items.reduce((s, it) => s + it.prob, 0);
-      const topEv = ranked.items[0].ev;
-      const avgEv = ranked.items.reduce((s, it) => s + it.ev, 0) / ranked.items.length;
-      summaryBarEl.innerHTML = `
-        ${wide
-          ? `<span class="meta-chip">ワイド <strong>${ranked.items.length}点</strong>（的中確率2%以上）</span>`
-          : `<span class="meta-chip">抽出 <strong>${ranked.items.length}点</strong> → 厳密 <strong>${blocks.length}組</strong>（余剰0点）</span>`}
-        <span class="meta-chip">最高EV <strong>${topEv.toFixed(2)}</strong> / 平均EV <strong>${avgEv.toFixed(2)}</strong></span>
-        ${wide ? `<span class="meta-chip">${official
+      const sum = key => ranked.items.reduce((total, it) => total + it[key], 0);
+      const topEv = Math.max(...ranked.items.map(it => it.ev));
+      const chips = [
+        wide
+          ? `ワイド <strong>${ranked.items.length}点</strong>（的中確率2%以上）`
+          : `抽出 <strong>${ranked.items.length}点</strong> → 厳密 <strong>${blocks.length}組</strong>（余剰0点）`,
+        `最高EV <strong>${topEv.toFixed(2)}</strong> / 平均EV <strong>${(sum("ev") / ranked.items.length).toFixed(2)}</strong>`,
+      ];
+      // The past returns were measured with this forecast (win odds included) and the official odds.
+      const measured = sim.pred.market?.odds && !ranked.hasManual;
+      if (wide) {
+        chips.push(official
           ? `公式オッズ${auto.wide.oddsUpdated ? ` ${esc(auto.wide.oddsUpdated)}現在` : ""}。EVは低いほうの倍率で計算`
-          : "オッズは3連単からの推定。実際とは3割ほどずれることがあります"}</span>
-        <span class="meta-chip">過去2,536レースでは、AIが人気より高く見た組を買っても回収率は約70%でした</span>` : `<span class="meta-chip">合計的中率 <strong>${(totalProb * 100).toFixed(2)}%</strong></span>`}`;
+          : "オッズは3連単からの推定。実際とは3割ほどずれることがあります",
+        measured && official
+          ? "過去の回収率 <strong>上位3点で約85%</strong>（10点で約81%、EV≥1.0の全部で約83%）"
+          : "過去2,536レースでは、AIが人気より高く見た組を買っても回収率は約70%でした");
+      } else {
+        chips.push(`合計的中率 <strong>${(sum("prob") * 100).toFixed(2)}%</strong>`);
+        const past = TRIFECTA_ORDERS[order];
+        const other = TRIFECTA_ORDERS[order === "ev" ? "prob" : "ev"];
+        const kind = appState.evOnlyPlus ? "plus" : "all";
+        if (measured) chips.push(`過去の回収率 <strong>約${past[kind][limit]}%</strong>（${other.name}順は約${other[kind][limit]}%）`);
+      }
+      summaryBarEl.innerHTML = chips.map(chip => `<span class="meta-chip">${chip}</span>`).join("");
       summaryBarEl.hidden = false;
     } else {
       summaryBarEl.hidden = true;
@@ -1332,7 +1479,7 @@ function renderJraAllocationPanel(st = lastEvFormationState) {
   if (metaEl) {
     const syn = alloc.syntheticOdds != null ? `合成 ${alloc.syntheticOdds.toFixed(2)}倍` : "";
     metaEl.textContent = alloc.selectedCount
-      ? `上位${alloc.selectedCount}点 · 予算${alloc.budget.toLocaleString("ja-JP")}円${syn ? " · " + syn : ""}`
+      ? `${st.orderName}の上位${alloc.selectedCount}点 · 予算${alloc.budget.toLocaleString("ja-JP")}円${syn ? " · " + syn : ""}`
       : "予算100円以上で試算";
   }
 
@@ -3214,8 +3361,10 @@ function switchView(viewName) {
     checkResults();
     refreshJraOdds({ force: false, silent: true });
     renderJraCompareBoard();
+    refreshPlaceBoard();
   } else {
     clearJraOddsPoll();
+    clearPlacePoll();
   }
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -3430,6 +3579,7 @@ async function refreshAllData() {
     if (todayRuns) TODAY_RUNS = todayRuns;
     todayLoaded = true;
     clearJraBoardCache();
+    renderPlaceBoard();
     hydrateCatalogMaps(DATA);
 
     refreshDataLabels();
@@ -3573,6 +3723,7 @@ async function init() {
 
     // Cross-race compare board wiring
     document.getElementById("compare")?.addEventListener("toggle", () => renderJraCompareBoard());
+    document.getElementById("place-board")?.addEventListener("toggle", refreshPlaceBoard);
     ["jra-board-sort", "jra-board-open", "jra-board-weights", "jra-board-graded"].forEach(id => {
       document.getElementById(id)?.addEventListener("change", () => renderJraCompareBoard());
     });
@@ -3614,14 +3765,16 @@ async function init() {
       }
     };
 
-    setInterval(() => { checkWeights(); checkResults(); }, 60000);
+    setInterval(() => { checkWeights(); checkResults(); renderPlaceBoard(); }, 60000);
     window.addEventListener("pageshow", e => {
       if (e.persisted) { checkWeights(true); checkResults(true); }
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         clearJraOddsPoll();
+        clearPlacePoll();
       } else {
+        refreshPlaceBoard();
         applyLatestWeights();
         checkWeights();
         checkResults();
@@ -3668,6 +3821,17 @@ async function init() {
         if (lastJraSim) renderJraEvFormationCard(lastJraSim);
       };
     });
+    document.querySelectorAll("[data-ev-order]").forEach(btn => {
+      btn.onclick = () => {
+        appState.evOrder = btn.dataset.evOrder === "ev" ? "ev" : "prob";
+        document.querySelectorAll("[data-ev-order]").forEach(b => {
+          const act = b === btn;
+          b.classList.toggle("is-active", act);
+          b.setAttribute("aria-pressed", String(act));
+        });
+        if (lastJraSim) renderJraEvFormationCard(lastJraSim);
+      };
+    });
     document.getElementById("jra-ev-plus-toggle")?.addEventListener("click", e => {
       appState.evOnlyPlus = !appState.evOnlyPlus;
       e.currentTarget.classList.toggle("is-active", appState.evOnlyPlus);
@@ -3689,7 +3853,7 @@ async function init() {
       const st = lastEvFormationState;
       if (!st?.ranked.items.length) return;
       const jyoName = JYO_NAMES[st.jyo] || st.jyo;
-      const title = `${st.date} ${jyoName}${st.race.rno}R 3連単EV TOP${appState.evLimit}${appState.evOnlyPlus ? " (EV≥1.0)" : ""}`;
+      const title = `${st.date} ${jyoName}${st.race.rno}R 3連単 ${st.orderName}の上位${appState.evLimit}点${appState.evOnlyPlus ? " (EV≥1.0)" : ""}`;
       const text = st.wide
         ? [`${st.date} ${jyoName}${st.race.rno}R ワイド 期待値順（${st.official ? "締切4分前の公式オッズ" : "オッズは3連単からの推定"}）`, ...st.ranked.items.map(t =>
           `${t.code} 期待値${t.ev.toFixed(2)} ${st.official ? `${formatDecimalOdds(t.odds)}〜${formatDecimalOdds(t.oddsMax)}` : `約${formatDecimalOdds(t.odds)}`}倍 確率${formatTriProb(t.prob)}`)].join("\n")
@@ -3766,7 +3930,7 @@ async function init() {
       if (!lastAllocResult?.alloc?.allocations?.length) return;
       const { alloc, st } = lastAllocResult;
       const jyoName = JYO_NAMES[st.jyo] || st.jyo;
-      const kind = st.wide ? "ワイド" : "3連単EV";
+      const kind = `${st.wide ? "ワイド" : "3連単"} ${st.orderName}の上位${alloc.selectedCount}点`;
       const title = `${st.date} ${jyoName}${st.race.rno}R ${kind} 資金配分`;
       const text = formatAllocationCopyMemo(alloc, { title, wide: st.wide });
       try {

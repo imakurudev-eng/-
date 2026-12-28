@@ -168,6 +168,11 @@ jobs:
           python scripts/jra/training_inputs.py .work/jra_history.sqlite --record
           python scripts/jra/fetch_jra.py --db .work/jra_history.sqlite --workers 3 --pause 0.25 racecard --keep-existing --output jra/data/today_races.json
           bash scripts/jra/jra_history_cache.sh pack
+      - name: Settle the place bets listed from the odds before the close
+        if: env.PHASE == 'evening' && steps.changes.outputs.train != 'false'
+        run: |
+          git fetch --quiet --shallow-since="$(date -d '14 days ago' +%F)" origin jra-odds:refs/remotes/origin/jra-odds &&
+            python scripts/jra/place_bets.py || echo '::warning::The record of the place bets was not updated.'
       - name: Preserve observations when the model inputs are unchanged
         if: steps.changes.outputs.train == 'false'
         run: bash scripts/jra/jra_history_cache.sh pack
@@ -260,7 +265,7 @@ jobs:
             fi
             git add jra/data/today_races.json jra/data/today_runs.json
           else
-            git add jra/data/{jra_data,model_params,model_eval,eval_history,training_state,today_races,today_runs}.json
+            git add jra/data/{jra_data,model_params,model_eval,eval_history,training_state,today_races,today_runs,place_record}.json
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Update JRA ${PHASE} data [skip ci]"

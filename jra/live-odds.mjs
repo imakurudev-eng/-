@@ -214,13 +214,13 @@ function decodeWide(wide, horses, scale) {
 }
 
 /**
- * Rank valid 3連単 combinations by EV = p * odds (manual odds override auto T-3m odds).
+ * Rank valid 3連単 combinations by EV = p * odds (manual odds override auto T-3m odds), or by p with `order: "prob"`.
  * Applies conditional renormalization ONLY when late-scratched horses remain in race.horses.
  */
 export function rankTopEvTrifectas(
   horses,
   trifecta,
-  { autoOdds = null, manualOdds = null, scratched = [], limit = 60, onlyPlusEv = false } = {},
+  { autoOdds = null, manualOdds = null, scratched = [], limit = 60, onlyPlusEv = false, order = "ev" } = {},
 ) {
   if (!Array.isArray(horses) || !Array.isArray(trifecta) || horses.length < 3 || trifecta.length === 0) {
     return { items: [], totalWithOdds: 0, plusCount: 0, hasAuto: false, hasManual: false, renormalized: false };
@@ -286,9 +286,12 @@ export function rankTopEvTrifectas(
     });
   }
 
-  ranked.sort(
-    (a, b) => (b.ev - a.ev) || (b.prob - a.prob) || (a.u1 - b.u1) || (a.u2 - b.u2) || (a.u3 - b.u3),
-  );
+  // The entries are in the order of probability already.
+  if (order !== "prob") {
+    ranked.sort(
+      (a, b) => (b.ev - a.ev) || (b.prob - a.prob) || (a.u1 - b.u1) || (a.u2 - b.u2) || (a.u3 - b.u3),
+    );
+  }
 
   let plusCount = 0;
   for (let i = 0; i < ranked.length; i++) {
@@ -598,8 +601,10 @@ function compressFixedFirst(a, byB) {
  * Guarantees:
  * - Disjointness: expand(block_i) ∩ expand(block_j) = ∅ for all i ≠ j
  * - Exactness:    ⋃ expand(block_i) = S (zero omissions, zero surplus)
+ *
+ * With `order: "prob"` the likeliest block and ticket come first, otherwise those with the highest EV.
  */
-export function buildExactFormations(items) {
+export function buildExactFormations(items, { order = "ev" } = {}) {
   if (!Array.isArray(items) || items.length === 0) return [];
 
   // Deduplicate defensively and index by canonical "a-b-c" key.
@@ -665,6 +670,7 @@ export function buildExactFormations(items) {
 
   // Enrich each block with stats, canonical JRA labels, and verify exact lossless invariant.
   const covered = new Set();
+  const byProb = order === "prob";
   const enriched = blocks.map(blk => {
     const triples = expandFormationBlock(blk.A, blk.B, blk.C);
     const tickets = [];
@@ -690,7 +696,7 @@ export function buildExactFormations(items) {
     }
 
     tickets.sort(
-      (x, y) => (y.ev - x.ev) || (y.prob - x.prob) || (x.u1 - y.u1) || (x.u2 - y.u2) || (x.u3 - y.u3),
+      (x, y) => (byProb ? 0 : y.ev - x.ev) || (y.prob - x.prob) || (x.u1 - y.u1) || (x.u2 - y.u2) || (x.u3 - y.u3),
     );
     const count = tickets.length;
     const compact = `${blk.A.join(".")}-${blk.B.join(".")}-${blk.C.join(".")}`;
@@ -718,7 +724,8 @@ export function buildExactFormations(items) {
 
   enriched.sort(
     (a, b) =>
-      (b.maxEv - a.maxEv)
+      (byProb ? b.totalProb - a.totalProb : 0)
+      || (b.maxEv - a.maxEv)
       || (b.avgEv - a.avgEv)
       || (b.totalProb - a.totalProb)
       || (a.first[0] - b.first[0])

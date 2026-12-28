@@ -69,7 +69,7 @@ function makeActiveRace(horses, overrides = {}) {
   };
 }
 
-function assertLosslessFormationInvariant(inputItems, blocks) {
+function assertLosslessFormationInvariant(inputItems, blocks, order = "ev") {
   const expectedKeys = new Set(inputItems.map(it => `${it.u1}-${it.u2}-${it.u3}`));
   const seenKeys = new Set();
   let totalCount = 0;
@@ -113,7 +113,9 @@ function assertLosslessFormationInvariant(inputItems, blocks) {
     assert.ok(Math.abs(b.avgEv - avgEv) < 1e-12);
     assert.ok(Math.abs(b.totalProb - totalProb) < 1e-12);
 
-    if (idx > 0) {
+    if (idx > 0 && order === "prob") {
+      assert.ok(blocks[idx - 1].totalProb >= b.totalProb, "Blocks not sorted by totalProb desc");
+    } else if (idx > 0) {
       const prev = blocks[idx - 1];
       assert.ok(
         prev.maxEv > b.maxEv - 1e-12
@@ -199,6 +201,12 @@ test("rankTopEvTrifectas sorts by EV, supports manual override, EV>=1 filter, an
       ["2-12-10", "auto"],   // EV 1.00, prob 0.10
     ],
   );
+
+  // The same tickets by probability, whatever their EV
+  const likely = rankTopEvTrifectas(horses, trifecta, { autoOdds, manualOdds, limit: 4, order: "prob" });
+  assert.deepEqual(likely.items.map(x => x.code), ["2-10-12", "10-2-12", "2-10-18", "12-2-10"]);
+  assert.deepEqual(likely.items.map(x => x.probRank), [1, 2, 3, 4]);
+  assert.deepEqual([likely.totalWithOdds, likely.plusCount], [5, 5]);
 
   // EV >= 1.0 filter with lower odds
   const autoLow = new Map([["2-10-12", 5.0], ["10-2-12", 3.0]]);
@@ -372,6 +380,16 @@ test("end-to-end TURFRATE v3 18-horse race produces exact lossless EV Top 60 for
     assert.equal(ranked.items.length, Math.min(limit, pred.trifecta.length));
     const blocks = buildExactFormations(ranked.items);
     assertLosslessFormationInvariant(ranked.items, blocks);
+
+    // The page shows the likeliest tickets first. The order of the blocks follows, their content does not change.
+    const likely = rankTopEvTrifectas(race.horses, pred.trifecta, { autoOdds, limit, order: "prob" });
+    const top = pred.trifecta.map(r => r[3]).sort((a, b) => b - a).slice(0, limit);
+    assert.deepEqual(likely.items.map(it => it.prob), top);
+    const byProb = buildExactFormations(likely.items, { order: "prob" });
+    assertLosslessFormationInvariant(likely.items, byProb, "prob");
+    for (const { tickets } of byProb) assert.deepEqual(tickets, tickets.slice().sort((a, b) => b.prob - a.prob));
+    const compact = list => list.map(b => b.compact).sort();
+    assert.deepEqual(compact(byProb), compact(buildExactFormations(likely.items)));
   }
 });
 

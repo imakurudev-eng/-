@@ -7,7 +7,8 @@
   <link rel="modulepreload" href="./live-weights.mjs?v=20261227-2" />
   <link rel="modulepreload" href="./market-blend.mjs?v=20261227-2" />
   <link rel="modulepreload" href="./public-version.mjs?v=1" />
-  <link rel="modulepreload" href="./live-odds.mjs?v=20261228-1" />
+  <link rel="modulepreload" href="./live-odds.mjs?v=20261229-1" />
+  <link rel="modulepreload" href="./place-bets.mjs?v=20261229-1" />
   <link rel="preload" href="./data/jra_data.json" as="fetch" crossorigin />
   <link rel="modulepreload" href="./ticket-index.mjs?v=20261219-3" />
   <link rel="preload" href="./data/model_params.json" as="fetch" crossorigin />
@@ -25,7 +26,7 @@
     <link rel="stylesheet" href="./fonts/jetbrains-mono/index.css" />
     <link rel="stylesheet" href="./fonts/plus-jakarta-sans/index.css" />
   </noscript>
-  <link rel="stylesheet" href="./style.css?v=20261227-3" />
+  <link rel="stylesheet" href="./style.css?v=20261229-1" />
 </head>
 <body>
   <header class="site-header">
@@ -303,6 +304,20 @@
           </div>
         </details>
 
+        <details id="place-board" class="card program-board">
+          <summary>
+            <span>割安な複勝（参考）</span>
+            <span id="place-board-date" class="num"></span>
+          </summary>
+          <div class="board-content">
+            <p class="board-status" id="place-board-status" role="status">締切4分前オッズの記録を読み込み中…</p>
+            <div id="place-board-totals" class="ev-form-summary-bar num"></div>
+            <div id="place-board-rows" class="num"></div>
+            <p class="board-note">単勝オッズから3着（7頭以下は2着）までに入る確率を求め、複勝オッズがそれに見合う馬を選びます。AIの予想は使いません。載せる条件は、期待値（確率 × 予想の払戻）が1以上で、単勝20倍未満です。</p>
+            <p class="board-note">過去5,333レースを確定オッズで試すと、1日に約11点、的中50%、回収率98%でした（誤差の範囲は92〜105%）。1番人気の複勝は85%です。締切4分前のオッズで選ぶと、89〜97%に下がる見込みです。100%を超えるとは確かめられていないため、参考として見てください。</p>
+          </div>
+        </details>
+
         <section id="today-races" class="card card-pad today-races" aria-labelledby="today-race-heading">
           <div class="section-heading">
             <div>
@@ -362,7 +377,7 @@
         <section id="race-ev-formation-card" class="card card-pad ev-formation-card" aria-labelledby="ev-formation-heading" hidden>
           <div class="ev-form-head">
             <div style="min-width:0;flex:1 1 240px;">
-              <h2 id="ev-formation-heading">締切4分前オッズ 期待値フォーメーション（TOP60）</h2>
+              <h2 id="ev-formation-heading">3連単 的中確率の上位60点</h2>
               <p id="jra-ev-odds-status" class="section-sub num ev-form-status-line"></p>
             </div>
             <div class="ev-form-status-actions">
@@ -375,6 +390,10 @@
 
           <div class="ev-form-controls">
             <div class="ev-form-control-group">
+              <div id="jra-ev-order" class="seg-tabs" role="group" aria-label="並び順">
+                <button type="button" class="seg-btn is-active" data-ev-order="prob" aria-pressed="true">的中確率順</button>
+                <button type="button" class="seg-btn" data-ev-order="ev" aria-pressed="false">期待値順</button>
+              </div>
               <div class="seg-tabs" role="group" aria-label="抽出上限">
                 <button type="button" class="seg-btn" data-ev-limit="20" aria-pressed="false">TOP20</button>
                 <button type="button" class="seg-btn" data-ev-limit="40" aria-pressed="false">TOP40</button>
@@ -386,7 +405,7 @@
             <div class="ev-form-control-group">
               <div class="seg-tabs" role="tablist" aria-label="期待値表示形式">
                 <button type="button" class="seg-btn is-active" role="tab" aria-selected="true" aria-controls="jra-ev-body" data-ev-mode="formation" style="white-space:nowrap">フォーメーション</button>
-                <button type="button" id="jra-ev-list-tab" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="list" style="white-space:nowrap">EV順 60位</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="list" style="white-space:nowrap">1点ずつ</button>
                 <button type="button" class="seg-btn" role="tab" aria-selected="false" aria-controls="jra-ev-body" data-ev-mode="wide" style="white-space:nowrap">ワイド</button>
               </div>
               <button type="button" id="jra-ev-copy-btn" class="ev-copy-btn" disabled>投票メモコピー</button>
@@ -431,6 +450,7 @@
             </div>
           </details>
           <p class="ev-formation-note">※ モデル予測確率 × 締切約4分前オッズによる参考期待値であり、最終確定オッズ・的中・回収を保証するものではありません。取得した締切4分前3連単・ワイドオッズは予測特徴量に一切使用していません（余剰・重複0点の厳密フォーメーション変換）。「ワイド」は公式のワイドオッズを使い、取れなかったレースだけ3連単オッズからの推定になります（「推定」と表示）。買う前に実際のオッズを確認してください。</p>
+          <p class="ev-formation-note">「過去の回収率」は、2026年12月20日までのレース（3連単は2025年8月30日からの4,527、ワイドは2026年4月からの2,536）を確定オッズで計算し、同じ金額ずつ買ったときの値です。資金配分の初めの設定（上位10点・払戻均等）では、的中確率順が約68%、期待値順が約47%でした。</p>
         </section>
 
         <section id="race-tactics-panel" class="card card-pad race-insights-panel" aria-label="展開・ペース・波乱警戒ポイント" hidden></section>
@@ -613,6 +633,6 @@
 
   <button type="button" id="scroll-top-btn" class="scroll-top-btn" aria-label="ページ先頭へ戻る" title="先頭へ戻る" hidden>↑</button>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script type="module" src="./app.js?v=20261228-2"></script>
+  <script type="module" src="./app.js?v=20261229-1"></script>
 </body>
 </html>

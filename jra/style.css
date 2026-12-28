@@ -3051,6 +3051,27 @@ button, input, select {
   font-size: 11px;
   color: var(--ink-2);
 }
+/* 割安な複勝 (#place-board): result or closing time of a bet beside its race */
+.place-state {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.place-state.is-open {
+  color: var(--teal);
+}
+#place-board > summary {
+  word-break: keep-all; /* Breaks before （参考）, not inside a word. */
+}
+#place-board-date {
+  white-space: nowrap;
+}
+#place-board-totals {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+#place-board .jra-board-row {
+  grid-auto-flow: row dense; /* On a phone the value stands beside the race, above the horse. */
+}
 .race-share-btn {
   display: inline-flex;
   align-items: center;
