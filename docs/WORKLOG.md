@@ -2,9 +2,9 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-28 17:16 JST 時点）
+## 現在の本番状態（2026-12-28 17:21 JST 時点）
 
-- **最新 `main` ベース**: `c0cb635`＋A/B/C一括改善（BOATRATE 6艇表直前ミニ情報・資金配分設定永続化・CI回帰ガード追加、公開予想実績の日別推移＆会場別サマリー、JRA `today_runs.json` 分離による 500 KiB 上限対策、`train_jra.py` 昇格ゲートの発走15分前締切フォールバック、全 GitHub Actions の Node 24 移行。現行本番モデル・予測式・v7固定ファイル・ルート `index.html`・`eva/`・`race-records` 過去記録は無変更）
+- **最新 `main` ベース**: `4d09ca4`＋`AGENTS.md` 追記（CSS Grid 横スクロール表の `min-width: 0; max-width: 100%`・`#race-table-wrap` の `content-visibility: auto` 注意事項・マルチチェックアウトでの `actions/checkout@v5` 維持を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
@@ -45,6 +45,12 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-28 17:21 JST | Gemini | ベース `4d09ca4` | CSS Grid 横スクロール・`#race-table-wrap`・`actions/checkout@v5` の注意事項を `AGENTS.md` に追記
+- **担当範囲**: 利用者の承認により、今回の実装・検証で判明した3点（CSS Grid 配下の横スクロール表での `min-width: 0; max-width: 100%` 必須、`#race-table-wrap` の `content-visibility: auto` における `textContent` 参照、マルチチェックアウト構成での `actions/checkout@v5` 維持）を `AGENTS.md` へ追記。コード・モデル・配信データは無変更。
+- **主な変更ファイル**: `AGENTS.md`、`docs/WORKLOG.md`
+- **検証結果**: `AGENTS.md` サイズ確認（< 24,000 B 上限）、`python3 scripts/check_web_size.py` 合格、`git diff` で対象外ファイルへの差分ゼロを確認。
+- **次担当への引き継ぎ・注意点**: なし。
 
 ### 2026-12-28 17:16 JST | Gemini | ベース `c0cb635` | A/B/C一括導入（BOATRATE 6艇直前ミニ情報＆設定保存＆CIガード / 予想実績の日別推移＆会場サマリー / JRA `today_runs.json` 分離・昇格締切フォールバック・Actions Node 24移行）
 - **担当範囲**: 利用者の指示（「全部実装したら処理の重さなど問題ないか検討し問題なければ公開」）に基づき、処理負荷・配信サイズ・メモリへの影響を事前評価した上で A・B・C の全項目を実装・検証。現行本番モデル（BOATRATE v6 / TURFRATE v3）・予測計算式・v7固定ファイル（`capture.py` / `v7-protocol.json` / `v7-model.json`）・ルート `index.html`・`eva/`・`race-records` 過去記録は一切無変更。

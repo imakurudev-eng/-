@@ -18,6 +18,8 @@
   - `scripts/shadow/capture.py` (`PINS`、`boatrace/frozen/race-model-v6.mjs`、`jra/frozen/race-model-v3.mjs`)
   - `scripts/shadow/v7-protocol.json`（試験期間 `2026-12-22`〜`2027-01-20` JST 開始後は変更禁止）
 - `scripts/requirements.txt` を導入しない軽量ワークフロー（`boat-odds.yml` / `jra-odds.yml` / `jra-weights.yml` / `jra-results.yml` / `race-records.yml` 等）から呼ぶスクリプト・テストは Python 標準ライブラリのみで完結させ、`numpy` 等への推移的 import を入れない（変更時は `numpy` 未導入環境で対象テストを実行して確認）。
+- GitHub Actions のマルチチェックアウト（`git -C` で配信ブランチへ push する構成）は認証配置互換のため `actions/checkout@v5`（Node 24）を維持し、挙動変更のある `v6` 以降へ検証なしで更新しない。
+- モバイル画面で CSS Grid 配下に横スクロール表（`overflow-x: auto`）を含むカード・`<details>` を配置する場合は、親グリッド項目に `min-width: 0; max-width: 100%` を指定して 320px/390px 幅の横はみ出しを防ぐ。
 
 ## 3. 最低限の回帰確認コマンド
 変更領域に応じて以下を実行し、結果を `docs/WORKLOG.md` に記録する。
@@ -39,7 +41,7 @@ python3 scripts/check_mobile_memory.py --site .work/pages-check --records .work/
 ```
 
 - ブラウザ検証スクリプト（`check_boat_browser.py` / `check_refresh_browser.py` / `check_mobile_memory.py`）は既定で `/usr/bin/chromium` を参照するため、`/usr/bin/google-chrome` 環境では `BOAT_CHROMIUM=/usr/bin/google-chrome` を指定して実行する。
-- Playwright E2E で `.race-results-grid` 配下（`content-visibility: auto`）の画面外要素を検証する際は `innerText` が空文字を返すため `textContent`（またはスクロール後）で参照し、60秒間隔ポーリング検証では `Date.now()` が固定される `page.clock.set_fixed_time()` ではなく `page.clock.install()` を使う。
+- Playwright E2E で `.race-results-grid`・`#race-table-wrap` 配下（`content-visibility: auto`）の画面外要素を検証する際は `innerText` が空文字を返すため `textContent`（またはスクロール後）で参照し、60秒間隔ポーリング検証では `Date.now()` が固定される `page.clock.set_fixed_time()` ではなく `page.clock.install()` を使う。
 
 ## 4. 主要ドキュメント
 - `docs/WORKLOG.md` — 最新の稼働状態・共同作業ログ・引き継ぎメモ
