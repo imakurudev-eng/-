@@ -1,8 +1,11 @@
 """Store payloads once and keep each independently timed observation."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 import zlib
+
+JST = timezone(timedelta(hours=9))
 
 OBSERVATIONS = """
 CREATE TABLE IF NOT EXISTS pre_race_snapshot_observations (
@@ -59,6 +62,30 @@ def observed_before(rows, cutoff, *, require_deadline=True):
         if fetched < cutoff and (not require_deadline or (declared and fetched < declared)):
             return value
     return None
+
+
+def scheduled_cutoff_utc(day, clock, *, minutes=15):
+    if not day or not clock or ":" not in str(clock):
+        return None
+    try:
+        h, m = map(int, str(clock).strip().split(":")[:2])
+        dt = datetime.fromisoformat(f"{day}T{h:02d}:{m:02d}:00").replace(tzinfo=JST) - timedelta(minutes=minutes)
+        return dt.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    except ValueError:
+        return None
+
+
+def observed_before_jra(rows, day, start_time=None, *, minutes=15):
+    """Use an explicit declared closing deadline when present; otherwise scheduled start minus `minutes`."""
+    deadline = min((t for _, t, _ in rows if t), default=None)
+    if deadline:
+        return observed_before(rows, deadline, require_deadline=True)
+    clock = start_time or next(
+        (val.get("scheduled") for _, _, val in rows if isinstance(val, dict) and val.get("scheduled")),
+        None,
+    )
+    cutoff = scheduled_cutoff_utc(day, clock, minutes=minutes)
+    return observed_before(rows, cutoff, require_deadline=False)
 
 
 def job_summary(title, message):

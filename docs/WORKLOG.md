@@ -2,17 +2,17 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-28 01:13 JST 時点）
+## 現在の本番状態（2026-12-28 17:16 JST 時点）
 
-- **最新 `main` ベース**: `31bf378`＋`AGENTS.md` 追記（ブラウザ検証の `BOAT_CHROMIUM` 指定と Playwright E2E の `content-visibility: auto`・`page.clock.install()` 注意事項を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）
+- **最新 `main` ベース**: `c0cb635`＋A/B/C一括改善（BOATRATE 6艇表直前ミニ情報・資金配分設定永続化・CI回帰ガード追加、公開予想実績の日別推移＆会場別サマリー、JRA `today_runs.json` 分離による 500 KiB 上限対策、`train_jra.py` 昇格ゲートの発走15分前締切フォールバック、全 GitHub Actions の Node 24 移行。現行本番モデル・予測式・v7固定ファイル・ルート `index.html`・`eva/`・`race-records` 過去記録は無変更）
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
   - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
   - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB。12/26 は不具合で0R、同日夜に修正し、12/27 は全24Rを取得。次の開催から、同じファイルの `wide` に公式ワイドオッズも入る）
   - `jra-weights` / `jra-results`（マージ安全な `push_json_feed` 化＋2枠リレー運用）
 - **稼働モデル**:
-  - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-26` / `rated_day: 2026-12-27`、gzip 302,063 B、`today_races.json`: `2026-12-27` 16場）
-  - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-26` 4,579R、`today_races.json`: `2026-12-27 16:17 JST`（12/26・12/27 の全48R））。レース画面に初めに出る勝率は「オッズ込み」（過去の市場の評価から学んだ点数と発走前の単勝オッズ。`docs/turfrate-market.md`）で、v3は「AIだけ」を押すと出る。予想実績の公式集計はv3のまま、同一レース並置比較セクション（`blend_compare`）を追加
+  - BOATRATE: **v6**（`as_of: 2026-12-06`、`racer_features.json`: `as_of: 2026-12-27` / `rated_day: 2026-12-28`、gzip 295.5 KiB、`today_races.json`: `2026-12-28`）
+  - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-27`、`today_races.json`: `169.4 KiB` gzip + `today_runs.json`: `14.0 KiB` gzip に分離済み（合算 `183.3 KiB`、分離前 `196.2 KiB` より `-12.9 KiB` 軽量化））。レース画面に初めに出る勝率は「オッズ込み」（過去の市場の評価から学んだ点数と発走前の単勝オッズ。`docs/turfrate-market.md`）で、v3は「AIだけ」を押すと出る。予想実績の公式集計はv3のまま、同一レース並置比較セクション（`blend_compare`）を追加
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**実施中**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
   - **BOATRATE 締切4分前オッズ収集**: `.github/workflows/boat-odds.yml`（`daily-pipeline.yml` 完了時の `workflow_run` 起動＋毎時バックアップ cron＋`window1→window2→window3` 最大15.6h連続リレー。3枠で最終レースまで終わらなければ `handover` が次の収集を起動、目標リード240秒・ウィンドウ270〜15秒、3連単120通り＋2連複15通りを取得。失敗時は45秒おきに5回まで試す）。2027-01-20 までは、同じジョブの中の `scripts/shadow/pace.py` が v7 の記録（`race-shadow.yml`）も20分おきに起動する。
@@ -21,14 +21,14 @@
   - **競馬の馬体重・確定結果のリアルタイム監視**: `.github/workflows/jra-weights.yml`（2枠×5.2hリレー、03:23〜18:23 JST cron）・`.github/workflows/jra-results.yml`（2枠×3.5hリレー、08:11〜19:11 JST cron）。いずれも `scripts/data_branch.py:push_json_feed` でリモートとマージしながら安全に配信する。
   - **画面のオッズ再確認（競艇・競馬共通）**: 締切235秒前に最初の確認、180秒前まで20秒ごと、締切90秒後まで45秒ごと（GitHub API の未認証上限は1時間60回）。
   - **競馬の予想実績の数え方**: 2026-12-25 に利用者の指示で変更。発走予定15分前までに終わった記録を、すべて「締切前の記録」として数える（JRAの発売締切は発走の1〜2分前。出馬表に締切は載らず、保存済みの 1,087 件すべてで空だった）。`race-records` の `official` / `reference` の印と過去の記録は変えていない。
-  - **競馬モデルの自動昇格（利用者の判断待ち）**: 昇格の判定（`scripts/jra/train_jra.py` の `observed_before`）も出馬表の締切を使う。締切が空のままでは比較に使えるレースが0Rで、昇格は一度も起きない（12/13・12/20 の判定も `0R < 150R` で保留）。保存した出馬表が判定の期間に入る 2027年2月末ごろから効いてくる。昇格の条件なので変えていない。発走時刻は履歴DBにあり、後からでもそろえられる。
+  - **競馬モデルの自動昇格ゲート**: 2026-12-28 に利用者承認のもと、`scripts/race_snapshots.py` の `observed_before_jra` へ移行し、`scripts/jra/train_jra.py` でも明示締切がない JRA 観測は「発走予定15分前（`race["start_time"]` または `payload["scheduled"]` − 15分）」を締切として判定するよう整合済み（明示締切がある場合は厳格判定を維持。現行本番 v3 は未変更、保存済み出馬表が `promo_cutoff` に入る 2027年2月末ごろから `>= 150R` かつ全統計ゲート達成時のみ昇格が機能する）。
   - **競馬の出馬表の一部公開**: 枠順の確定前は、そろった開催から順に公開する。金曜の朝は土曜の全レースと日曜のG1、土曜の昼に日曜の残りが出る。残り件数は `today_races.json` の `waiting`（日付ごと）と画面に出る。
   - **v7 のチェックポイント**: 12/23 の初回（run 51176311314）は `Late workflow receipt` で失敗。受領時刻の比べ方を直し、実際の記録で集計が最後まで通ることを手元で確認した。修正後の集計は、12/23 の手動実行（run 51346869557）で GitHub Actions 上でも最後まで通った。次の予約は 2027-01-02 01:31 JST 以降。
   - **v7 の期間中の集計**: 利用者の承認を得て、件数だけを出す修正を 2026-12-23 に `main` へ反映した。v6/v7 の成績比較は、期間が終わり最終日の結果がそろってから出る。次の集計からは、件数を実行の注釈（annotation）にも出す。`gh api repos/{owner}/{repo}/check-runs/{job_id}/annotations` で読める。
   - **v7 の LIVE の件数不足（対策を `main` へ反映済み、効果は未確認）**: 以前のペースだと約330R で、500R に届かない見込みだった。利用者の承認を得て、記録を20分おきにする変更を 2026-12-23 に反映した（下の作業履歴）。12/24 は時刻どおり20分おきに動いたが、番組表が未公開だったため 08:12〜08:52 の3回は記録が0件だった（同日に対策。下の作業履歴）。LIVE の1日の件数は引き続き確認する。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
-  - `a2070ba` 初回転送量削減（通常起動 517.1 KiB / `#compare` 604.2 KiB、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
+  - `a2070ba` 初回転送量削減（通常起動 514.6 KiB / `#compare` 597.2 KiB、目標 722 KiB 以下）と特徴量障害時の原子的な旧世代保持・自動フォールバック
 
 ---
 
@@ -45,6 +45,29 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-28 17:16 JST | Gemini | ベース `c0cb635` | A/B/C一括導入（BOATRATE 6艇直前ミニ情報＆設定保存＆CIガード / 予想実績の日別推移＆会場サマリー / JRA `today_runs.json` 分離・昇格締切フォールバック・Actions Node 24移行）
+- **担当範囲**: 利用者の指示（「全部実装したら処理の重さなど問題ないか検討し問題なければ公開」）に基づき、処理負荷・配信サイズ・メモリへの影響を事前評価した上で A・B・C の全項目を実装・検証。現行本番モデル（BOATRATE v6 / TURFRATE v3）・予測計算式・v7固定ファイル（`capture.py` / `v7-protocol.json` / `v7-model.json`）・ルート `index.html`・`eva/`・`race-records` 過去記録は一切無変更。
+- **主な変更ファイル**:
+  - **A（BOATRATE 直前UX＆CI回帰ガード）**: `boatrace/app.js`・`boatrace/style.css`・`boatrace/index.html`（`?v=20261228-1`）、`scripts/check_boat_browser.py`
+  - **B（公開予想実績の日別推移＆会場サマリー）**: `boatrace/forecast-records.html`・`boatrace/forecast-records.css`・`boatrace/forecast-records.mjs`（`?v=20261228-1`）、`scripts/test_forecast_records.mjs`
+  - **C-1（JRA `today_races.json` 500 KiB 対策）**: `scripts/jra/fetch_jra.py`、`jra/app.js`、`jra/index.html`（`?v=20261228-1`）、`jra/data/today_races.json`、`jra/data/today_runs.json`（新規）、`scripts/jra/test_racecards.py`、`.github/workflows/jra-pipeline.yml`
+  - **C-2（JRA 昇格ゲート締切フォールバック）**: `scripts/race_snapshots.py`（標準ライブラリ完結 `scheduled_cutoff_utc` / `observed_before_jra`）、`scripts/jra/train_jra.py`、`scripts/test_race_snapshots.py`
+  - **C-3（GitHub Actions Node 24 移行）**: `.github/workflows/*.yml`（9件）、`.github/actions/backfill-segment/action.yml`
+- **主な変更内容**:
+  - **A**: 6艇表（`#race-table-wrap`）の選手欄下段に取得済みの展示タイム・展示ST（F警告）・モーター2連率・F/L・チルト・部品/ペラ交換・当日既走をコンパクト1行（`.boat-mini-meta`）で表示（追加通信0B）。`#boat-stake-panel` の対象・配分方式・予算を `localStorage`（`boatrate:stake-prefs`）へ保存・復元。`scripts/check_boat_browser.py` に `.boat-mini-meta`・`#race-result-review` 順序・`#boat-stake-panel` 永続化＆閉鎖DOM解放・`#compare` フィルタ/バッジ＆閉鎖DOM解放・`.racer-jump-btn` の回帰検査を追加。
+  - **B**: `forecast-records.mjs` に `summarizeDailyTrend` / `summarizeDayByVenue` を追加。追加通信0Bで、初期閉鎖・閉鎖時DOM解放の折りたたみ日別推移パネル `#records-trend-panel`（日付クリックで詳細ジャンプ）と、選択日の開催場別サマリーチップ `#records-venue-summary`（クリックで会場フィルタ切替）を表示。CSS Grid のモバイル幅あふれを `min-width: 0; max-width: 100%` で防止。
+  - **C-1**: 凍結 `capture.py` が参照しない画面表示専用の近走データ `h["runs"]`（未参照の `mg`/`pop` も除外）を `jra/data/today_runs.json` へ分離（`today_races.json` が `196.2 → 169.4 KiB` gzip `-26.8 KiB`、`today_runs.json` は `14.0 KiB` gzip、合算 `183.3 KiB` で従来比 `-12.9 KiB` 軽量化、3場×3日 108R でも `500 KiB` 上限に対し余裕を確保）。`jra/app.js` は `today_runs.json` を並列任意取得し、404/未配置時は `h.runs` へ無エラーでフォールバック。レース当日の定期馬体重ポーリングでは `today_races.json` のみ再取得し `-26.8 KiB/回` 軽量化。
+  - **C-2**: `scripts/race_snapshots.py` に `observed_before_jra` を追加し、明示締切がない JRA 出馬表観測では発走予定15分前（`start_time` または `payload["scheduled"]` − 15分 JST→UTC）を締切として厳格判定（明示締切がある場合は従来どおり厳格優先）。
+  - **C-3**: 全10個の Actions 定義を Node 24 対応版（`checkout@v5` / `setup-python@v6` / `setup-node@v5` / `cache/{restore,save}@v5` / `upload-artifact@v6` / `configure-pages@v6` / `upload-pages-artifact@v5`）へ更新。
+- **検証結果**:
+  - 構文・YAML・サイズ: 全 `boatrace/*.{js,mjs}`・`jra/*.{js,mjs}` `node --check`、変更 Python `py_compile`、全10 `.github/**/*.yml` `YAML.load_file`、`check_web_size.py`（リポジトリ＆`.work/pages-check`）全件合格。
+  - 単体テスト: `PUBLIC_SITE=.work/pages-check node --test` **75/75** 合格（0 skip）、`numpy` 未導入の標準ライブラリ環境で軽量ワークフロー対象全12テストファイル全件合格、フル Python テスト `scripts/` **72/72**・`scripts/jra/` **82/82**・`scripts/shadow/` **46/46**（計 **200/200**）全件合格。
+  - 実データパリティ（`< 1e-9`）: BOATRATE v6 `4.44e-15`、BOATRATE v7 `4.44e-15`、TURFRATE v3 `4.99e-13`（30,270比較）合格。
+  - 実ブラウザ＆メモリ回帰: `check_boat_browser.py` 390px・320px 合格（通常 `514.6 KiB` / `#compare` `597.2 KiB` gzip `<= 722 KiB`・ヘッダ `105px`・全A/B/Cガード＆障害注入合格）、`check_refresh_browser.py` **31/31** 合格、`check_mobile_memory.py` 全5系統合格（`turfrate` 18頭 `5.316→6.706 MiB`・`10534→10538` ノード、`boat_odds` 180R `6.628→8.811 MiB`・`5926→5919` ノード、`records` 競艇 `2987→2988`・JRA `1022→1023` ノードで閉鎖DOM復帰）、専用 Playwright E2E（B 予想実績 390/320px × 明暗 × 競艇/JRA 8通り＋C-1 JRA `today_runs.json` 通常＆404フォールバック 4通り＝計 **12/12**）横はみ出しゼロ・エラー0件で合格。固定ファイル差分ゼロ確認済み。
+- **次担当への引き継ぎ・注意点**:
+  - `jra/data/today_runs.json` は `scripts/jra/fetch_jra.py` および `.github/workflows/jra-pipeline.yml` が `today_races.json` と対で更新・コミットする（`today_runs.json` が未配置でも `jra/app.js` は `h.runs` フォールバックで無エラー動作）。
+  - `actions/checkout@v5` は認証ファイル配置変更の入った `v6` を避けて既存 `git -C` マルチチェックアウト構成と完全互換の Node 24 版を採用している。
 
 ### 2026-12-28 01:13 JST | Gemini | ベース `31bf378` | ブラウザ回帰検証の注意事項を `AGENTS.md` に追記
 - **担当範囲**: 利用者の承認により、ブラウザ回帰・Playwright E2E 検証時のハマりどころ（`BOAT_CHROMIUM=/usr/bin/google-chrome` 指定、`.race-results-grid` の `content-visibility: auto` に伴う `textContent` 参照、定期ポーリング検証での `page.clock.install()` 使用）を `AGENTS.md` 第3節へ追記。コード・モデル・配信データは無変更。

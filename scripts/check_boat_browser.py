@@ -112,6 +112,12 @@ with sync_playwright() as pw:
         assert initial_bytes <= 722 * 1024, f"Initial transfer {initial_bytes / 1024:.1f} KiB exceeds 722 KiB target"
         assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in requests)
     assert not p.locator("#race-editor").get_attribute("open")
+    assert p.locator("#race-table-wrap .boat-mini-meta").count() == 6
+    meta_txt = p.locator("#race-table-wrap .boat-mini-meta").first.text_content() or ""
+    assert "展" in meta_txt and "ST" in meta_txt, meta_txt
+    assert p.locator("#race-result-review").evaluate(
+        "(n)=>n.compareDocumentPosition(document.getElementById('race-forecast-summary')) & 4"
+    )
     assert p.locator("#race-forecast-summary").evaluate(
         "(n)=>n.compareDocumentPosition(document.getElementById('race-editor')) & 4"
     )
@@ -283,6 +289,37 @@ with sync_playwright() as pw:
     assert not any(urlsplit(u).path.endswith(("boatrace_data.json", "racer_features.json")) for u in cmp_requests), \
         f"Unexpected full roster fetch on #compare today race: {cmp_requests}"
     assert not any(urlsplit(u).path.endswith(analytics_names) for u in cmp_requests)
+    # Stake planner: closed by default with empty DOM, opens cleanly, persists settings, and releases DOM on close.
+    assert not p_cmp.locator("#boat-stake-panel").get_attribute("open")
+    assert p_cmp.locator("#boat-stake-body").evaluate("n => n.childElementCount") == 0
+    p_cmp.locator("#boat-stake-panel > summary").click()
+    p_cmp.wait_for_selector("#boat-stake-body .boat-stake-table")
+    p_cmp.locator('#boat-stake-body [data-stake-preset="5000"]').click()
+    p_cmp.locator('#boat-stake-body [data-stake-mode="equal"]').click()
+    assert p_cmp.evaluate("document.documentElement.scrollWidth") <= args.width
+    p_cmp.locator("#boat-stake-panel > summary").click()
+    p_cmp.wait_for_function("document.getElementById('boat-stake-body').childElementCount === 0")
+    # Compare board filters & inline badges (zero extra fetch, DOM cleared on close).
+    if not p_cmp.locator("#compare").evaluate("n => n.open"):
+        p_cmp.locator("#compare > summary").click()
+    p_cmp.locator("#board-open").uncheck()
+    p_cmp.wait_for_selector("#board-rows .board-race")
+    p_cmp.locator("#board-tag").select_option("odds")
+    p_cmp.wait_for_selector("#board-rows .board-tag.is-odds")
+    assert p_cmp.evaluate("document.documentElement.scrollWidth") <= args.width
+    p_cmp.locator("#compare > summary").click()
+    p_cmp.wait_for_function("document.getElementById('board-rows').childElementCount === 0")
+    # Reload preserves stake planner settings in localStorage, and racer jump navigates to View 1.
+    p_cmp.reload(wait_until="domcontentloaded")
+    p_cmp.locator("#today-venue").select_option(first_venue)
+    p_cmp.locator("#today-race-buttons button").first.click()
+    p_cmp.wait_for_selector("#boat-stake-panel")
+    p_cmp.locator("#boat-stake-panel > summary").click()
+    p_cmp.wait_for_selector("#boat-stake-budget")
+    assert p_cmp.locator("#boat-stake-budget").input_value() == "5000"
+    assert p_cmp.locator('#boat-stake-body [data-stake-mode="equal"]').get_attribute("aria-pressed") == "true"
+    p_cmp.locator("#race-table-wrap .racer-jump-btn").first.click()
+    p_cmp.wait_for_function("document.getElementById('view-predict').classList.contains('is-active')")
     assert not cmp_errors, cmp_errors
     p_cmp.close()
 

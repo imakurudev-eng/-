@@ -84,10 +84,10 @@ jobs:
       PHASE: ${{ inputs.phase || (github.event.schedule == '13 22 * * *' && 'morning' || (github.event_name == 'schedule' && github.event.schedule != '19 14 * * *' && 'snapshot' || 'evening')) }}
       OPENBLAS_NUM_THREADS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -103,7 +103,7 @@ jobs:
           elif [[ "$mode" == blocked ]]; then
             echo "::warning::History has reached the race date, skipping same-day predictions."
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         if: env.PHASE != 'snapshot' || steps.board-sync.outputs.need == 'true'
         with:
           node-version: '22'
@@ -152,7 +152,7 @@ jobs:
       - name: Restore rolling history cache
         id: cache-restore
         if: env.PHASE != 'morning'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
@@ -182,7 +182,7 @@ jobs:
           bash scripts/history_cache.sh pack
       - name: Store rolling history cache
         if: env.PHASE != 'morning'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
@@ -329,15 +329,15 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: scripts/ocr/package-lock.json
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -387,8 +387,8 @@ jobs:
           done
           echo '::error::The branch-based Pages build has not settled.'
           exit 1
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/public

@@ -30,17 +30,17 @@ jobs:
       group: jra-history-and-data
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s scripts/jra -p 'test_*payouts.py'
       # Never seed a repair from the older Release; it may lack newer observations.
       - name: Require the current rolling cache
         id: source
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -73,7 +73,7 @@ jobs:
           rm recovery/verified.sqlite
           cp .work/jra_history.sqlite.gz recovery/after.sqlite.gz
           (cd recovery && sha256sum *.gz official.log source-key.txt > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: steps.repair.outputs.updated > 0
         with:
           name: jra-payout-recovery-${{ github.run_id }}-${{ github.run_attempt }}
@@ -82,7 +82,7 @@ jobs:
           retention-days: 30
       - name: Add the verified cache without overwriting the Release
         if: steps.repair.outputs.updated > 0
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -90,7 +90,7 @@ jobs:
         run: rm .work/jra_history.sqlite.gz
       - name: Read back the exact new cache key
         if: steps.repair.outputs.updated > 0
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -115,22 +115,22 @@ jobs:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
           cache-dependency-path: scripts/requirements.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Install Python ML dependencies
         run: python -m pip install -r scripts/requirements.txt
       - name: Restore rolling JRA SQLite cache
         id: cache-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -173,7 +173,7 @@ jobs:
         run: bash scripts/jra/jra_history_cache.sh pack
       - name: Store rolling JRA SQLite cache
         if: env.PHASE == 'racecard' || env.PHASE == 'evening' || env.PHASE == 'backfill'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
@@ -214,7 +214,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if [ "$PHASE" = racecard ]; then
-            if git diff --quiet -- jra/data/today_races.json; then
+            if git diff --quiet -- jra/data/today_races.json jra/data/today_runs.json; then
               echo "No new racecard payload; keeping the current publication."
               echo 'publish=false' >> "$GITHUB_OUTPUT"
               exit 0
@@ -223,7 +223,7 @@ jobs:
             # except on manual dispatch or daily morning heartbeat (17 22 * * *).
             if [ "$EVENT_NAME" = schedule ] && [ "$SCHEDULE_CRON" != '17 22 * * *' ]; then
               if python - <<'PY'
-          import json, subprocess, sys
+          import json, pathlib, subprocess, sys
           cur = json.load(open("jra/data/today_races.json", encoding="utf-8"))
           try:
               prev = json.loads(subprocess.check_output(["git", "show", "HEAD:jra/data/today_races.json"], text=True))
@@ -236,18 +236,31 @@ jobs:
                       for race in races:
                           race.pop("fetched_at", None)
                           race.pop("odds_at", None)
-          sys.exit(0 if cur == prev else 1)
+          if cur != prev:
+              sys.exit(1)
+          runs_path = pathlib.Path("jra/data/today_runs.json")
+          if runs_path.is_file():
+              cur_runs = json.loads(runs_path.read_text(encoding="utf-8"))
+              try:
+                  prev_runs = json.loads(subprocess.check_output(["git", "show", "HEAD:jra/data/today_runs.json"], text=True))
+              except Exception:
+                  sys.exit(1)
+              cur_runs.pop("updated_at", None)
+              prev_runs.pop("updated_at", None)
+              if cur_runs != prev_runs:
+                  sys.exit(1)
+          sys.exit(0)
           PY
               then
                 echo "No substantive racecard/baba/result change; skipping commit and Pages deploy."
-                git checkout -- jra/data/today_races.json
+                git checkout -- jra/data/today_races.json jra/data/today_runs.json
                 echo 'publish=false' >> "$GITHUB_OUTPUT"
                 exit 0
               fi
             fi
-            git add jra/data/today_races.json
+            git add jra/data/today_races.json jra/data/today_runs.json
           else
-            git add jra/data/{jra_data,model_params,model_eval,eval_history,training_state,today_races}.json
+            git add jra/data/{jra_data,model_params,model_eval,eval_history,training_state,today_races,today_runs}.json
           fi
           if ! git diff --cached --quiet; then
             git commit -m "Update JRA ${PHASE} data [skip ci]"
@@ -272,15 +285,15 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: 'npm'
           cache-dependency-path: scripts/ocr/package-lock.json
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -302,8 +315,8 @@ jobs:
           bash scripts/stage_web_assets.sh "$RUNNER_TEMP/public"
           python scripts/check_web_size.py --root "$RUNNER_TEMP/public"
           PUBLIC_SITE="$RUNNER_TEMP/public" node --test scripts/test_web_performance.mjs
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           name: github-pages-jra-${{ github.run_attempt }}
           path: ${{ runner.temp }}/public

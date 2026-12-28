@@ -1516,11 +1516,50 @@ def fill_missing_cards(ddes, days_out, published):
     return kept, {day: n for day, n in waiting.items() if n}
 
 
+def runs_sidecar_path(output: Path) -> Path:
+    return output.with_name("today_runs.json")
+
+
+def _strip_run_extras(runs: list[dict]) -> list[dict]:
+    return [{k: v for k, v in rn.items() if k not in ("mg", "pop")} for rn in runs[:3]]
+
+
+def _load_previous_runs(output: Path, old_cards: dict) -> dict[str, dict[str, list[dict]]]:
+    prev: dict[str, dict[str, list[dict]]] = {}
+    sidecar = runs_sidecar_path(output)
+    if sidecar.is_file():
+        try:
+            raw = json.loads(sidecar.read_bytes())
+            for rid, by_uma in (raw.get("races") or {}).items():
+                if isinstance(by_uma, dict):
+                    prev[str(rid)] = {
+                        str(u): _strip_run_extras(rs)
+                        for u, rs in by_uma.items()
+                        if isinstance(rs, list) and rs
+                    }
+        except Exception:
+            pass
+    for venues in (old_cards.get("days") or {}).values():
+        for races in venues.values():
+            for race in races:
+                rid = race.get("rid")
+                if not rid or rid in prev:
+                    continue
+                by_uma = {}
+                for h in race.get("horses") or []:
+                    if h.get("runs"):
+                        by_uma[str(h["u"])] = _strip_run_extras(h["runs"])
+                if by_uma:
+                    prev[str(rid)] = by_uma
+    return prev
+
+
 def cmd_racecard(args):
     """Fetch official live JRA racecards (accessD.html) + live cushion/moisture + any finished results -> today_races.json."""
     now_jst = datetime.now(JST)
     today_iso = now_jst.date().isoformat()
     old = json.loads(args.output.read_bytes()) if args.output.is_file() else {}
+    prev_runs = _load_previous_runs(args.output, old)
     published = {(day, r.get("rid")): r for day, venues in old.get("days", {}).items()
                  for races in venues.values() for r in races}
 
@@ -1601,6 +1640,7 @@ def cmd_racecard(args):
         return hdr, ents, peds, res_info, winner_meta, fetched_at, final
 
     days_out: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    runs_by_rid: dict[str, dict[str, list[dict]]] = {}
     winner_meta_by_rid: dict[str, dict] = {}
     all_peds: list[dict] = []
     snap_rows: list[tuple] = []
@@ -1635,12 +1675,14 @@ def cmd_racecard(args):
             if winner_meta:
                 winner_meta_by_rid[hdr["race_id"]] = winner_meta
             horses_out = []
+            race_runs: dict[str, list[dict]] = {}
+            prior_race_runs = prev_runs.get(hdr["race_id"], {}) if started else {}
             for e in ents:
                 # The history has no number for a jockey without a JRA profile, so the model learned such rides as
                 # unknown. Their names are for the page only.
                 known = e if e["jockey_id"] else {**e, "jockey_name": ""}
                 snap = hist_snap_fn(known, hdr) if hist_snap_fn else None
-                # Compact last 3 official runs (includes NAR & overseas!) for View 2 display
+                # Compact last 3 official runs (includes NAR & overseas!) written to today_runs.json sidecar
                 compact_runs = [
                     {
                         "d": pr["d"][5:],  # MM-DD
@@ -1652,11 +1694,13 @@ def cmd_racecard(args):
                         "dist": pr["dist"],
                         "sf": "ダ" if pr["sf"] == "ダート" else ("障" if pr["sf"] == "障害" else "芝"),
                         "l3": pr["l3"],
-                        "mg": pr["mg"],
-                        "pop": pr["pop"],
                     }
                     for pr in (e.get("past_runs") or [])[:3]
                 ]
+                if not compact_runs and prior_race_runs:
+                    compact_runs = prior_race_runs.get(str(e["umaban"]), [])
+                if compact_runs:
+                    race_runs[str(e["umaban"])] = compact_runs
                 h_obj = {
                     "u": e["umaban"],
                     "w": e["waku"],
@@ -1683,9 +1727,9 @@ def cmd_racecard(args):
                 }
                 if e.get("pre_rating") is not None:
                     h_obj["rt"] = e["pre_rating"]
-                if compact_runs:
-                    h_obj["runs"] = compact_runs
                 horses_out.append(h_obj)
+            if race_runs:
+                runs_by_rid[hdr["race_id"]] = race_runs
 
             race_obj = {
                 "biases": bias_fn(hdr) if bias_fn else [0.0] * 5,
@@ -1828,12 +1872,23 @@ def cmd_racecard(args):
         waiting.update({day: n for day, n in old.get("waiting", {}).items() if day != today_iso})
     sorted_dates = sorted(days_out)
     previous = {rid: r.get("result") for (_, rid), r in published.items()}
+    runs_out: dict[str, dict[str, list[dict]]] = {}
     for venues in days_out.values():
         for races in venues.values():
             for race in races:
                 after = keep_verified_payouts(race.get("result"), previous.get(race["rid"]))
                 if after is not None:
                     race["result"] = after
+                rid = race["rid"]
+                inline_runs: dict[str, list[dict]] = {}
+                for h in race.get("horses") or []:
+                    if "runs" in h:
+                        if h["runs"]:
+                            inline_runs[str(h["u"])] = _strip_run_extras(h["runs"])
+                        del h["runs"]
+                kept_runs = runs_by_rid.get(rid) or prev_runs.get(rid) or inline_runs
+                if kept_runs:
+                    runs_out[rid] = kept_runs
 
     results = [r["result"] for v in days_out.values() for rs in v.values() for r in rs if r.get("result")]
     missing = sum(not r["payouts"].get("3連単") for r in results)
@@ -1842,9 +1897,10 @@ def cmd_racecard(args):
         print("::warning::No official trifecta payouts could be confirmed; returns are pending.", flush=True)
 
     default_date = next((d for d in sorted_dates if d >= today_iso), sorted_dates[-1])
+    updated_str = now_jst.strftime("%Y-%m-%d %H:%M JST")
 
     payload = {
-        "updated_at": now_jst.strftime("%Y-%m-%d %H:%M JST"),
+        "updated_at": updated_str,
         "source": "JRA公式 (www.jra.go.jp)",
         "default_date": default_date,
         "dates": sorted_dates,
@@ -1857,7 +1913,10 @@ def cmd_racecard(args):
         payload["index_source"] = "cached_links"
     write_json(args.output, payload)
     gz = len(gzip.compress(args.output.read_bytes(), mtime=0))
-    print(f"Wrote {args.output} ({total_r} races across {len(days_out)} days, gzip {gz:,} bytes)", flush=True)
+    runs_path = runs_sidecar_path(args.output)
+    write_json(runs_path, {"updated_at": updated_str, "races": dict(sorted(runs_out.items()))})
+    runs_gz = len(gzip.compress(runs_path.read_bytes(), mtime=0))
+    print(f"Wrote {args.output} ({total_r} races across {len(days_out)} days, gzip {gz:,} bytes) + {runs_path.name} (gzip {runs_gz:,} bytes)", flush=True)
 
 
 def refresh_racecard(args):

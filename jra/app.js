@@ -44,20 +44,29 @@ let MODEL = null;
 let EVALUATION = null;
 let EVAL_HISTORY = null;
 let TODAY = null;
+let TODAY_RUNS = null;
 let todayLoaded = false;
 let pendingToday;
 
+function horseRuns(rid, h) {
+  return (rid && TODAY_RUNS?.races?.[rid]?.[String(h.u)]) ?? h.runs ?? null;
+}
+
 function requestToday() {
-  pendingToday ??= fetchJsonPayload("today_races");
+  pendingToday ??= Promise.all([
+    fetchJsonPayload("today_races"),
+    fetchJsonPayload("today_runs"),
+  ]).then(([today, todayRuns]) => ({ today, todayRuns }));
   return pendingToday;
 }
 
 function ensureToday() {
   if (todayLoaded) return;
-  requestToday().then(today => {
+  requestToday().then(({ today, todayRuns }) => {
     pendingToday = null;
     if (todayLoaded) return; // A manual refresh may have completed first.
     TODAY = today;
+    TODAY_RUNS = todayRuns;
     todayLoaded = true;
     initTodayRaceSelector();
     if (appState.view === "race") flushView("race");
@@ -1881,7 +1890,7 @@ function reorderRunnerTable(sim) {
 }
 
 function renderRunnerTable(sim) {
-  const { rows, eliteEloCut, maxWin, isMarketMode } = sim;
+  const { race, rows, eliteEloCut, maxWin, isMarketMode } = sim;
   const displayRows = sortedJraRows(rows);
   const markHtml = r => {
     if (r === 1) return `<span class="ai-mark mk-1" title="本命">◎</span>`;
@@ -1919,8 +1928,9 @@ function renderRunnerTable(sim) {
             return `<span class="factor-chip-mini ${up ? "is-up" : "is-down"}">${esc(shortLbl)}${up ? "+" : ""}${f.val.toFixed(2)}</span>`;
           }).join("");
 
-          const runsHtml = (h.runs && h.runs.length)
-            ? `<div class="horse-runs-row num">${h.runs.slice(0, 3).map((rn, idx) => {
+          const hRuns = horseRuns(race?.rid, h);
+          const runsHtml = (hRuns && hRuns.length)
+            ? `<div class="horse-runs-row num">${hRuns.slice(0, 3).map((rn, idx) => {
                 const finCls = rn.f === 1 ? "is-win" : (rn.f != null && rn.f <= 3 ? "is-podium" : "");
                 const isNar = rn.v && !JRA_VENUE_SET.has(rn.v);
                 const grTag = ["G1", "G2", "G3", "L"].includes(rn.gr) ? ` ${rn.gr}` : "";
@@ -3309,7 +3319,7 @@ function refreshDataLabels() {
 
 /* ---------- Live Data Fetch & Manual Refresh ---------- */
 async function fetchJsonPayload(name, bustCache = false, nowTs = Date.now()) {
-  const fresh = bustCache || name === "today_races";
+  const fresh = bustCache || name === "today_races" || name === "today_runs";
   const qs = fresh ? `?t=${nowTs}` : "";
   const opts = fresh ? { cache: "no-store" } : undefined;
   return fetchJson(`./data/${name}.json${qs}`, opts);
@@ -3331,12 +3341,14 @@ async function fetchJson(url, opts) {
 async function fetchAllPayloads(bustCache = false, { includeToday = true } = {}) {
   const nowTs = Date.now();
   const todayPromise = includeToday ? fetchJsonPayload("today_races", bustCache, nowTs) : Promise.resolve(null);
-  const [data, model, report, hist, today] = await Promise.all([
+  const runsPromise = includeToday ? fetchJsonPayload("today_runs", bustCache, nowTs) : Promise.resolve(null);
+  const [data, model, report, hist, today, todayRuns] = await Promise.all([
     fetchJsonPayload("jra_data", bustCache, nowTs),
     fetchJsonPayload("model_params", bustCache, nowTs),
     fetchJsonPayload("model_eval", bustCache, nowTs),
     fetchJsonPayload("eval_history", bustCache, nowTs),
     todayPromise,
+    runsPromise,
   ]);
   if (!data || !model || !report) throw new Error("予測データ一式を取得できませんでした");
   if (model.version !== report.model_version || model.as_of !== report.history?.[1] ||
@@ -3345,7 +3357,7 @@ async function fetchAllPayloads(bustCache = false, { includeToday = true } = {})
     throw new Error("配信更新中でした。数秒後に再実行してください");
   }
   if (bustCache && (!today || (TODAY && !today.dates?.length))) throw new Error("出馬表を取得できませんでした");
-  return { data, model, report, hist, today };
+  return { data, model, report, hist, today, todayRuns };
 }
 
 function hydrateCatalogMaps(data) {
@@ -3393,7 +3405,7 @@ async function refreshAllData() {
       }
       throw bundle.error;
     }
-    const { data, model, report, hist, today } = bundle;
+    const { data, model, report, hist, today, todayRuns } = bundle;
     if (prevUpdated && today?.updated_at < prevUpdated) throw new Error("配信が古いため現在の出馬表を保持");
     const checked = jstClock(Date.now());
     lastManualCheck = checked + " 配信確認";
@@ -3415,6 +3427,7 @@ async function refreshAllData() {
     resultUnavailable = !results?.revision;
     lastResultCheck = Date.now();
     TODAY = today;
+    if (todayRuns) TODAY_RUNS = todayRuns;
     todayLoaded = true;
     clearJraBoardCache();
     hydrateCatalogMaps(DATA);

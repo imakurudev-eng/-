@@ -35,7 +35,7 @@ jobs:
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
           persist-credentials: false
@@ -52,13 +52,13 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
               print(f"open={str(config['start'] <= today <= config['end']).lower()}", file=out)
           PY
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         if: github.event_name != 'schedule' || steps.boat-window.outputs.open == 'true'
         with:
           python-version: '3.12'
           cache: 'pip'
           cache-dependency-path: scripts/requirements.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         if: github.event_name != 'schedule' || steps.boat-window.outputs.open == 'true'
         with:
           node-version: '22'
@@ -77,7 +77,7 @@ jobs:
         run: python scripts/shadow/capture.py boatrace --v7
       - name: Restore observations from the JRA pipeline
         if: (github.event_name == 'workflow_dispatch' && inputs.mode == 'capture') || github.event.workflow_run.name == 'JRA autonomous pipeline and Pages'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .work/jra_history.sqlite.gz
           key: jra-history-v1-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
@@ -89,7 +89,7 @@ jobs:
           python scripts/shadow/capture.py jra
       - name: Preserve paired forecasts until the next checkpoint
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: race-pairs-${{ github.run_id }}-${{ github.run_attempt }}
           path: .work/shadow/*.jsonl
@@ -107,10 +107,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -120,7 +120,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/shadow/checkpoint.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: paired-ledger-${{ github.run_id }}-${{ github.run_attempt }}
           path: paired-ledger.jsonl.gz
@@ -128,7 +128,7 @@ jobs:
           retention-days: 90
           if-no-files-found: error
       - name: Restore the read-only BOATRATE results cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: .work/boatrace_history.sqlite.gz
           key: boatrace-history-v1-final-${{ github.run_id }}-${{ github.run_attempt }}
@@ -139,7 +139,7 @@ jobs:
         run: |
           bash scripts/restore_history.sh boat
           python scripts/shadow/evaluate_v7.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: boat-v7-evaluation-${{ github.run_id }}-${{ github.run_attempt }}
           path: boat-v7-evaluation.json

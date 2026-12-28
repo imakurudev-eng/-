@@ -285,6 +285,29 @@ class RacecardPublicationTests(unittest.TestCase):
         self.assertEqual(self.race(data, SAT, "06", 1)["history_before"], SAT)
         self.assertEqual(self.race(data, SUN, "06", 1)["history_before"], SUN)
 
+    def test_past_runs_are_split_into_sidecar_and_preserved_across_updates(self):
+        # Seed legacy inline runs in previous today_races.json to verify migration & stripping.
+        first = self.run_at("2026-12-26T08:07:00")
+        target = self.race(first, SAT, "06", 1)
+        rid = target["rid"]
+        self.assertTrue(all("runs" not in h for h in target["horses"]))
+        sidecar = jra.runs_sidecar_path(self.args.output)
+        self.assertTrue(sidecar.is_file())
+        target["horses"][0]["runs"] = [
+            {"d": "11-15", "v": "東京", "nm": "未勝利", "gr": "一般", "f": 2, "n": 16, "dist": 1600, "sf": "芝", "l3": 34.2, "mg": 0.1, "pop": 3}
+        ]
+        jra.write_json(self.args.output, first)
+        sidecar.unlink()
+        # Next run after race start strips inline runs and keeps migrated sidecar without unused mg/pop keys.
+        second = self.run_at("2026-12-26T11:05:00")
+        self.assertTrue(all("runs" not in h for h in self.race(second, SAT, "06", 1)["horses"]))
+        runs_data = json.loads(sidecar.read_bytes())
+        saved = runs_data["races"][rid][str(target["horses"][0]["u"])]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["v"], "東京")
+        self.assertNotIn("mg", saved[0])
+        self.assertNotIn("pop", saved[0])
+
 
 if __name__ == "__main__":
     unittest.main()

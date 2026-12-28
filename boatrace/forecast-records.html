@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%23133256'/%3E%3Ctext x='18' y='24' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='16' fill='white'%3EBR%3C/text%3E%3C/svg%3E" />
   <title>予想実績 | BOATRATE・TURFRATE</title>
-  <link rel="stylesheet" href="./style.css?v=20261227-1">
-  <link rel="stylesheet" href="./forecast-records.css?v=20261227-2">
-  <script type="module" src="./forecast-records.mjs?v=20261227-2"></script>
+  <link rel="stylesheet" href="./style.css?v=20261228-1">
+  <link rel="stylesheet" href="./forecast-records.css?v=20261228-1">
+  <script type="module" src="./forecast-records.mjs?v=20261228-1"></script>
 </head>
 <body>
   <header class="records-header">
@@ -81,6 +81,13 @@
         </div>
         <div id="records-blend-table"></div>
       </section>
+      <details id="records-trend-panel" class="card card-pad trend-panel" hidden>
+        <summary class="records-row trend-summary">
+          <span class="trend-title">日別の推移（クリックでその日の詳細へ移動）</span>
+          <span id="records-trend-scope"></span>
+        </summary>
+        <div id="records-trend-wrap" class="trend-table-wrap"></div>
+      </details>
       <section class="card card-pad" aria-labelledby="detail-heading">
         <div class="records-row">
           <h2 id="detail-heading">レースごとの記録</h2>
@@ -95,6 +102,7 @@
           </select></label>
         </div>
         <div id="records-day-summary" class="day-summary" hidden></div>
+        <div id="records-venue-summary" class="venue-summary" hidden></div>
         <p id="records-detail-status" role="status"></p>
         <button type="button" id="records-day-retry" class="chip-btn" hidden>この日を再読み込み</button>
         <div id="records-detail"></div>

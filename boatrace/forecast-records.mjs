@@ -188,6 +188,46 @@ export function summarizeDayRaces(races) {
   return out;
 }
 
+export function summarizeDailyTrend(selected) {
+  const rows = [];
+  for (const d of selected || []) {
+    const r = dayTotal(d);
+    if (!r?.recorded) continue;
+    const graded = r.graded ?? 0;
+    const pending = r.pending ?? 0;
+    const missingPay = r.missing_pay ?? 0;
+    const stake = r.stake ?? 0;
+    const confirmedReturn = r.confirmed_return ?? 0;
+    rows.push({
+      day: d.day,
+      recorded: r.recorded,
+      graded,
+      pending,
+      missingPay,
+      win: r.win ?? 0,
+      top15: r.top15 ?? 0,
+      stake,
+      confirmedReturn,
+      predictedMass: Number.isFinite(r.predicted_mass) ? r.predicted_mass : null,
+      settled: graded > 0 && pending === 0 && missingPay === 0 && stake > 0,
+    });
+  }
+  return rows;
+}
+
+export function summarizeDayByVenue(races) {
+  const grouped = new Map();
+  for (const row of races || []) {
+    const v = row?.forecast?.venue;
+    if (!v) continue;
+    if (!grouped.has(v)) grouped.set(v, []);
+    grouped.get(v).push(row);
+  }
+  return [...grouped.entries()]
+    .sort((a, b) => Number(a[0]) - Number(b[0]) || a[0].localeCompare(b[0]))
+    .map(([venue, list]) => ({ venue, ...summarizeDayRaces(list) }));
+}
+
 export function coverageHeadline(overall, isJra = false) {
   return (isJra ? "締切前の記録 " : "全記録 ") + overall.recorded.toLocaleString("ja-JP") + " / " + count(overall.target)
     + (overall.target ? "（" + rate(overall.recorded, overall.target) + "）" : "");
@@ -369,6 +409,64 @@ function renderBlendComparison(selected) {
     + (hasPending && cmp.settled.days > 0 ? "（* 回収率は確定日分のみ）" : ""));
 }
 
+let lastTrendRows = [];
+
+function renderDailyTrendTable() {
+  const panel = byId("trend-panel");
+  const wrap = byId("trend-wrap");
+  if (!panel || !wrap) return;
+  if (!panel.open) {
+    if (wrap.childElementCount) wrap.replaceChildren();
+    return;
+  }
+  wrap.replaceChildren();
+  if (!lastTrendRows.length) return;
+  const table = add(wrap, "table", "", "trend-table");
+  const head = table.createTHead().insertRow();
+  for (const label of ["開催日", "照合", "単勝1位", "TOP15", "回収率", "差引収支"]) {
+    add(head, "th", label).scope = "col";
+  }
+  const body = table.createTBody();
+  for (const row of lastTrendRows) {
+    const tr = body.insertRow();
+    const dayCell = tr.insertCell();
+    const btn = add(dayCell, "button", row.day, "trend-day-btn");
+    btn.type = "button";
+    btn.dataset.trendDay = row.day;
+    add(tr, "td", count(row.graded) + (row.pending ? "（待" + row.pending + "）" : ""));
+    add(tr, "td", row.graded ? rate(row.win, row.graded) : "—");
+    add(tr, "td", row.graded ? rate(row.top15, row.graded) : "—");
+    if (row.settled) {
+      const net = row.confirmedReturn - row.stake;
+      const cls = netClass(net);
+      add(tr, "td", rate(row.confirmedReturn, row.stake), cls);
+      add(tr, "td", signedYen(net), cls);
+    } else {
+      add(tr, "td", row.graded ? "未確定" : "—");
+      add(tr, "td", row.graded ? "未確定" : "—");
+    }
+  }
+}
+
+function renderDailyTrend(selected) {
+  const panel = byId("trend-panel");
+  const scope = byId("trend-scope");
+  const wrap = byId("trend-wrap");
+  if (!panel) return;
+  lastTrendRows = summarizeDailyTrend(selected);
+  panel.hidden = lastTrendRows.length < 2;
+  if (panel.hidden) {
+    panel.open = false;
+    if (wrap?.childElementCount) wrap.replaceChildren();
+    return;
+  }
+  const settledCount = lastTrendRows.filter(r => r.settled).length;
+  if (scope) {
+    scope.textContent = lastTrendRows.length + "開催日（確定 " + settledCount + "日）";
+  }
+  renderDailyTrendTable();
+}
+
 function renderPeriod() {
   const selected = filterDays(days, byId("period").value);
   const rows = selected.map(dayTotal);
@@ -388,6 +486,7 @@ function renderPeriod() {
   renderMoney(totals, settled);
   renderModes(rows, totals);
   renderBlendComparison(selected);
+  renderDailyTrend(selected);
   const daySelect = byId("day");
   const oldDay = daySelect.value;
   daySelect.replaceChildren(new Option("開催日を選択", ""));
@@ -490,12 +589,42 @@ function renderDaySummary(venueRows) {
   bar.hidden = false;
 }
 
+function renderVenueSummary(allRaces, activeVenue) {
+  const bar = byId("venue-summary");
+  if (!bar) return;
+  bar.replaceChildren();
+  const byVenue = summarizeDayByVenue(allRaces);
+  if (byVenue.length < 2) {
+    bar.hidden = true;
+    return;
+  }
+  for (const v of byVenue) {
+    const settled = v.graded > 0 && v.pending === 0 && v.missingPay === 0 && v.stake > 0;
+    const net = v.confirmedReturn - v.stake;
+    const cls = "venue-chip"
+      + (activeVenue === v.venue ? " is-active" : "")
+      + (settled ? " " + netClass(net) : "");
+    const btn = add(bar, "button", "", cls);
+    btn.type = "button";
+    btn.dataset.venueCode = v.venue;
+    btn.setAttribute("aria-pressed", String(activeVenue === v.venue));
+    add(btn, "span", venues[Number(v.venue) - 1] || v.venue);
+    const val = v.graded > 0
+      ? v.top15 + "/" + v.graded + (settled ? " " + rate(v.confirmedReturn, v.stake) : "")
+      : (v.pending ? "待" + v.pending : count(v.recorded));
+    add(btn, "strong", val);
+  }
+  bar.hidden = false;
+}
+
 async function renderDay() {
   const seq = ++detailRequest, day = byId("day").value;
   const out = byId("detail"), status = byId("detail-status");
   const summaryBar = byId("day-summary");
+  const venueBar = byId("venue-summary");
   out.replaceChildren();
   if (summaryBar) { summaryBar.replaceChildren(); summaryBar.hidden = true; }
+  if (venueBar) { venueBar.replaceChildren(); venueBar.hidden = true; }
   byId("day-retry").hidden = true;
   status.textContent = day ? "開催日の記録を読み込んでいます。" : "";
   if (!day) return;
@@ -516,6 +645,7 @@ async function renderDay() {
     filter.value = codes.includes(previous) ? previous : "";
     const venueScoped = filterDayRaces(all, { venue: filter.value });
     renderDaySummary(venueScoped);
+    renderVenueSummary(all, filter.value);
     const state = byId("state").value;
     const rows = filterDayRaces(all, { venue: filter.value, state });
     rows.sort((a, b) => Number(a.forecast.venue) - Number(b.forecast.venue) || a.forecast.number - b.forecast.number);
@@ -533,6 +663,7 @@ async function renderDay() {
     if (seq !== detailRequest) return;
     out.replaceChildren();
     if (summaryBar) { summaryBar.replaceChildren(); summaryBar.hidden = true; }
+    if (venueBar) { venueBar.replaceChildren(); venueBar.hidden = true; }
     status.textContent = "開催日の記録を取得できませんでした。";
     byId("day-retry").hidden = false;
   }
@@ -595,6 +726,30 @@ if (typeof document !== "undefined") {
       applyRecordsTheme(nextDark);
       try { localStorage.setItem(themeKey, nextDark ? "dark" : "light"); } catch { /* Ignore. */ }
     };
+  }
+  const trendPanel = byId("trend-panel");
+  if (trendPanel) {
+    trendPanel.addEventListener("toggle", renderDailyTrendTable);
+    trendPanel.addEventListener("click", ({ target }) => {
+      const btn = target.closest?.(".trend-day-btn");
+      if (!btn?.dataset.trendDay) return;
+      const daySelect = byId("day");
+      if (!daySelect) return;
+      daySelect.value = btn.dataset.trendDay;
+      renderDay();
+      document.getElementById("detail-heading")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+  const venueBar = byId("venue-summary");
+  if (venueBar) {
+    venueBar.addEventListener("click", ({ target }) => {
+      const btn = target.closest?.(".venue-chip");
+      if (!btn?.dataset.venueCode) return;
+      const filter = byId("venue");
+      if (!filter) return;
+      filter.value = filter.value === btn.dataset.venueCode ? "" : btn.dataset.venueCode;
+      renderDay();
+    });
   }
   byId("period").onchange = renderPeriod;
   byId("day").onchange = renderDay;

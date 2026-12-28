@@ -149,9 +149,98 @@ footer { padding: 22px 0 48px; }
 }
 .day-summary-chip strong { color: var(--ink); font-weight: 800; }
 .day-summary-chip.is-up strong,
-.value-row.is-up strong { color: var(--up); }
+.value-row.is-up strong,
+.trend-table .is-up,
+.venue-chip.is-up strong { color: var(--up); }
 .day-summary-chip.is-down strong,
-.value-row.is-down strong { color: var(--down); }
+.value-row.is-down strong,
+.trend-table .is-down,
+.venue-chip.is-down strong { color: var(--down); }
+.trend-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+.trend-panel > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.trend-panel > summary::-webkit-details-marker { display: none; }
+.trend-title {
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink);
+}
+.trend-summary::after {
+  content: "▾";
+  font-size: 13px;
+  color: var(--ink-2);
+  margin-inline-start: auto;
+}
+.trend-panel[open] > .trend-summary::after { content: "▴"; }
+.trend-table-wrap {
+  margin-top: 12px;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.trend-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13.5px;
+}
+.trend-table :is(th, td) {
+  text-align: right;
+  padding: 7px 6px;
+  white-space: nowrap;
+}
+.trend-table :is(th, td):first-child { text-align: left; }
+.trend-table tr { border-bottom: 1px solid var(--border); }
+.trend-table thead { color: var(--ink-2); font-size: 12px; }
+.trend-day-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--teal);
+  cursor: pointer;
+  text-decoration: underline dotted var(--teal);
+  text-underline-offset: 3px;
+}
+.trend-day-btn:hover { opacity: 0.85; }
+.venue-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.venue-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.venue-chip strong { color: var(--ink); font-weight: 800; }
+.venue-chip.is-active,
+.venue-chip:hover {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+  color: var(--teal);
+}
+@media (max-width: 420px) {
+  .trend-table { font-size: 12px; }
+  .trend-table :is(th, td) { padding: 6px 4px; }
+  .venue-chip { font-size: 11.5px; padding: 4px 8px; }
+}
 :focus-visible {
   outline: 2.5px solid var(--teal);
   outline-offset: 2px;

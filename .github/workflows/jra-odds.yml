@@ -40,18 +40,18 @@ jobs:
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: jra-odds
           path: .work/jra-odds
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Verify JRA T-3m odds parser and exact formation logic
@@ -89,15 +89,15 @@ jobs:
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: jra-odds
           path: .work/jra-odds
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - id: capture
@@ -131,15 +131,15 @@ jobs:
     outputs:
       finished: ${{ steps.capture.outputs.finished }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: jra-odds
           path: .work/jra-odds
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - id: capture

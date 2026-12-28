@@ -25,7 +25,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from race_snapshots import job_summary, observations, observed_before
+from race_snapshots import job_summary, observations, observed_before_jra
 from rank_jra import evaluate_rank_heads, fit_rank_heads, race_rank_distribution
 
 MODEL_VERSION = 3
@@ -2033,8 +2033,7 @@ def run_training(db_path: Path, work_dir: Path, test_days: int, cal_days: int, c
 
         if dataset and dataset[-1]["race_id"] == race["race_id"] and promo_cutoff <= rdate < test_cutoff:
             observations_for_race = captured.get((rdate, race["jyo"], race["rno"]), ())
-            deadline = min((t for _, t, _ in observations_for_race if t), default=None)
-            card = observed_before(observations_for_race, deadline)
+            card = observed_before_jra(observations_for_race, rdate, race.get("start_time"))
             inputs = observed_race_features(rday, race, ents, wf, card)
             if inputs:
                 raw_rows, raw_snapshots, raw_context = inputs

@@ -245,6 +245,32 @@ const appState = {
   ],
 };
 
+const BOAT_STAKE_PREFS_KEY = "boatrate:stake-prefs";
+const VALID_STAKE_SOURCES = new Set(["ev10", "evplus", "prob6", "prob10", "prob15", "quinella"]);
+function loadBoatStakePrefs() {
+  try {
+    const raw = localStorage.getItem(BOAT_STAKE_PREFS_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved && typeof saved === "object") {
+      if (VALID_STAKE_SOURCES.has(saved.source)) appState.stakeSource = saved.source;
+      if (saved.mode === "equal" || saved.mode === "dutch") appState.stakeMode = saved.mode;
+      const b = Math.floor((Number(saved.budget) || 0) / 100) * 100;
+      if (Number.isFinite(b) && b >= 100 && b <= 1000000) appState.stakeBudget = b;
+    }
+  } catch { /* Storage may be disabled or corrupted. */ }
+}
+function saveBoatStakePrefs() {
+  try {
+    localStorage.setItem(BOAT_STAKE_PREFS_KEY, JSON.stringify({
+      source: appState.stakeSource,
+      mode: appState.stakeMode,
+      budget: appState.stakeBudget,
+    }));
+  } catch { /* Storage may be disabled. */ }
+}
+loadBoatStakePrefs();
+
 function srcPill(kind, label, title = "") {
   return `<span class="src-pill is-${kind}"${title ? ` title="${escapeHTML(title)}"` : ""}>${escapeHTML(label)}</span>`;
 }
@@ -1967,10 +1993,42 @@ function renderRaceSimulation() {
     const racerNameHtml = racers[i].reg > 0
       ? `<button type="button" class="racer-jump-btn" data-jump-racer="${racers[i].reg}" data-jump-course="${effCourses[i] + 1}" title="${escapeHTML(racers[i].name)}の勝率即時予測を開く"><strong>${escapeHTML(racers[i].name)}</strong></button>`
       : `<strong>${escapeHTML(racers[i].name)}</strong>`;
+    const metaBits = [];
+    const exhDisp = time ?? s.exh;
+    if (typeof exhDisp === "number" && Number.isFinite(exhDisp)) {
+      const isFast = fastest !== null && time === fastest;
+      metaBits.push(`<span class="${isFast ? "is-fast" : ""}" title="展示タイム">展${exhDisp.toFixed(2)}</span>`);
+    }
+    if (s.previewSt) {
+      const isF = String(s.previewSt).startsWith("F") || (s.previewStVal != null && s.previewStVal < 0);
+      metaBits.push(`<span class="${isF ? "is-warn" : ""}" title="展示スタートタイミング">ST ${escapeHTML(s.previewSt)}</span>`);
+    }
+    if (typeof s.motor === "number" && Number.isFinite(s.motor)) {
+      metaBits.push(`<span class="${s.motor >= 40 ? "is-good" : ""}" title="モーター2連対率">M${s.motor.toFixed(1)}%</span>`);
+    }
+    if ((s.flying ?? 0) > 0 || (s.late ?? 0) > 0) {
+      const fl = `${(s.flying ?? 0) > 0 ? `F${s.flying}` : ""}${(s.late ?? 0) > 0 ? `${(s.flying ?? 0) > 0 ? " " : ""}L${s.late}` : ""}`;
+      metaBits.push(`<span class="is-warn" title="今期フライング・出遅れ">${fl}</span>`);
+    }
+    if (s.tilt != null && Math.abs(s.tilt) > 0.001) {
+      const tStr = `T${s.tilt > 0 ? "+" : ""}${s.tilt.toFixed(1)}`;
+      metaBits.push(`<span class="${s.tilt >= 0.5 ? "is-alert" : ""}" title="チルト角度">${tStr}</span>`);
+    }
+    if (s.parts && s.parts.length) {
+      metaBits.push(`<span class="is-alert" title="部品交換：${escapeHTML(s.parts.join("・"))}">部:${escapeHTML(s.parts.join("・"))}</span>`);
+    }
+    if (s.propeller) {
+      metaBits.push(`<span class="is-alert" title="プロペラ：${escapeHTML(s.propeller)}">ペラ:${escapeHTML(s.propeller)}</span>`);
+    }
+    if (Array.isArray(s.priorRuns) && s.priorRuns.length) {
+      const prTxt = s.priorRuns.map(pr => `${pr.rno}R${pr.course}C${escapeHTML(pr.placeLabel)}`).join("・");
+      metaBits.push(`<span class="is-prior" title="当日既走成績">当日 ${prTxt}</span>`);
+    }
+    const metaHtml = metaBits.length ? `<div class="boat-mini-meta num">${metaBits.join("")}</div>` : "";
     return `
       <tr class="${isRefundFrame(frame) ? "is-refund-row" : ""}">
         <td><span class="boat-pill b${frame}">${frame}</span><span class="field-hint"> ${effCourses[i] + 1}C</span> ${courseSrc}</td>
-        <td>${racerNameHtml} <span class="grade-tag g-${grade}">${grade}</span>${clock}${refundTag}</td>
+        <td class="boat-racer-cell"><div>${racerNameHtml} <span class="grade-tag g-${grade}">${grade}</span>${clock}${refundTag}</div>${metaHtml}</td>
         <td class="r num"><strong>${(p * 100).toFixed(2)}%</strong>${move}</td>
         <td class="r num">${isRefundFrame(frame) ? "返還" : `${(1 / p).toFixed(2)}倍 ${evCell("W" + frame, p, winReturn(p, EV_ODDS.get("W" + frame)))}`}</td>
         <td class="r num">${(top2 * 100).toFixed(2)}%</td>
@@ -4097,11 +4155,13 @@ async function init() {
       stakeBody.addEventListener("change", ({ target }) => {
         if (target.id === "boat-stake-source") {
           appState.stakeSource = target.value;
+          saveBoatStakePrefs();
           if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
         } else if (target.id === "boat-stake-budget") {
           const v = Math.floor((Number(target.value) || 0) / 100) * 100;
           if (v >= 100) appState.stakeBudget = Math.min(1000000, v);
           target.value = String(appState.stakeBudget);
+          saveBoatStakePrefs();
           if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
         }
       });
@@ -4110,6 +4170,7 @@ async function init() {
         const raw = Number(target.value);
         if (Number.isFinite(raw) && raw >= 100) {
           appState.stakeBudget = Math.min(1000000, Math.floor(raw / 100) * 100);
+          saveBoatStakePrefs();
           if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
         }
       });
@@ -4117,6 +4178,7 @@ async function init() {
         const modeBtn = target.closest("[data-stake-mode]");
         if (modeBtn) {
           appState.stakeMode = modeBtn.dataset.stakeMode === "equal" ? "equal" : "dutch";
+          saveBoatStakePrefs();
           if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);
           return;
         }
@@ -4125,6 +4187,7 @@ async function init() {
           const v = Number(presetBtn.dataset.stakePreset);
           if (v >= 100) {
             appState.stakeBudget = v;
+            saveBoatStakePrefs();
             const inp = stakeBody.querySelector("#boat-stake-budget");
             if (inp) inp.value = String(v);
             if (lastBoatSim) renderBoatStakePlanner(lastBoatSim);

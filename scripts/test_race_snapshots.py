@@ -3,7 +3,7 @@ import unittest
 
 from fetch_enrichment import _extract_day_previews
 from fetch_results_and_programs import connect
-from race_snapshots import observations, observed_before, record_snapshots
+from race_snapshots import observations, observed_before, observed_before_jra, record_snapshots, scheduled_cutoff_utc
 
 
 class SnapshotTests(unittest.TestCase):
@@ -27,6 +27,34 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(observed_before(history, cutoff), {"value": 1})
         self.assertIsNone(observed_before(history, f"{day}T01:30:00Z"))
         self.assertIsNone(observed_before(history, None))
+
+    def test_jra_observation_uses_start_minus_15m_when_deadline_unprinted(self):
+        day = "2026-12-27"
+        # 09:50 JST = 00:50Z -> cutoff 09:35 JST = 00:35:00Z
+        self.assertEqual(scheduled_cutoff_utc(day, "09:50"), f"{day}T00:35:00Z")
+        self.assertIsNone(scheduled_cutoff_utc(day, ""))
+        rows_latest_first = [
+            (f"{day}T00:40:00Z", "", {"scheduled": "09:50", "v": "late"}),
+            (f"{day}T00:35:00Z", "", {"scheduled": "09:50", "v": "at_cutoff"}),
+            (f"{day}T00:34:59Z", "", {"scheduled": "09:50", "v": "valid_latest"}),
+            (f"{day}T00:10:00Z", "", {"scheduled": "09:50", "v": "valid_early"}),
+        ]
+        self.assertEqual(observed_before_jra(rows_latest_first, day, "09:50")["v"], "valid_latest")
+        # Falls back to payload['scheduled'] if race start_time is missing.
+        self.assertEqual(observed_before_jra(rows_latest_first, day, None)["v"], "valid_latest")
+        # Rejects all observations when only at/after cutoff exist.
+        self.assertIsNone(observed_before_jra(rows_latest_first[:2], day, "09:50"))
+        # Explicit declared deadline still takes strict precedence when available.
+        with_deadline = [
+            (f"{day}T00:30:00Z", f"{day}T00:48:00Z", {"scheduled": "09:50", "v": "declared_ok"}),
+            (f"{day}T00:20:00Z", "", {"scheduled": "09:50", "v": "undeclared"}),
+        ]
+        self.assertEqual(observed_before_jra(with_deadline, day, "09:50")["v"], "declared_ok")
+        late_declared = [
+            (f"{day}T00:48:00Z", f"{day}T00:48:00Z", {"scheduled": "09:50", "v": "at_deadline"}),
+            (f"{day}T00:20:00Z", "", {"scheduled": "09:50", "v": "undeclared"}),
+        ]
+        self.assertIsNone(observed_before_jra(late_declared, day, "09:50"))
 
     def test_live_preview_rejects_wrong_date_and_registration(self):
         race = {

@@ -9,6 +9,8 @@ import {
   filterDayRaces,
   filterDays,
   settledAggregate,
+  summarizeDailyTrend,
+  summarizeDayByVenue,
   summarizeDayRaces,
 } from "../boatrace/forecast-records.mjs";
 
@@ -167,5 +169,43 @@ test("aggregateBlendComparison sums matched JRA blend vs v3 days and separates s
   assert.equal(empty.days, 0);
   assert.equal(empty.blend.recorded, 0);
 });
+
+test("summarizeDailyTrend builds per-day metrics with settled status and skips empty days", () => {
+  const rows = summarizeDailyTrend([
+    { day: "2026-12-28", official: { recorded: 120, graded: 0, pending: 120, stake: 0, confirmed_return: 0 } },
+    { day: "2026-12-27", official: { recorded: 0, graded: 0 } },
+    { day: "2026-12-26", official: { recorded: 100, graded: 96, win: 50, top15: 62, stake: 144000, confirmed_return: 162000, pending: 0, missing_pay: 0, predicted_mass: 60.4 } },
+    { day: "2026-12-25", official: { recorded: 0 }, reference: { recorded: 24, graded: 22, win: 4, top15: 5, stake: 33000, confirmed_return: 20300, pending: 0, missing_pay: 0 } },
+  ]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].day, "2026-12-28");
+  assert.equal(rows[0].settled, false);
+  assert.equal(rows[0].pending, 120);
+  assert.equal(rows[1].day, "2026-12-26");
+  assert.equal(rows[1].settled, true);
+  assert.equal(rows[1].confirmedReturn, 162000);
+  assert.equal(rows[1].predictedMass, 60.4);
+  assert.equal(rows[2].day, "2026-12-25");
+  assert.equal(rows[2].settled, true);
+  assert.equal(rows[2].win, 4);
+});
+
+test("summarizeDayByVenue groups races by venue in numeric order with exact per-venue KPIs", () => {
+  const byVenue = summarizeDayByVenue([
+    { forecast: { venue: "12", number: 1 }, result: { status: "graded", win: true, rank: 1, return: 2200 } },
+    { forecast: { venue: "02", number: 1 }, result: { status: "graded", win: false, rank: null, return: 0 } },
+    { forecast: { venue: "02", number: 2 }, result: { status: "graded", win: true, rank: 3, return: 4500 } },
+    { forecast: { venue: "12", number: 2 }, result: { status: "pending" } },
+  ]);
+  assert.deepEqual(byVenue.map(v => v.venue), ["02", "12"]);
+  assert.equal(byVenue[0].graded, 2);
+  assert.equal(byVenue[0].top15, 1);
+  assert.equal(byVenue[0].stake, 3000);
+  assert.equal(byVenue[0].confirmedReturn, 4500);
+  assert.equal(byVenue[1].graded, 1);
+  assert.equal(byVenue[1].pending, 1);
+  assert.equal(byVenue[1].confirmedReturn, 2200);
+});
+
 
 
