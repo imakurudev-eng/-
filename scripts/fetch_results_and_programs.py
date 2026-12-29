@@ -5,7 +5,7 @@ import math
 import re
 import sqlite3
 import unicodedata
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 
 from official import JST, MBRACE, SourceUnavailable, days, download, months_ago, parallel, today, unpack, write_json
@@ -40,6 +40,7 @@ FINISH = re.compile(rb"^\s*([0-9A-Z]{1,2})\s+([1-6])\s+(\d{4})\s")
 PROGRAM = re.compile(rb"^([1-6])\s+(\d{4}).{16}([AB][12])")
 CONDITIONS = re.compile(r"H\s*\d+\s*m\s*(.*?)\s+風\s*(.*?)\s*(\d+)\s*m\s+波\s*(\d+)\s*cm", re.I)
 PAYOUT = re.compile(r"^\s*(単勝|複勝|2連単|2連複|拡連複|3連単|3連複)\s+(.+)$")
+NO_RESULTS = "全レース終了後に登録されます".encode("cp932")
 
 
 def connect(path):
@@ -95,11 +96,17 @@ def result_boat(line, match):
             exhibition if exhibition and 5 <= exhibition <= 9 else None, st]
 
 
-def parse(raw, kind):
+def parse(raw, kind, *, closed=False):
+    """Races by venue and number. None: the results are not complete yet.
+
+    The K file names every venue of the day. One without results has only a notice: during the day it is still racing,
+    and once the day is closed all its races were called off.
+    """
     archive_lines = raw.strip().split(b"\n")
     if not archive_lines or archive_lines[0].strip() != f"START{kind}".encode() or archive_lines[-1].strip() != f"FINAL{kind}".encode():
         raise ValueError(f"{kind}: incomplete archive markers")
-    if kind == "K" and "全レース終了後に登録されます".encode("cp932") in raw:
+    waiting = kind == "K" and NO_RESULTS in raw
+    if waiting and not closed:
         return None
     races = {}
     venue = race = None
@@ -162,6 +169,8 @@ def parse(raw, kind):
             payment = PAYOUT.match(text)
             if payment:
                 race["payouts"].setdefault(payment[1], []).extend(payment[2].split())
+    if waiting and not races:
+        return None  # no venue raced
     empty_or_cancelled = kind == "K" and all(
         any(status in race["header"] for status in ("中止", "不成立")) for race in races.values()
     )
@@ -185,7 +194,9 @@ def load(item, *, defer_unavailable=False):
             raise
         print(f"::warning::Official archive deferred for a later run: {exc}", flush=True)
         payload = None
-    return kind, day.isoformat(), parse(unpack(payload, f"{file}.txt"), kind) if payload else None
+    # The K file of a day is complete before midnight. Leave some hours for a late one.
+    closed = datetime.now(JST) >= datetime.combine(day + timedelta(days=1), time(6), JST)
+    return kind, day.isoformat(), parse(unpack(payload, f"{file}.txt"), kind, closed=closed) if payload else None
 
 
 def ingest(db, batch, refresh=False, *, defer_unavailable=False):

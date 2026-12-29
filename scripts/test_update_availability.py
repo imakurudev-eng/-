@@ -185,6 +185,25 @@ class BoatArchiveTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM ingested").fetchone()[0], 1)
         self.assertIn("HTTP 403", report.call_args_list[0].args[0])
 
+    def test_a_called_off_venue_does_not_withhold_the_results_of_the_others(self):
+        # Its notice stays in the file for good, as for Amagasaki on 2026-05-16.
+        called_off = ["13KBGN", "", "ボートレース尼　崎", "データは、この場の全レース終了後に登録されます。", "", "13KEND"]
+        raced = ["10KBGN", "   1R       予　　選　　                 H1800m  晴　  風  南西　 5m  波　  5cm",
+                 *(f"  0{n}  {n} 400{n} 白　井　　弘　文 52   33  6.87   {n}    0.11     1.51.0" for n in range(1, 7)), "", "10KEND"]
+
+        def results(clock, *venues):
+            text = "\r\n".join(["STARTK", *sum(venues, []), "FINALK"]).encode("cp932")
+            with patch.object(boat, "download", return_value=b"archive"), patch.object(boat, "unpack", return_value=text), \
+                 patch.object(boat, "datetime", wraps=datetime) as now:
+                now.now.return_value = datetime(2026, 5, *clock, tzinfo=boat.JST)
+                return boat.load(("K", date(2026, 5, 16)))[2]
+
+        self.assertIsNone(results((16, 23, 59), called_off, raced))  # It could still be racing.
+        others = results((17, 6), called_off, raced)
+        self.assertEqual([(key, len(race["boats"])) for key, race in others.items()], [(("10", 1), 6)])
+        self.assertEqual(others, results((16, 23, 59), raced))
+        self.assertIsNone(results((17, 6), called_off))  # Nobody raced.
+
 
 class RacerPeriodTests(unittest.TestCase):
     """Grades and averages change on January 1 and July 1."""
