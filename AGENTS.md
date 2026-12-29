@@ -19,6 +19,8 @@
   - `scripts/shadow/v7-protocol.json`（試験期間 `2026-12-22`〜`2027-01-20` JST 開始後は変更禁止）
 - BOATRATEの画面・一覧・予想実績の確率は「v6＋調子補正」に「長期データの予想」を混ぜたもの（`docs/boatrate-phases.md`）。計算は `boatrace/refine.mjs` と `scripts/boat_refine.py` にあり、直すときは両方を直して `verify_boat_real_parity.py` と `test_boat_refine.py` で一致を確かめる。
   - 長期データの予想は、夜の処理の最後に `scripts/boat_long.py` が `boatrace/data/long_forecast.json` へ書く（ブラウザでは計算しない）。`scripts/boat_long_model.json.gz` と `refine_params.json` は必ず一緒に置き換える。日付や識別子が合わない間は、混ぜずに「v6＋調子補正」になる。
+    - `scripts/boat_long.py`（`site_races()`）と `scripts/fit_boat_long.py`（`archive_races()`）を変更する際は、`fan` 37列形式と全特徴量を完全一致させ、実データ重複日で NaN 不一致0件・高相関パリティおよび当日結果反転・欠損に対する無漏洩テスト（`test_boat_long.py`）を確認する。
+    - `scripts/fit_boat_long.py` 等で LightGBM の `Dataset.save_binary()` を使って学習を再開する場合は、`save_binary()` が `init_score` を保存しないため、必ず `init_score` を別ファイル保存してロード直後に `set_init_score()` と存在アサーションを行う。
   - `boatrace/data/refine_params.json` は手で書き換えず、`scripts/fit_boat_refine.py` で作る。モデルの `version` を変えたら作り直す（合わない間は自動で補正なしになる）。
   - `boatrace/data/form_state.json` は夜の処理が `racer_features.json` と同じ日付で作る。片方だけを更新・復旧すると補正が外れる。
   - 当日の調子は `data/venues/` の開催場ごとのファイルに入れて配信する。初回の読み込みに `form_state.json` 全体を足さない（18場開催で約672 KiB、上限722 KiB）。

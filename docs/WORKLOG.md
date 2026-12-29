@@ -2,11 +2,11 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-30 03:30 JST 時点）
+## 現在の本番状態（2026-12-30 06:42 JST 時点）
 
-- **最新 `main` ベース**: `85634f8` に BOATRATE 長期モデル v2 昇格（`scripts/boat_long.py`・`scripts/fit_boat_long.py`・`scripts/boat_long_model.json.gz` `f6d01a7520903537`・`boatrace/data/refine_params.json`・`boatrace/index.html` 較正表）を反映。v6モデル、調子補正の `pre`/`live` 係数、v7固定ファイル、`scripts/shadow/capture.py` の `PINS`、EV係数、ブラウザJS、ルート `index.html`・`eva/`・過去予想実績は無変更。
-- **直近の修正（本件）**: 非公開 `imakurudev-eng/boatrace-archive`（2005〜2026-12-28・118.7万R）の系統的分析で実証された特徴量・モデリング改善を `boat_long` v2 として本番統合。ブラウザへの初回転送量は増減0（`long_forecast.json` v1 スキーマ維持）。
-- **その前の修正**: `fcf2378`（長期データの予想 v1 混成）・`f5a75fb`（全場中止時の公式K読み取り修正）・`8f6008a`（作業ログ更新）が `main` 反映済み。さらに `85634f8` で 2026-12-30 の番組表・一覧が自動更新済み。
+- **最新 `main` ベース**: `d1ffe54`（`b42c46a` 反映後の初回夜間・朝処理 `3ed1cd4`・`d1ffe54` が完走済み）＋ `AGENTS.md` 追記（`boat_long` の `site_races()`/`archive_races()` 37列 `fan` 整合と実データパリティ確認、LightGBM `save_binary()` 再開時の `init_score` 別保存＋`set_init_score()` 必須化を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）。
+- **直近の修正（本件）**: 非公開 `imakurudev-eng/boatrace-archive`（2005〜2026-12-28・118.7万R）の系統的分析で実証された特徴量・モデリング改善を `boat_long` v2（`b42c46a`）として本番統合。初回夜間処理（`d1ffe54`）で **`long_forecast.json`（2026-12-30・16場192R・`as_of: 2026-12-29`・`model: f6d01a7520903537`）と `program_scores.json`（`long_model: f6d01a7520903537`）の自動切替完了を確認済み**。
+- **その前の修正**: `fcf2378`（長期データの予想 v1 混成）・`f5a75fb`（全場中止時の公式K読み取り修正）・`8f6008a`（作業ログ更新）が `main` 反映済み。
 - **さらに前の修正**: `702e5b0`（BOATRATE 調子補正）、`f89124a`・`8d6f075`（TURFRATE 割安な複勝・3連単的中確率順・単勝複勝オッズ保存）、`fedb841`（中止レース扱い等）はいずれも `main` 反映済み。
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
@@ -14,7 +14,7 @@
   - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB。12/26 は不具合で0R、同日夜に修正し、12/27 は全24Rを取得。次の開催から、同じファイルの `wide` に公式ワイドオッズ、`odds.json` の各レースの `win_place` に単勝・複勝オッズも入る）
   - `jra-weights` / `jra-results`（マージ安全な `push_json_feed` 化＋2枠リレー運用）
 - **稼働モデル**:
-  - BOATRATE: **v6＋調子補正＋長期データの予想（v2）**（v6は `as_of: 2026-12-06`、補正の係数は12/26までのレースで決定、長期モデル v2 `f6d01a7520903537` は2016-01-01〜2026-12-28 の 587,633R で学習、`form_state.json`: `as_of: 2026-12-28`、`racer_features.json`: `as_of: 2026-12-28`、`today_races.json`: `2026-12-30`。次回の夜間処理で `long_forecast.json` が v2 モデルIDで書き出され、自動的に「＋長期（v2）」へ切り替わる）
+  - BOATRATE: **v6＋調子補正＋長期データの予想（v2・実運用切替済み）**（v6は `as_of: 2026-12-06`、補正の係数は12/26までのレースで決定、長期モデル v2 `f6d01a7520903537` は2016-01-01〜2026-12-28 の 587,633R で学習、`form_state.json`: `as_of: 2026-12-29`、`racer_features.json`: `as_of: 2026-12-29`、`today_races.json`: `2026-12-30`、`long_forecast.json`: `2026-12-30` / `as_of: 2026-12-29` / `model: f6d01a7520903537`）
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-27`、`today_races.json`: `169.4 KiB` gzip + `today_runs.json`: `14.0 KiB` gzip に分離済み（合算 `183.3 KiB`、分離前 `196.2 KiB` より `-12.9 KiB` 軽量化））。レース画面に初めに出る勝率は「オッズ込み」（過去の市場の評価から学んだ点数と発走前の単勝オッズ。`docs/turfrate-market.md`）で、v3は「AIだけ」を押すと出る。予想実績の公式集計はv3のまま、同一レース並置比較セクション（`blend_compare`）を追加
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**実施中**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
@@ -49,7 +49,13 @@
 
 ## 作業履歴（新しい順）
 
-### 2026-12-30 03:30 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `85634f8`） | BOATRATE 長期モデルを v2 へ強化し的中率・確率精度をさらに改善
+### 2026-12-30 06:42 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `d1ffe54`） | `AGENTS.md` へ `boat_long` パリティ・LightGBM `save_binary()` 注意点を追記＋v2 本番切替確認
+- **担当範囲**: 利用者の承認を受け、`boat_long` v2 実装時に判明した2件の再発防止ルール（`site_races()`/`archive_races()` 37列 `fan` 整合と実データパリティ確認、LightGBM `Dataset.save_binary()` 再開時の `init_score` 別保存＋`set_init_score()` 必須化）を `AGENTS.md` へ追記。あわせて初回自動バッチ（`d1ffe54`）で `long_forecast.json`・`program_scores.json` が v2 モデルID `f6d01a7520903537` へ正常切替したことを確認。
+- **主な変更ファイル**: `AGENTS.md`, `docs/WORKLOG.md`
+- **検証結果**: `d1ffe54` の `long_forecast.json`（2026-12-30・16場192R・`as_of: 2026-12-29`）と `program_scores.json`・`refine_params.json` の全3ファイルで `model = f6d01a7520903537` 一致を確認、`git diff --check`・`check_web_size.py` 合格（ドキュメントのみ変更）。
+- **次担当への引き継ぎ・注意点**: `boat_long` v2 は実運用稼働中。今後は `race-records` の前向き30日実績と v7 前向き検証（〜2027-01-20）の完了を監視する。
+
+### 2026-12-30 03:30 JST | Antigravity (Gemini) | コミット `b42c46a`（ベース `85634f8`） | BOATRATE 長期モデルを v2 へ強化し的中率・確率精度をさらに改善
 - **担当範囲**: 非公開アーカイブ `imakurudev-eng/boatrace-archive`（2005〜2026-12-28・118.7万R）での的中率向上分析から実証された事前予測改善（場×コース期待値残差分離・ボート交換世代リセット・既存 `fan` テーブルからの3着数/4期減衰/地元水面・コース別/場別決まり手傾向・戦術隣接比較・日次因果相手補正Plackett-Luce Elo・事前4クラス決まり手モデル・4年半減期の近時重み・2モデルGBDTアンサンブル・進入コース周辺化）を `boat_long` v2 として本番統合し、あわせて `refine_params.json` の混合重みと検証値を再学習した。v6モデル・調子補正の `pre`/`live` 係数・v7固定ファイル・`PINS`・EV係数・ブラウザJS・ルート `index.html`・`eva/`・過去予想実績は無変更。`boatrace-archive` の元データ・SQLiteは一切公開リポジトリに含めない。
 - **主な変更ファイル**:
   - `scripts/boat_long.py`・`scripts/fit_boat_long.py`: v2 入力計算（204項目、`site_races()` と `archive_races()` で完全一致）・事前4クラス決まり手モデル・各段2モデル（通常GBDT＋Extra-Trees）アンサンブル・進入周辺化（確率3%以上）・`--ckpt`/`--prep-bins`/`--max-sec` による再開学習対応。
