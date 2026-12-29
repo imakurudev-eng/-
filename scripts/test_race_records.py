@@ -91,16 +91,16 @@ class ForecastRecordsTest(unittest.TestCase):
             checked.append(names)
             return {"data/model_params.json": "m"}
 
-        for refine in ("c" * 64, None):
-            files["program_scores"] = {**board, "refine_sha256": refine}
+        for refine, long in (("c" * 64, "d" * 16), ("c" * 64, None), (None, None)):
+            files["program_scores"] = {**board, "refine_sha256": refine, "long_model": long}
             with patch.object(race_records, "read_app", lambda app, name: files[name]), \
                  patch.object(race_records, "verified_files", pages), \
                  patch.object(race_records, "iso_now", lambda: day + "T01:00:00+00:00"):
                 *_, forecasts, targets = race_records.capture_boat(day)
             self.assertEqual(targets, ["01-1"])
-            self.assertEqual(forecasts["01-1"].get("refine"), refine)
+            self.assertEqual((forecasts["01-1"].get("refine"), forecasts["01-1"].get("long")), (refine, long))
             self.assertEqual(forecasts["01-1"]["top15"], row["top"])
-        for name in ("data/refine_params.json", "data/form_state.json", "refine.mjs"):
+        for name in ("data/refine_params.json", "data/form_state.json", "data/long_forecast.json", "refine.mjs"):
             self.assertIn(name, checked[0])
 
     def test_returns_and_missing_are_distinct(self):

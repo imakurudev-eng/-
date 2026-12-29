@@ -41,14 +41,14 @@ python scripts/shadow/evaluate_v7.py --db .work/boatrace_history.sqlite \
 
 ## 調子補正（v6の予想に重ねる層）
 
-v6の120通りの予想を、1着・2着・3着の順に分けて計算し直す層です。v6のモデル、推論コード、固定ファイルは変えていません。画面では「v6＋調子補正」と表示します。
+v6の120通りの予想を、1着・2着・3着の順に分けて計算し直す層です。v6のモデル、推論コード、固定ファイルは変えていません。画面では「v6＋調子補正」と表示します。その上に、次の節の長期データの予想を混ぜています。
 
 | 役割 | ファイル |
 |---|---|
 | 前日までの「調子」を作る（毎晩、標準ライブラリのみ、約10秒） | `scripts/boat_form.py` → `boatrace/data/form_state.json` |
 | 補正の計算（ブラウザと一覧） | `boatrace/refine.mjs`、`scripts/forecast_boat.mjs` |
 | 補正の計算（Pythonの基準実装） | `scripts/boat_refine.py` |
-| 係数を決める（手動） | `scripts/fit_boat_refine.py` → `boatrace/data/refine_params.json` |
+| 係数と、長期データの予想を混ぜる重みを決める（手動） | `scripts/fit_boat_refine.py` → `boatrace/data/refine_params.json` |
 
 - **使う値**: 調子14項目（選手・モーター・ボート・今節の、展示タイムの差と、予想より勝てているか・着に入れているか）、出走表の13項目（体重・勝率・級別・平均ST・モーターなど）、展示後の3項目（展示タイム・展示ST・チルト）。どれもレース内の平均との差で見ます。
 - **計算**: 2着・3着の係数を決め直し、上の値の重みを足し、小さな木（深さ4・葉12まで）を重ねます。木の入力・しきい値・葉はすべて整数で、PythonとJavaScriptが必ず同じ枝に入ります。
@@ -83,13 +83,83 @@ v6の120通りの予想を、1着・2着・3着の順に分けて計算し直す
 
 ```bash
 OPENBLAS_NUM_THREADS=2 python scripts/fit_boat_refine.py --db .work/boatrace_history.sqlite \
-  --work .work/refine --check 2027-02-01 --output .work/refine/refine_params.json
+  --work .work/refine --check 2027-02-01 --output .work/refine/refine_params.json \
+  --long .work/long/a.npz .work/long/c.npz --long-model scripts/boat_long_model.json.gz
 ```
+
+- 混ぜる重みも一緒に決めるので、長期データの予想（`--long`）も要ります。作り方は次の節にあります。
 
 - 補正の元になるv6の予想は、そのレースを学習に使っていないモデルで作り直します。`fit_boat_refine.py` の `BLOCKS` に、学習と予想の期間が書いてあります。履歴は24か月分しか残らないので、流す前に手元の履歴の範囲へ合わせます。
 - `--check` の日より前のレースだけで係数を決め、その日からのレースで公開中のモデルと比べます。悪くなっていれば `boatrace/data/` へ置かないでください。
 - 置き換えたら、`verify_boat_real_parity.py`、`test_boat_refine.py`、`check_boat_browser.py` を流し、`boatrace/index.html` の「合計確率と過去の的中率を比べる」の表と、上の表の数字を直します。検証タブの表は `refine_params.json` の `check` から自動で出ます。
-- v7の前向き検証は、補正なしのv6とv7を比べています。v7へ替えるか決めるときは、「v6＋調子補正」とも比べ、v7の予想で係数を作り直してから替えてください。
+- v7の前向き検証は、補正なしのv6とv7を比べています。v7へ替えるか決めるときは、公開中の予想（v6＋調子補正＋長期データの予想）とも比べ、v7の予想で係数を作り直してから替えてください。
+
+## 長期データの予想（調子補正のあとに混ぜる層）
+
+公式サイトの長い期間の成績で学んだ、v6とは別の予想です。当日の出走表だけから、展示の前に120通りの確率を出します。画面では「＋長期」と表示します。
+
+| 役割 | ファイル |
+|---|---|
+| 入力の計算と予想（学習と毎日の計算で同じコード） | `scripts/boat_long.py` |
+| 学習済みの係数 | `scripts/boat_long_model.json.gz` |
+| 毎日の予想（夜の処理の最後、`scripts/today_card.py` から。約20秒） | `boatrace/data/long_forecast.json` |
+| 混ぜる計算 | `boatrace/refine.mjs` の `mix`、`scripts/boat_refine.py` の `mix` |
+| 学習（手動） | `scripts/fit_boat_long.py` |
+
+- **入力**: 出走表の値と、前日までの直近725日の成績から作った約110項目です。選手・モーター・ボート・場ごとの、予想より勝てているか・スタート・決まり手・展示タイム・前付けの多さなど。725日にしたのは、サイトが持つ24か月の履歴だけで毎日計算できるようにするためです。
+- **計算**: まず進入コースを予想し、次に1着・2着・3着を順に予想します。どの段も、線形の式に木（LightGBM）を重ねます。
+- **混ぜ方**: 1着・2着・3着の段ごとに、2つの予想の確率の対数へ重みを掛けて足します。重みは出走表用と展示後用で別です。
+- **外れる条件**: 次のどれかに当てはまるレースは、混ぜずに「v6＋調子補正」になります。日付・成績の最終日・モデルの識別子（`refine_params.json` の `long.model`）が合わない。6艇の選手が番組表と違う。画面で進入コースを手で変えた。朝の処理は履歴を持たないので、夜の処理で番組表が出ていなかった日は長期データの予想がない。
+- **配信**: `form` と同じように、選んだ開催場の `data/venues/<場>-<hash>.json` の `long` に入れます。
+
+### 長期データの予想を確かめた結果
+
+学習も重みも2026年11月6日までのレースだけで決め、設計をすべて固めてから、11月7日〜12月26日の7,333レースで「v6＋調子補正」と1回だけ比べました。かっこ内は差の95%区間（開催日単位の再標本化）です。
+
+| | 出走表・混ぜる前 | 出走表・混ぜた後 | 展示後・混ぜる前 | 展示後・混ぜた後 |
+|---|---:|---:|---:|---:|
+| 3連単LogLoss | 3.6820 | 3.6610（−0.025〜−0.017） | 3.6642 | 3.6499（−0.018〜−0.010） |
+| TOP15的中率 | 65.8% | 66.1%（−0.2〜+0.7pt） | 65.8% | 66.2%（+0.0〜+0.8pt） |
+| TOP10的中率 | 55.3% | 55.7%（−0.1〜+1.0pt） | 55.2% | 56.1%（+0.5〜+1.4pt） |
+| TOP5的中率 | 38.0% | 38.4%（−0.1〜+1.0pt） | 38.5% | 38.7%（−0.4〜+0.7pt） |
+| 1着的中率 | 59.9% | 60.1%（−0.2〜+0.5pt） | 60.1% | 60.5%（−0.1〜+0.8pt） |
+| 確率のずれ（ECE）1着 | 0.52% | 0.38% | 0.46% | 0.43% |
+| 確率のずれ（ECE）2着以内 | 0.56% | 0.26% | 0.33% | 0.30% |
+| 確率のずれ（ECE）3着以内 | 0.51% | 0.27% | 0.38% | 0.18% |
+
+- LogLossの改善は、出走表でも展示後でもはっきりしています。TOP15は、出走表だけの予想では増えた分が誤差の範囲に入ります。
+- 設計を決めるのに使った8月2日〜11月6日の14,606レースでは、TOP15は出走表で64.1%→64.8%、展示後で64.7%→64.9%でした。
+- 補正なしのv6と比べると、TOP15は出走表で64.6%→66.1%（+1.0〜+1.9pt）、展示後で65.0%→66.2%（+0.5〜+1.9pt）です。
+- 出走表の「混ぜる前」が上の節の表（3.6824）と少し違うのは、調子補正の係数を当て直していて、木の本数が変わったためです。展示後は同じ値になりました。
+- 公開用のモデルと重みは、確かめたあとに全レースで決め直したものです。
+
+### 長期データの予想を作り直すとき
+
+学習には、公式サイトの全期間のデータベースが要ります。非公開リポジトリ `boatrace-archive` の README の手順で作ります（公式データの複製なので、公開の場所には置きません）。`lightgbm`・`scipy`・`numpy` が必要です。GitHub Actions では流しません。
+
+```bash
+A=boatrace.sqlite; W=.work/long; F=2016-01-01
+# 進入の予想と、年ごとの入力（一度作れば使い回せる）
+python scripts/fit_boat_long.py $A $W entry --first 2020-01-01 --stop 2025-04-01
+python scripts/fit_boat_long.py $A $W inputs --first $F
+# 確かめるための予想: 学習に使っていない期間を予想する。a は重みを決める期間、c は確かめる期間（--check の日から）
+python scripts/fit_boat_long.py $A $W fit --first $F --stop 2025-12-01 --output $W/a.json.gz
+python scripts/fit_boat_long.py $A $W predict --first 2025-12-01 --stop 2027-02-01 --model $W/a.json.gz --output $W/a.npz
+python scripts/fit_boat_long.py $A $W fit --first $F --stop 2027-02-01 --output $W/c.json.gz
+python scripts/fit_boat_long.py $A $W predict --first 2027-02-01 --model $W/c.json.gz --output $W/c.npz
+# 公開するモデル: 全部のレースで学ぶ（scripts/boat_long_model.json.gz に書く）
+python scripts/fit_boat_long.py $A $W fit --first $F
+# 混ぜる重みと、公開中の予想との比較
+python scripts/fit_boat_refine.py --db .work/boatrace_history.sqlite --work .work/refine --check 2027-02-01 \
+  --long $W/a.npz $W/c.npz --long-model scripts/boat_long_model.json.gz --output .work/refine/refine_params.json
+```
+
+4コア・メモリ15 GBの機械で、入力の計算に約10分、`fit` 1回に約12分、`fit_boat_refine.py` に約25分かかります。`fit` は10 GB前後のメモリを使うので、ほかの重い処理と同時に流さないでください。
+
+- **学ぶ期間**: 2016年からにしています。2025年11月までのレースで学び、続く8か月の36,574レースで1着の誤差（LogLoss）を比べると、2020年からは1.1440、2016年からは1.1430、2013年からは1.1434でした。古いほど良いわけではありません。進入の予想は、傾向が年々変わるので、2020年からのほうが2014年からより良い結果でした（0.6634と0.6649）。
+- **木の本数**: 500本に固定しています。同じ8か月で測ると、3つの段とも400〜700本でほとんど変わりません。最後の8週間で止めどきを決めると、171本で早く止まりすぎ、1着の誤差が約0.001悪くなりました。
+- モデルのファイル（`scripts/boat_long_model.json.gz`）と `refine_params.json` は必ず一緒に置き換えます。識別子が合わない間は、長期データの予想を混ぜません。
+- 入力の計算（`boat_long.py`）を変えたら、`inputs` からやり直します。`WINDOW` を伸ばすときは、サイトの履歴が同じ長さだけ必要です。
 
 ## 公開前と復旧時の確認
 

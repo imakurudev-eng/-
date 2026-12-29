@@ -9,6 +9,7 @@ from pathlib import Path
 
 SOURCE_NAMES = ("local_affinity.json", "local_course_counts.json")
 BUNDLE_NAMES = ("boatrace_data.json", "racer_features.json", "model_params.json", "refine_params.json", "form_state.json",
+                "long_forecast.json",
                 "model_eval.json", "eval_history.json")
 RATING_STATE = ("ratings", "motors", "motor_last_days")  # of racer_features.json, read by the page from model v7 on
 
@@ -50,6 +51,10 @@ def stage(root):
             name: {key: v for key, v in table.items() if (key in ids if name in ("racers", "meets") else key[:2] == jcd)}
             if isinstance(table, dict) else table for name, table in form.items()
         }
+    long = json.loads((data / "long_forecast.json").read_bytes())
+    if long["date"] == today_obj.get("date"):
+        for jcd, races in long["venues"].items():
+            by_venue[jcd]["long"] = {**long, "venues": {jcd: races}}
 
     receipt = history_receipt(data)
     output = data / "venues"

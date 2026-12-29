@@ -90,8 +90,10 @@ def collect(day, overlay=None):
         work, forecasts = zip(*scored)
         if (Path(folder) / "boatrace/data/refine_params.json").exists():  # published since 2026-12-29
             from export_board import corrected
-            refined = corrected(program, [x[0] for x in work], forecasts)
-            print(f"{day}: {len(work)} races, {'with' if refined else 'WITHOUT'} the daily correction", flush=True)
+            long = Path(folder) / "boatrace/data/long_forecast.json"  # published since the version that also counts its races
+            refined = corrected(program, [x[0] for x in work], forecasts, *([json.loads(long.read_bytes())] if long.exists() else []))
+            refined, mixed = refined if isinstance(refined, tuple) else (refined, 0)
+            print(f"{day}: {len(work)} races, {'with' if refined else 'WITHOUT'} the daily correction, {mixed} with the long-run forecast", flush=True)
             forecasts = refined or forecasts
     return [(day, p, *x[1:]) for x, p in zip(work, forecasts, strict=True)]
 

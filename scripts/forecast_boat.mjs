@@ -3,9 +3,9 @@
 import fs from "node:fs";
 import { HIGH_CLASS_RE, resolveExtWeightAge, resolveGradeP } from "../boatrace/live-race.mjs";
 import { CLASS_MAP, assembleModelContext, predictRace } from "../boatrace/race-model.mjs";
-import { formRows, refinedRace, usableRefinement } from "../boatrace/refine.mjs";
+import { formRows, longLogs, refinedRace, usableRefinement } from "../boatrace/refine.mjs";
 
-const { day, races, entries: venueEntries } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { day, races, entries: venueEntries, long } = JSON.parse(fs.readFileSync(0, "utf8"));
 const read = name => JSON.parse(fs.readFileSync(new URL(`../boatrace/data/${name}.json`, import.meta.url)));
 const model = read("model_params");
 const params = read("refine_params");
@@ -48,8 +48,9 @@ function forecast({ venue, number, entries, grade, clock, preview }) {
   }
   const plain = predictRace(model, slots, contexts);
   const form = usable && formRows(state, features.as_of, venue, day, entries.map(e => [e[1], e[4], e[6]]), venueEntries[venue]);
+  const logs = usable && longLogs(long, params, features.as_of, venue, day, number, entries.map(e => e[1]));
   const row = race => race.trifecta.toSorted(([a], [b]) => a.localeCompare(b)).map(([, p]) => p);
-  return { plain: row(plain), refined: form ? row(refinedRace(model, params, slots, contexts, form)) : null };
+  return { plain: row(plain), refined: form ? row(refinedRace(model, params, slots, contexts, form, logs)) : null, mixed: Boolean(form && logs) };
 }
 
 process.stdout.write(JSON.stringify(races.map(forecast)));

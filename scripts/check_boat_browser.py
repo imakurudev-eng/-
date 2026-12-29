@@ -269,6 +269,7 @@ with sync_playwright() as pw:
     mode = p_cmp.locator("#race-model-mode").inner_text()
     assert mode.startswith("v") and mode.endswith("出走表モード") and ("＋調子補正" in mode) == corrected, mode
     board = json.loads((stage / "data/program_scores.json").read_bytes())
+    assert ("＋長期" in mode) == bool(corrected and board.get("long_model")), mode
     if bool(board.get("refine_sha256")) != corrected:
         assert "片方だけ" in p_cmp.locator("#board-alert").text_content()
     # The odds cover both pools: every view shows the same EV, from the corrected chance and the expected payout.

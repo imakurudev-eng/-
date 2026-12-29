@@ -3,9 +3,9 @@ import { bindRatingState, motorDayResets, ratingFeatures } from "./ratings.mjs";
 import { publicRevision } from "./public-version.mjs?v=3";
 import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
-import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261229-1";
+import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261229-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { formRows, refinedRace, usableRefinement } from "./refine.mjs?v=1";
+import { formRows, longLogs, refinedRace, usableRefinement } from "./refine.mjs?v=2";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261229-1";
 import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261228-1";
 
@@ -62,6 +62,7 @@ let EVALUATION = null;
 let EVAL_HISTORY = null;
 let BOAT_FEATURES = null;
 let REFINEMENT = null; // numbers of refine.mjs that fit MODEL, or null: the forecast model alone
+let LONG_FORECAST = null; // all of long_forecast.json, only where the venue files do not bring it
 let FORM_STATE = null; // all of form_state.json with the full roster. Before that every venue file brings its part
 let TODAY = null;
 let OFFICIAL_TODAY_RAW = null;
@@ -1906,7 +1907,10 @@ function renderRaceSimulation() {
   const raceDay = ACTIVE_RACE?.date ?? getJstDate();
   const form = REFINEMENT && formRows(FORM_STATE ?? venues.get(stadium.jcd)?.form, resultsUntil(), stadium.jcd, raceDay,
     appState.raceSlots.map(s => [s.reg, s.motorNo ?? null, s.hullNo ?? null]), currentCards?.flatMap(r => r[3]));
-  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form) : predictRace(MODEL, boats, contexts);
+  // The long-run forecast expects its own entry, so it stays out of a race whose courses were changed by hand.
+  const long = form && !appState.raceSlots.some(s => s.manualCourse)
+    ? longLogs(LONG_FORECAST ?? venues.get(stadium.jcd)?.long, REFINEMENT, resultsUntil(), stadium.jcd, raceDay, activeR?.rno, racers.map(r => r.reg)) : null;
+  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form, long) : predictRace(MODEL, boats, contexts);
   const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null, ...s.slice(12)]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
@@ -1924,7 +1928,7 @@ function renderRaceSimulation() {
     MODEL?.model_id || MODEL?.version || 0,
     venues.get(stadium.jcd)?.as_of,
     stadium.jcd, appState.raceSeason, appState.raceWind, grade, weather, wave, raceMeta,
-    racers.map(r => r.reg), withoutExhibition, form,
+    racers.map(r => r.reg), withoutExhibition, form, long,
   ]);
   let before;
   if (lastBeforeCache && lastBeforeCache.model === MODEL && lastBeforeCache.key === beforeKey) {
@@ -1947,7 +1951,7 @@ function renderRaceSimulation() {
     race = conditionOnStarters(race, refundSet) || race;
     before = conditionOnStarters(before, refundSet) || before;
   }
-  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""} ` : "従来モデル · ";
+  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""}${long ? "＋長期" : ""} ` : "従来モデル · ";
   const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
   document.getElementById("race-model-mode").textContent = `${verTag}${mode}${count}`;
@@ -3460,7 +3464,7 @@ function renderEvaluation() {
   renderRefinementCheck();
 }
 
-/** What the correction by daily form changed on races after the ones it was fitted on. */
+/** What daily form and the long-run forecast changed on races after the ones that they were fitted on. */
 function renderRefinementCheck() {
   const panel = document.getElementById("refine-eval");
   const check = REFINEMENT?.check;
@@ -3472,10 +3476,10 @@ function renderRefinementCheck() {
   const row = (label, { before, after }) => `<tr><th scope="row">${label}</th>${columns.map(([key, , show]) =>
     `<td class="r">${show(before[key])} → <strong>${show(after[key])}</strong></td>`).join("")}</tr>`;
   const { first, last, races } = check.pre;
-  panel.innerHTML = `<h3>調子補正の効果（補正前 → 補正後）</h3><table class="data-table num">
+  panel.innerHTML = `<h3>調子補正と長期データの効果（v6だけ → 公開中の予想）</h3><table class="data-table num">
     <thead><tr><th>対象</th>${columns.map(([, name]) => `<th class="r">${name}</th>`).join("")}</tr></thead>
     <tbody>${row("出走表", check.pre)}${row("展示後", check.live)}</tbody></table>
-    <p class="section-sub">${first}〜${last} の${races.toLocaleString()}R。補正の係数は、この期間より前のレースだけで決めて確かめました。</p>`;
+    <p class="section-sub">${first}〜${last} の${races.toLocaleString()}R。この期間より前のレースだけで学習し、係数を決めて確かめました。</p>`;
 }
 
 function renderVenueDrift() {
@@ -4575,10 +4579,11 @@ async function init() {
       const latest = DATA.meta.model_as_of;
       const expectedFeatAsOf = DATA.meta.features_as_of ?? latest;
       const featureAsset = partialRoster ? "racer_features_active" : "racer_features";
-      let [model, params, state, features] = await Promise.all([
+      let [model, params, state, long, features] = await Promise.all([
         optional("model_params"),
         optional("refine_params"),
         partialRoster ? null : optional("form_state"),
+        partialRoster ? null : optional("long_forecast"),
         optional(featureAsset).then(f => {
           if (featuresValidFor(f, expectedFeatAsOf, null)) return f;
           return partialRoster ? optional("racer_features") : f;
@@ -4603,6 +4608,7 @@ async function init() {
         MODEL = model;
         REFINEMENT = usableRefinement(params, model) ? params : null;
         if (!partialRoster) FORM_STATE ??= state ?? {};
+        if (!partialRoster) LONG_FORECAST ??= long;
         showBoardModel();
         clearDataWarning();
         document.getElementById("exh-select").hidden = true;

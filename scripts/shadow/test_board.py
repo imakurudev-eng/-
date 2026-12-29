@@ -122,11 +122,24 @@ class TestProgram(unittest.TestCase):
                               entries=entries, ids=ids, board_only=True, preview=preview))
         program = {"date": "2099-12-20", "venues": {c["venue"]: [[c["number"], c["clock"], "", c["entries"]]] for c in cards}}
         plain = [p["pre"] for p in predict("boatrace", cards)]
-        refined = corrected(program, cards, plain)
-        self.assertEqual(len(refined), len(cards))
+        refined, mixed = corrected(program, cards, plain)
+        self.assertEqual((len(refined), mixed), (len(cards), 0))
         for a, b in zip(plain, refined, strict=True):
             summarize(b)
             self.assertGreater(max(abs(x-y) for x, y in zip(a, b, strict=True)), 1e-3)
+        # The long-run forecast enters the races that it was made for, and no others.
+        logs = [450 + 7 * (i % 11) for i in range(120)]
+        params = json.loads((DATA / "refine_params.json").read_bytes())
+        long = {"version": 1, "model": params["long"]["model"], "date": program["date"], "as_of": features["as_of"],
+                "venues": {c["venue"]: {str(c["number"]): {"ids": c["ids"], "logs": logs}} for c in cards[:6]}}
+        long["venues"][cards[2]["venue"]][str(cards[2]["number"])]["ids"] = cards[3]["ids"]
+        both, mixed = corrected(program, cards, plain, long)
+        self.assertEqual(mixed, 5)
+        for n, (a, b) in enumerate(zip(refined, both, strict=True)):
+            summarize(b)
+            self.assertEqual(a == b, n in (2, 6, 7))
+        for changed in ({"model": "another"}, {"date": "2099-12-21"}, {"as_of": "2026-01-01"}, {"version": 2}):
+            self.assertEqual(corrected(program, cards, plain, {**long, **changed}), (refined, 0))
         plain[3] = plain[4]
         self.assertIsNone(corrected(program, cards, plain))
         # Results of the race day itself are never used.
@@ -205,6 +218,9 @@ class TestProgram(unittest.TestCase):
             state = json.loads((DATA / "form_state.json").read_bytes())
             self.assertEqual(out["refine_sha256"], digest((DATA / "refine_params.json").read_bytes())
                              if state["as_of"] == features["as_of"] else None)
+            long = json.loads((DATA / "long_forecast.json").read_bytes())
+            self.assertEqual(out["long_model"], long["model"] if out["refine_sha256"] and
+                             (long["date"], long["as_of"]) == (today["date"], features["as_of"]) else None)
             with patch("export_board.corrected", return_value=None):  # The model alone also makes a board.
                 export(dst, fetch=lambda day: {})
             alone = json.loads((dst / "program_scores.json").read_bytes())

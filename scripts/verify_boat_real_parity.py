@@ -60,7 +60,10 @@ def main():
                     "probabilities": rank.marginal(p[None])[0].tolist(),
                 }
             )
-            races.append((slots, row["contexts"], row["form"]))
+            # Any numbers of a realistic size serve this comparison. Every third race goes without.
+            long = [300 + (37 * index + 101 * k + 13 * k * k) % 900 for k in range(120)] if index % 3 else None
+            fixtures[-1]["long"] = long
+            races.append((slots, row["contexts"], row["form"], long))
     if refined:
         for fixture, q in zip(fixtures, boat_refine.forecast(model, refinement, races), strict=True):
             fixture["refined"] = [q.tolist(), rank.marginal(q[None])[0].tolist()]

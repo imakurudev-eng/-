@@ -1,4 +1,4 @@
-// Correction of the v6 forecast with the daily form and the race card.
+// Correction of the v6 forecast with the daily form and the race card, then mixed with the long-run forecast.
 // Reference implementation: scripts/boat_refine.py. Both must agree within 1e-9.
 import { effectiveLiveCourses, liveFraction, parseSeries, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { motorDayResets } from "./ratings.mjs";
@@ -7,6 +7,7 @@ const UNIT = 1000; // of the values in form_state.json
 const MEET_GAP = 2;
 const GRID = 1024; // the inputs, thresholds and leaves of the trees are whole numbers in units of 1/GRID and 1/LEAF
 const LEAF = 1000;
+const LONG_UNIT = 100; // -log(probability) of the long-run forecast is published in units of 1/LONG_UNIT
 const BOATS = [0, 1, 2, 3, 4, 5];
 const FORM = ["racer_exh", "motor_exh", "hull_exh", "meet_exh", "racer_win", "racer_place", "racer_win_long",
   "racer_place_long", "motor_win", "motor_place", "hull_win", "hull_place", "meet_win", "meet_place"];
@@ -18,7 +19,15 @@ const AT = Object.fromEntries(ITEMS.map((name, i) => [name, i]));
 
 // The published numbers fit this code and this forecast model.
 export function usableRefinement(params, model) {
-  return params?.version === 1 && String(params.items) === String(ITEMS) && params.base_version === model?.version;
+  return params?.version === 2 && String(params.items) === String(ITEMS) && params.base_version === model?.version;
+}
+
+// Numbers of the long-run forecast (scripts/boat_long.py) for these six racers in frame order, or null.
+// Like the form, `file` (long_forecast.json) must end with the results that the forecast is built on.
+export function longLogs(file, params, featuresAsOf, venue, raceDay, number, ids) {
+  if (file?.version !== 1 || file.model !== params.long.model || file.date !== raceDay || file.as_of !== featuresAsOf) return null;
+  const race = file.venues[venue]?.[number];
+  return race && String(race.ids) === String(ids) ? race.logs : null;
 }
 
 // Form before the race day of the six boats [registration, motor number, hull number] (scripts/boat_form.py).
@@ -134,14 +143,39 @@ function refine(par, p, lanes, items) {
   });
 }
 
+// Weighted logs of both forecasts, place by place. weights: [own, long-run] for 1st, 2nd and 3rd.
+function mix(weights, p, numbers) {
+  let n = 0;
+  const long = split(p.map((rows, i) => rows.map((row, j) => row.map((_, k) =>
+    i !== j && i !== k && j !== k ? Math.exp(-numbers[n++] / LONG_UNIT) : 0))));
+  const own = split(p);
+  const next = (stage, a, b) => {
+    const z = a.map((v, i) => v === -Infinity ? v : weights[2 * stage] * v + weights[2 * stage + 1] * b[i]);
+    const top = Math.max(...z);
+    const e = z.map(v => Math.exp(v - top));
+    const total = sum(e);
+    return e.map(v => v / total);
+  };
+  const first = next(0, own.win, long.win);
+  return BOATS.map(i => {
+    const second = next(1, own.second[i], long.second[i]);
+    return BOATS.map(j => i === j ? new Array(6).fill(0)
+      : next(2, own.third[i][j], long.third[i][j]).map(q => first[i] * second[j] * q));
+  });
+}
+
 const blend = (a, b, f) => a.map((rows, i) => rows.map((row, j) => row.map((v, k) => f(v, b[i][j][k]))));
 
 // Same result shape as predictRace(). Without exhibition times this is the forecast from the race card.
-export function refinedRace(model, params, slots, contexts, form) {
+// long: the race's numbers from longLogs(), or null to do without.
+export function refinedRace(model, params, slots, contexts, form, long = null) {
   const own = { ...model, rank_heads: { pre: params.pre.heads, live: params.live.heads } };
   const share = liveFraction(slots.filter(s => s[3] != null).length);
   const rows = cardItems(slots, contexts).map((row, i) => [...form[i], ...row]);
-  const part = (mode, p, lanes) => refine(params[mode], p, lanes, rows);
+  const part = (mode, p, lanes) => {
+    const own = refine(params[mode], p, lanes, rows);
+    return long ? mix(params.long[mode], own, long) : own;
+  };
   const before = share < 1 ? cube(predictRace(own, slots.map(s => [...s.slice(0, 3), null, ...s.slice(4)]), contexts)) : null;
   let result = before && part("pre", before, slots.map(s => s[1] - 1));
   if (share > 0) {

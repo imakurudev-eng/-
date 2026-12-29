@@ -25,6 +25,15 @@ def run(*args, check=True):
     return subprocess.run(args, cwd=ROOT, check=check).returncode
 
 
+def score():
+    """Forecast the program in the checkout and stage it. Without the long-run forecast the board does without it."""
+    if run(sys.executable, "scripts/boat_long.py", check=False):
+        print("::warning::Long-run forecast not updated. The board and the page do without it for this day")
+    run(sys.executable, "scripts/shadow/export_board.py", "--directory", "boatrace/data")
+    run(sys.executable, "scripts/check_web_size.py")
+    run("git", "add", *(f"boatrace/data/{name}.json" for name in ("today_races", "program_scores", "long_forecast")))
+
+
 def publish(day):
     """Return True after pushing the day's program and its scores."""
     run("git", "fetch", "origin", "main")
@@ -44,9 +53,7 @@ def publish(day):
     elif state != "board":  # "board": the program came out before this run's results, so score it again.
         print(f"{day}: nothing to publish ({state})")
         return False
-    run(sys.executable, "scripts/shadow/export_board.py", "--directory", "boatrace/data")
-    run(sys.executable, "scripts/check_web_size.py")
-    run("git", "add", "boatrace/data/today_races.json", "boatrace/data/program_scores.json")
+    score()
     if run("git", "diff", "--cached", "--quiet", check=False) == 0:
         return False
     run("git", "commit", "-m", "Update BOAT RACE morning data [skip ci]")
@@ -65,9 +72,7 @@ def publish(day):
                     remote_path.write_bytes(local_card)
             except (OSError, ValueError):
                 remote_path.write_bytes(local_card)
-            run(sys.executable, "scripts/shadow/export_board.py", "--directory", "boatrace/data")
-            run(sys.executable, "scripts/check_web_size.py")
-            run("git", "add", "boatrace/data/today_races.json", "boatrace/data/program_scores.json")
+            score()
             if run("git", "diff", "--cached", "--quiet", check=False) == 0:
                 return False
             run("git", "commit", "-m", "Update BOAT RACE morning data [skip ci]")

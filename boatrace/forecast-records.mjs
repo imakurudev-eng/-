@@ -538,7 +538,8 @@ function renderTickets(details, row) {
     add(li, "strong", code);
     add(li, "span", rate(p, 1));
   }
-  add(info, "p", "モデル " + row.model.slice(0, 12) + (f.refine ? "＋調子補正 " + f.refine.slice(0, 12) : "") + " ／ 履歴最終日 " + row.history);
+  add(info, "p", "モデル " + row.model.slice(0, 12) + (f.refine ? "＋調子補正 " + f.refine.slice(0, 12) : "") +
+    (f.long ? "＋長期 " + f.long.slice(0, 12) : "") + " ／ 履歴最終日 " + row.history);
   const links = add(info, "div", "", "evidence");
   addExternalLink(links, "記録時の実行ログ", repository + "/actions/runs/" + row.run + "/attempts/" + row.attempt);
   if (r.source && !jra && r.source.startsWith("https://www1.mbrace.or.jp/od2/K/")) {

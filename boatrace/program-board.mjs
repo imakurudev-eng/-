@@ -294,6 +294,7 @@ export function mountProgramBoard({
     date.textContent = isStale ? `${program.date}（本日分 取得待ち）` : `${program.date}　朝・出走表`;
     date.classList.toggle("is-stale", isStale);
     document.getElementById("board-refined").hidden = !scores.refine_sha256;
+    document.getElementById("board-long").hidden = !scores.long_model;
 
     const notices = [];
     if (isStale) {

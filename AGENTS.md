@@ -13,11 +13,12 @@
 - 公開 JSON は各 gzip 500 KiB 未満（`boatrace/data/racer_features.json` は 320 KiB 未満）。
 - Python ↔ JavaScript の確率差は `< 1e-9` を厳守（許容誤差やテスト閾値の緩和禁止）。
 - モデル精度・数値精度・既存機能を犠牲にした軽量化を禁止。
-- 未検証候補（例: BOATRATE v7）を昇格条件達成前に本番昇格させない（現行本番: BOATRATE v6＋調子補正 / TURFRATE v3）。
+- 未検証候補（例: BOATRATE v7）を昇格条件達成前に本番昇格させない（現行本番: BOATRATE v6＋調子補正＋長期データの予想 / TURFRATE v3）。
 - 固定ピンや凍結済みプロトコルを変更しない:
   - `scripts/shadow/capture.py` (`PINS`、`boatrace/frozen/race-model-v6.mjs`、`jra/frozen/race-model-v3.mjs`)
   - `scripts/shadow/v7-protocol.json`（試験期間 `2026-12-22`〜`2027-01-20` JST 開始後は変更禁止）
-- BOATRATEの画面・一覧・予想実績の確率は「v6＋調子補正」（`docs/boatrate-phases.md`）。計算は `boatrace/refine.mjs` と `scripts/boat_refine.py` にあり、直すときは両方を直して `verify_boat_real_parity.py` と `test_boat_refine.py` で一致を確かめる。
+- BOATRATEの画面・一覧・予想実績の確率は「v6＋調子補正」に「長期データの予想」を混ぜたもの（`docs/boatrate-phases.md`）。計算は `boatrace/refine.mjs` と `scripts/boat_refine.py` にあり、直すときは両方を直して `verify_boat_real_parity.py` と `test_boat_refine.py` で一致を確かめる。
+  - 長期データの予想は、夜の処理の最後に `scripts/boat_long.py` が `boatrace/data/long_forecast.json` へ書く（ブラウザでは計算しない）。`scripts/boat_long_model.json.gz` と `refine_params.json` は必ず一緒に置き換える。日付や識別子が合わない間は、混ぜずに「v6＋調子補正」になる。
   - `boatrace/data/refine_params.json` は手で書き換えず、`scripts/fit_boat_refine.py` で作る。モデルの `version` を変えたら作り直す（合わない間は自動で補正なしになる）。
   - `boatrace/data/form_state.json` は夜の処理が `racer_features.json` と同じ日付で作る。片方だけを更新・復旧すると補正が外れる。
   - 当日の調子は `data/venues/` の開催場ごとのファイルに入れて配信する。初回の読み込みに `form_state.json` 全体を足さない（18場開催で約672 KiB、上限722 KiB）。

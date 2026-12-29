@@ -64,10 +64,16 @@ class TodayCardTests(unittest.TestCase):
         (data / "local_affinity.json").write_text(json.dumps({"_as_of": "2026-12-23"}))
         (data / "boatrace_data.json").write_text(json.dumps({"meta": {"to": "2026-12-23"}}))
         self.card(data, "2026-12-23")
+        (data / "long_forecast.json").write_text(json.dumps({"date": "2026-12-23"}))
         scripts = self.clone / "scripts"
         (scripts / "shadow").mkdir(parents=True)
         shutil.copy(Path(today_card.__file__).with_name("push_data.sh"), scripts)
         (scripts / "check_web_size.py").write_text("")
+        (scripts / "boat_long.py").write_text(
+            "import json\nfrom pathlib import Path\nd = Path('boatrace/data')\n"
+            "if Path('.work/no_history').exists(): raise SystemExit(1)\n"
+            "day = json.loads((d / 'today_races.json').read_bytes())['date']\n"
+            "(d / 'long_forecast.json').write_text(json.dumps({'date': day}))\n")
         # The stub counts its calls and stays pending until `ready_at`.
         (scripts / "fetch_results_and_programs.py").write_text(
             "import json, sys\nfrom pathlib import Path\n"
@@ -104,13 +110,20 @@ class TodayCardTests(unittest.TestCase):
 
     def published(self):
         return [json.loads(self.git(self.origin, "show", f"main:boatrace/data/{name}.json"))["date"]
-                for name in ("today_races", "program_scores")]
+                for name in ("today_races", "program_scores", "long_forecast")]
 
     def test_program_and_scores_are_pushed_together_after_a_short_wait(self):
         (self.clone / ".work/ready_at").write_text("3")
         self.assertTrue(today_card.publish(self.DAY))
-        self.assertEqual(self.published(), [self.DAY, self.DAY])
+        self.assertEqual(self.published(), [self.DAY] * 3)
         self.assertEqual(self.pauses.call_count, 2)
+
+    def test_program_is_published_without_the_long_run_forecast_when_that_fails(self):
+        (self.clone / ".work/ready_at").write_text("1")
+        (self.clone / ".work/no_history").touch()
+        self.assertTrue(today_card.publish(self.DAY))
+        self.assertEqual(self.published(), [self.DAY, self.DAY, "2026-12-23"])
+        self.assertIn("::warning::", self.report.call_args.args[0])
 
     def test_pending_program_leaves_the_previous_publication(self):
         (self.clone / ".work/ready_at").write_text("9")

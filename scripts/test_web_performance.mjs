@@ -91,7 +91,7 @@ test("every venue has the same inputs as the original files", {skip: !process.en
     return stub(await read(url));
   });
   const ids=new Set([...Object.keys(affinity),...Object.keys(courses.counts)]);
-  const [form, today] = await Promise.all([source("form_state"), source("today_races")]);
+  const [form, today, long] = await Promise.all(["form_state", "today_races", "long_forecast"].map(source));
   for (let n=1;n<=24;n++) {
     const jcd=String(n).padStart(2,"0");
     const shard=await loader.ensure(jcd);
@@ -101,6 +101,8 @@ test("every venue has the same inputs as the original files", {skip: !process.en
     }
     const card = today.venues[jcd]?.flatMap(race => race[3]);
     assert.equal(Boolean(shard.form), Boolean(card));
+    assert.deepEqual(shard.long, long.date === today.date && long.venues[jcd]
+      ? { ...long, venues: { [jcd]: long.venues[jcd] } } : undefined);
     for (const race of today.venues[jcd] ?? []) {
       const rows = state => formRows(state, form.as_of, jcd, "2099-12-20", race[3].map(b => [b[1], b[4], b[6]]), card);
       assert.equal(rows(form).length, 6);

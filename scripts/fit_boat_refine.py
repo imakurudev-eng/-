@@ -1,15 +1,18 @@
 """Fit the correction of the BOATRATE v6 forecast (boat_refine.py) and write boatrace/data/refine_params.json.
 
 Run by hand when the forecast model or the items change; it is not part of the nightly job.
-  python scripts/fit_boat_refine.py --db history.sqlite --work DIR [--check DATE] [--output FILE]
+  python scripts/fit_boat_refine.py --db history.sqlite --work DIR --long FORECASTS.npz ... [--check DATE] [--output FILE]
 1. race features of v6, the items and the form before every race
 2. forecasts of v6 models that never saw the race they forecast (BLOCKS)
 3. the correction, fitted on the races before --check and measured once on the races from that day on,
    against the published model; the published numbers are then fitted on all races
+4. the weights of the mix with the long-run forecast (--long, from fit_boat_long.py predict), learned on the races from
+   WEIGH on, where neither the long-run model nor the correction used for it has seen a race
 """
 import argparse
 from collections import defaultdict
 from datetime import date, timedelta
+from functools import cache
 import json
 from multiprocessing import Pool
 from pathlib import Path
@@ -21,7 +24,8 @@ from scipy.optimize import minimize, minimize_scalar
 from scipy.special import logsumexp, softmax
 
 import boat_form
-from boat_refine import ITEMS, LEAF, card_items, centre, linear, refine, split, tree_inputs
+from boat_refine import ITEMS, LEAF, LONG_UNIT, card_items, centre, linear, mix, refine, split, tree_inputs
+from boat_long import read_model
 from official import write_json
 import rank_model as rank
 import train_models as T
@@ -33,6 +37,7 @@ BLOCKS = ((("2025-10-01", "2026-08-01"), ("2025-02-15", "2025-10-01")),
           (("2024-12-26", "2026-06-01"), ("2026-06-01", "2026-09-24")),
           (("2024-12-26", "2026-11-07"), ("2026-09-24", "9999-12-31")))
 FIRST = "2025-04-01"  # the form needs a few months to settle
+WEIGH = "2025-12-01"
 TREES = {"max_depth": 4, "num_leaves": 12, "learning_rate": .05, "min_child_samples": 1000, "reg_lambda": 200.0,
          "colsample_bytree": .5, "subsample": .7, "subsample_freq": 1, "seed": 1, "verbose": -1}
 MODES = ("pre", "live")
@@ -215,6 +220,31 @@ def corrected(par, mode, scores, lanes, items):
     return np.concatenate([refine(par, tickets[a:a + 2000], courses[a:a + 2000], items[a:a + 2000]) for a in range(0, len(z), 2000)])
 
 
+def long_numbers(paths, race):
+    """The long-run forecast of our races as published (whole numbers), nan where there is none."""
+    ids = np.array([int(day.replace("-", "") + venue + number) for day, venue, number in race])
+    out = np.full((len(ids), 120), np.nan)
+    for path in paths:
+        z = np.load(path)
+        at = np.minimum(np.searchsorted(ids, z["id"]), len(ids) - 1)
+        ours = ids[at] == z["id"]
+        if not np.isnan(out[at[ours]]).all():
+            raise ValueError("Two long-run forecasts of one race")
+        out[at[ours]] = np.rint(-LONG_UNIT * z["L"][ours].astype(float))
+    return out
+
+
+def weigh(tickets, long, place):
+    """Weights of boat_refine.mix() for two forecasts that were made without these races."""
+    at, order, weights = np.arange(len(place)), np.argsort(place, 1)[:, :3], []
+    for k, steps in enumerate(zip(split(tickets), split(np.exp(-long / LONG_UNIT)))):
+        a, b = (step[(at, *order[:, :k].T)] for step in steps)
+        left = np.isfinite(a)
+        both = np.stack([np.where(left, v, 0) for v in (a, b)], 2)
+        weights += conditional_logit(both, np.where(left, 0.0, -np.inf), order[:, k]).round(4).tolist()
+    return weights
+
+
 def compare(new, old, place, dates):
     """Trifecta forecasts of the same races: log loss, hits of the 15 most likely tickets and of the favourite, calibration."""
     out = {"races": len(place), "first": str(min(dates)), "last": str(max(dates))}
@@ -247,6 +277,8 @@ def main():
     parser.add_argument("--until", default="9999-12-31", help="ignore races from this day on")
     parser.add_argument("--model", default="boatrace/data/model_params.json")
     parser.add_argument("--output")
+    parser.add_argument("--long", nargs="+", required=True, help="forecasts of races that the long-run model had not seen")
+    parser.add_argument("--long-model", required=True, help="the long-run model that will be published with --output")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     warnings.filterwarnings("ignore", message=".*best_iteration.*")
@@ -269,29 +301,46 @@ def main():
     base = dict(np.load(work / "base.npz"))
     published = json.loads(Path(args.model).read_text())
     usable = (dates >= FIRST) & (dates < args.until)
-    result = {"version": 1, "base_version": published["version"], "items": ITEMS["live"]}
+    result = {"version": 2, "base_version": published["version"], "items": ITEMS["live"]}
+    long = long_numbers(args.long, data["race"])
+    told = ~np.isnan(long[:, 0])
 
-    def fitted(mode, rows):
+    @cache
+    def fitted(mode, stop):
+        """The correction fitted on the races before that day."""
+        rows = np.flatnonzero(usable & (dates < stop))
         return fit(mode, (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]), data["lanes"][rows],
                    data["items"][rows][:, :, :len(ITEMS[mode])], place[rows], dates[rows])
 
+    def weights(mode, until):
+        par = fitted(mode, WEIGH)
+        rows = np.flatnonzero(usable & told & (dates >= WEIGH) & (dates < until))
+        print(mode, "weights of the mix from", len(rows), "races", flush=True)
+        return weigh(corrected(par, mode, (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]), data["lanes"][rows],
+                               data["items"][rows][:, :, :len(ITEMS[mode])]), long[rows], place[rows])
+
     if args.check:
-        report, checked = {}, dict(result)
+        report, checked = {}, {**result, "long": {mode: weights(mode, args.check) for mode in MODES}}
+        print(checked["long"], flush=True)
         rows = np.flatnonzero(usable & (dates >= args.check))
         for mode in MODES:
-            par = checked[mode] = fitted(mode, np.flatnonzero(usable & (dates < args.check)))
+            par = checked[mode] = fitted(mode, args.check)
             scores = (T.boat_scores(published, features(data, rows), mode) if args.check > published["data_used_until"]
                       else (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]))
             old = rank.distribution_v5(*scores, softmax(scores[1], axis=1), published["rank_heads"][mode],
                                        courses=data["lanes"][rows] if mode == "live" else None)
-            new = corrected(par, mode, scores, data["lanes"][rows], data["items"][rows][:, :, :len(ITEMS[mode])])
+            alone = corrected(par, mode, scores, data["lanes"][rows], data["items"][rows][:, :, :len(ITEMS[mode])])
+            new = np.where(told[rows][:, None], mix(checked["long"][mode], alone, np.nan_to_num(long[rows], nan=100)), alone)
+            step = compare(new, alone, place[rows], dates[rows])
+            print(mode, "what the long-run forecast adds:", json.dumps(step, indent=1), flush=True)
             report[mode] = {**compare(new, old, place[rows], dates[rows]), "trees": [len(t) for t in par["trees"]]}
             print(mode, json.dumps(report[mode], indent=1), flush=True)
         result["check"] = report
         write_json(work / "check_params.json", checked)  # what was measured, for further checks on the same days
     if args.output:
-        rows = np.flatnonzero(usable)
-        result.update(fitted_until=str(max(dates[rows])), **{mode: fitted(mode, rows) for mode in MODES})
+        model = read_model(args.long_model)["id"]
+        result.update(fitted_until=str(max(dates[usable])), **{mode: fitted(mode, args.until) for mode in MODES},
+                      long={"model": model, **{mode: weights(mode, args.until) for mode in MODES}})
         write_json(args.output, result)
 
 

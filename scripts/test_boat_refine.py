@@ -121,7 +121,8 @@ class RefineTest(unittest.TestCase):
 
     def test_published_numbers_fit_the_code(self):
         self.assertEqual(self.params["items"], list(boat_refine.ITEMS["live"]))
-        self.assertEqual(self.params["version"], 1)
+        self.assertEqual(self.params["version"], 2)
+        self.assertEqual({mode: len(w) for mode, w in self.params["long"].items() if mode != "model"}, {"pre": 6, "live": 6})
         for mode, items in boat_refine.ITEMS.items():
             par, columns = self.params[mode], len(items) + 8
             self.assertEqual([len(par[k]) for k in ("sd", "second", "third")], [len(items)] * 3)
@@ -162,13 +163,16 @@ class RefineTest(unittest.TestCase):
                                  "general", 3, 3, [*DEFAULT_RECENT[:3], round(rng.uniform(.1, .2), 3), *DEFAULT_RECENT[4:]], DEFAULT_TACTICAL, [0] * 4,
                                  [0, None, None, None, None, 0, 0, 0, 1, -1, 0]])
             form = rng.normal(0, .3, (6, len(boat_form.ITEMS))).round(4).tolist()
-            races.append([slots, contexts, form])
+            long = rng.integers(250, 1400, 120).tolist() if case % 3 else None
+            races.append([slots, contexts, form, long])
         expected = boat_refine.forecast(self.model, self.params, races)
         self.assertEqual(expected.shape, (len(races), 120))
         self.assertGreater(expected.min(), 0)
         self.assertLess(np.abs(expected.sum(1) - 1).max(), 1e-12)
-        for (slots, contexts, _), wanted in zip(races, expected):
+        without = boat_refine.forecast(self.model, self.params, [race[:3] for race in races])
+        for (slots, contexts, _, long), wanted, alone in zip(races, expected, without):
             self.assertGreater(np.abs(wanted - race_prediction(self.model, slots, contexts)).max(), 1e-4)
+            self.assertEqual(np.array_equal(wanted, alone), long is None)
         actual = node('import { refinedRace } from "./boatrace/refine.mjs"; '
                       'process.stdout.write(JSON.stringify(input.races.map(race => { '
                       'const r = refinedRace(input.model, input.params, ...race); '
@@ -178,10 +182,23 @@ class RefineTest(unittest.TestCase):
             self.assertLess(np.abs(np.array(tickets) - wanted).max(), 1e-9)
             self.assertLess(np.abs(np.array(marginals) - rank.marginal(wanted[None])[0]).max(), 1e-9)
 
+    def test_the_long_run_forecast_must_be_made_for_this_very_race(self):
+        ids = [4001, 4002, 4003, 4004, 4005, 4006]
+        file = {"version": 1, "model": "m", "date": "2026-12-30", "as_of": "2026-12-29", "venues": {"02": {"7": {"ids": ids, "logs": [1, 2]}}}}
+        params, race = {"long": {"model": "m"}}, ["2026-12-29", "02", "2026-12-30", 7, ids]
+        cases = [[file, params, *race], [None, params, *race], [{}, params, *race]]
+        cases += [[{**file, key: value}, params, *race] for key, value in
+                  (("version", 2), ("model", "n"), ("date", "2026-12-31"), ("as_of", "2026-12-28"), ("venues", {}))]
+        for at, value in ((0, "2026-12-28"), (1, "03"), (2, "2026-12-31"), (3, 8), (3, None), (4, ids[::-1])):
+            cases.append([file, params, *race[:at], value, *race[at + 1:]])
+        self.assertEqual(node('import { longLogs } from "./boatrace/refine.mjs"; '
+                              'process.stdout.write(JSON.stringify(input.map(x => longLogs(...x))));', cases),
+                         [[1, 2]] + [None] * (len(cases) - 1))
+
     def test_only_matching_numbers_are_used(self):
         params = {k: self.params[k] for k in ("version", "base_version", "items")}
         cases = [[params, {"version": 6}], [params, {"version": 7}], [params, None], [None, {"version": 6}], [None, None],
-                 [{**params, "version": 2}, {"version": 6}], [{**params, "items": params["items"][1:]}, {"version": 6}]]
+                 [{**params, "version": 1}, {"version": 6}], [{**params, "items": params["items"][1:]}, {"version": 6}]]
         self.assertEqual(node('import { usableRefinement } from "./boatrace/refine.mjs"; '
                               'process.stdout.write(JSON.stringify(input.map(x => Boolean(usableRefinement(...x)))));', cases),
                          [True] + [False] * 6)

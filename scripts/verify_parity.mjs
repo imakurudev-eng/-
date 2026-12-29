@@ -104,7 +104,7 @@ if (process.argv[2]) {
     assert.deepEqual(assembled, test.contexts);
     compare(predictRace(model, test.slots, assembled), test.tickets, test.probabilities, `Case ${index}`);
     if (test.refined) {
-      compare(refinedRace(model, refinement, test.slots, assembled, test.form), ...test.refined, `Corrected case ${index}`);
+      compare(refinedRace(model, refinement, test.slots, assembled, test.form, test.long), ...test.refined, `Corrected case ${index}`);
       refined++;
     }
   }

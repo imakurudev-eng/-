@@ -5,8 +5,9 @@ other_data=${1:?other data directory required}
 phase=${2:-}
 safe_changes=(":(exclude)$other_data/*.json")
 if [[ "$phase" == evening ]]; then
-  # Evening never generates the program pair. A concurrent morning can publish it.
-  safe_changes+=(":(exclude)boatrace/data/today_races.json" ":(exclude)boatrace/data/program_scores.json")
+  # Evening never generates the program with its scores. A concurrent morning can publish it.
+  safe_changes+=(":(exclude)boatrace/data/today_races.json" ":(exclude)boatrace/data/program_scores.json"
+                 ":(exclude)boatrace/data/long_forecast.json")
 fi
 for attempt in 1 2 3; do
   git fetch origin refs/heads/main:refs/remotes/origin/main

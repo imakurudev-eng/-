@@ -2,6 +2,7 @@
 
 The published model stays untouched. Its forecast is split into 1st place, 2nd given 1st and 3rd given both,
 and every step is corrected with the daily form (boat_form.py) and with values of the race card.
+Then every step is mixed with the long-run forecast of the race (boat_long.py), where there is one.
 The numbers come from fit_boat_refine.py and are published as boatrace/data/refine_params.json.
 """
 import numpy as np
@@ -17,6 +18,7 @@ LIVE = ("exhibition", "exhibition_st", "tilt")
 ITEMS = {"pre": FORM + CARD, "live": FORM + CARD + LIVE}
 GRID = 1024  # tree inputs are whole numbers in units of 1/GRID, so that Python and the browser take the same branches
 LEAF = 1000  # so are the leaves, in units of 1/LEAF
+LONG_UNIT = 100  # -log(probability) of the long-run forecast is published in units of 1/LONG_UNIT
 AT = {name: i for i, name in enumerate(ITEMS["live"])}
 I, J, K = ORDERS.T
 PAIRS = np.array([(i, j) for i in range(6) for j in range(6) if i != j])
@@ -132,17 +134,46 @@ def refine(par, tickets, lanes, items):
     return first[:, 0, I] * second[:, I, J] * third[:, I, J, K]
 
 
+def mix(weights, tickets, long):
+    """Weighted logs of the corrected forecast and of the long-run forecast (published numbers), place by place."""
+    steps = []
+    for (own, other), a, b in zip(np.reshape(weights, (3, 2)), split(tickets), split(np.exp(-np.asarray(long) / LONG_UNIT))):
+        left = np.isfinite(a)
+        z = np.full(a.shape, -np.inf)
+        z[left] = own * a[left] + other * b[left]
+        possible = left.any(-1)
+        p = np.zeros(a.shape)
+        p[possible] = softmax(z[possible], axis=-1)
+        steps.append(p)
+    first, second, third = steps
+    return first[:, I] * second[:, I, J] * third[:, I, J, K]
+
+
 def forecast(model, params, races):
-    """(n, 120) forecasts as in the browser of races (slots, contexts, form), mixed like the model while exhibition times come in."""
+    """(n, 120) forecasts as in the browser, mixed like the model while exhibition times come in.
+
+    races: (slots, contexts, form) or (slots, contexts, form, numbers of the long-run forecast or None).
+    """
+    longs = [race[3] if len(race) > 3 else None for race in races]
+    races = [race[:3] for race in races]
+
+    def with_long(mode, tickets, at):
+        known = [k for k, i in enumerate(at) if longs[i] is not None]
+        if known:
+            tickets[known] = mix(params["long"][mode], tickets[known], np.array([longs[at[k]] for k in known]))
+        return tickets
+
     own = {**model, "rank_heads": {mode: params[mode]["heads"] for mode in ("pre", "live")}}
     before = np.array([race_prediction(own, [[*s[:3], None, *s[4:]] for s in slots], contexts) for slots, contexts, _ in races])
     items = np.array([np.concatenate([np.asarray(form, float), card_items(slots, contexts)], 1) for slots, contexts, form in races])
     out = refine(params["pre"], before, np.array([[s[1] - 1 for s in race[0]] for race in races]), items[:, :, :len(ITEMS["pre"])])
+    out = with_long("pre", out, range(len(races)))
     share = np.array([live_fraction(sum(s[3] is not None for s in race[0])) for race in races], float)[:, None]
     seen = np.flatnonzero(share)
     if len(seen):
         f, mixed = share[seen], np.array([race_prediction(own, *races[i][:2]) for i in seen])
         live = refine(params["live"], (mixed - (1 - f) * before[seen]) / f,
                       np.array([effective_live_courses(races[i][0]) for i in seen]), items[seen])
+        live = with_long("live", live, seen)
         out[seen] = (1 - f) * out[seen] + f * live
     return out
