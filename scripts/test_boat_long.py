@@ -86,8 +86,9 @@ class HistoryTest(unittest.TestCase):
             r = L.Races(L.site_races(history(change)[0]))
             rows = np.flatnonzero(r.day == r.day.max())
             values.append(L.inputs(r, rows, entry))
-        for x, lane in values[1:]:
-            np.testing.assert_array_equal(lane, values[0][1])
+        for x, lanes, chance in values[1:]:
+            np.testing.assert_array_equal(lanes, values[0][1])
+            np.testing.assert_array_equal(chance, values[0][2])
             for name in values[0][0]:
                 np.testing.assert_array_equal(x[name], values[0][0][name], name)
         self.assertEqual(set(saved["inputs"]), set(values[0][0]))
@@ -98,9 +99,12 @@ class PublishedTest(unittest.TestCase):
         saved = L.read_model()
         name = saved.pop("id")
         self.assertEqual(name, hashlib.sha256(json.dumps(saved, sort_keys=True).encode()).hexdigest()[:16])
-        self.assertEqual((saved["version"], saved["window"]), (1, L.WINDOW))
+        self.assertEqual((saved["version"], saved["window"]), (2, L.WINDOW))
         self.assertEqual(len(saved["spread"]), len(L.LINEAR) + 3)  # and the classes A1, A2 and B2
         self.assertEqual((len(saved["weights"]), len(saved["trees"])), (3, 3))
+        self.assertTrue(saved.get("kim_trees"))
+        self.assertEqual(len(saved["stage_weights"]), 2)
+        self.assertTrue(all(len(stage) == len(saved["stage_weights"]) for stage in saved["trees"]))
         self.assertEqual(json.loads((DATA / "refine_params.json").read_bytes())["long"]["model"], name)
 
     def test_a_day_gets_120_probabilities_for_every_race(self):
