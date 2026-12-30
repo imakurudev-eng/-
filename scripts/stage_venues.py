@@ -19,6 +19,10 @@ def history_receipt(data):
                                    for name in SOURCE_NAMES)).hexdigest()
 
 
+# race_records.py and shadow/capture.py record a forecast only while these are served byte for byte as in the repository.
+COMPARED = {"race-model.mjs", "ratings.mjs", "refine.mjs"}
+
+
 def without_comments(code):
     """A script without the lines that hold only a // comment: the published copy need not carry them."""
     return "".join(line for line in code.splitlines(keepends=True) if not line.lstrip().startswith("//"))
@@ -147,7 +151,8 @@ def stage(root):
     for name in SOURCE_NAMES:
         (data / name).unlink()
     for script in (*root.glob("*.js"), *root.glob("*.mjs")):
-        script.write_text(without_comments(script.read_text()))
+        if script.name not in COMPARED:
+            script.write_text(without_comments(script.read_text()))
 
 if __name__ == "__main__":
     stage(Path(sys.argv[1]) / "boatrace")
