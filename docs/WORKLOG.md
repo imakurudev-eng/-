@@ -65,7 +65,8 @@
   - 公開から次の夜の処理まで、詳細画面は「v6＋調子補正」になり、一覧は公開前に作った「＋長期」入りの値のまま。夜の処理のあとに `long_forecast.json` の `model` と `program_scores.json` の `long_model` が `e9e63e9a7abed6a1` でそろったかを確認する。
   - 戻すときは、このコミットを `git revert` する（モデルと `refine_params.json` が一緒に戻る）。戻した日の残りも「＋長期」が外れる。
   - 小さな補正の手本の2本目の台本はこのリポジトリにない（`docs/boatrate-phases.md` の「作り直すとき」）。
-  - 最後の確認（2027-01-21以降のレースで1回だけ）の合格条件と、場ごとの展示の数値を使うかは、利用者の判断待ち。
+  - 最後の確認（2027-01-21以降の5,200レースで1回だけ）の合格条件は、12/30に利用者が承認した。`docs/boatrate-final-check.md` に固定してある。結果を見てから変えない。
+  - 場ごとの展示の数字（一周・まわり足・直線）は、予想に使う方針を利用者が決めた（12/30）。締切前に出ているかは未確認で、これを先に確かめる。
 
 ### 2026-12-30 06:42 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `d1ffe54`） | `AGENTS.md` へ `boat_long` パリティ・LightGBM `save_binary()` 注意点を追記＋v2 本番切替確認
 - **担当範囲**: 利用者の承認を受け、`boat_long` v2 実装時に判明した2件の再発防止ルール（`site_races()`/`archive_races()` 37列 `fan` 整合と実データパリティ確認、LightGBM `Dataset.save_binary()` 再開時の `init_score` 別保存＋`set_init_score()` 必須化）を `AGENTS.md` へ追記。あわせて初回自動バッチ（`d1ffe54`）で `long_forecast.json`・`program_scores.json` が v2 モデルID `f6d01a7520903537` へ正常切替したことを確認。
