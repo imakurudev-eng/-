@@ -1,5 +1,5 @@
 """Unit tests for BOAT RACE T-4min official 3連単 & 2連複 odds collector."""
-from datetime import datetime
+from datetime import datetime, timedelta
 import gzip
 import http.server
 import itertools
@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 import boat_live_odds
+import boat_site_exhibition
 import data_branch
 from boat_live_odds import (
     ORDERS,
@@ -410,6 +411,69 @@ class FetchFailureTest(unittest.TestCase):
         self.assertIsNone(page)
 
 
+class SiteExhibitionTrialTest(unittest.TestCase):
+    """The one-day look at the venues' own exhibition times."""
+    DAY = "2026-12-31"
+    PAGE = "<table><tr><th>まわり足</th></tr>" + "".join(
+        f"<tr><td>{i}</td><td>選手</td><td>36.{i}0</td><td>5.{i}0</td><td>7.{i}0</td></tr>" for i in range(1, 7)) + "</table>"
+
+    def run_day(self, venues, answer, saved=None, races=12, every=30):
+        """Step through a day whose races start at 10:00. answer(url, lead) -> (status, html)"""
+        self.clock, self.asked = datetime.fromisoformat(f"{self.DAY}T09:00:00+09:00"), []
+        cards = [{"key": f"{v}-{n}", "venue": v, "number": n, "deadline": f"{10 + (n - 1) // 2}:{30 * ((n - 1) % 2):02d}"}
+                 for v in venues for n in range(1, races + 1)]
+
+        def read(url):
+            self.asked.append(url)
+            return answer(url)
+
+        trial = boat_site_exhibition.Trial(self.DAY, saved, read=read, now=lambda: self.clock, sleep=lambda s: None)
+        with patch("builtins.print"):
+            while self.clock.hour < 17:
+                trial.step(cards)
+                self.clock += timedelta(seconds=every)
+        return trial.record
+
+    def test_a_race_is_read_once_seven_minutes_before_its_deadline(self):
+        record = self.run_day(["19"], lambda url: (200, self.PAGE))
+        self.assertEqual((record["requests"], len(record["races"])), (12, 12))
+        for row in record["races"].values():
+            self.assertEqual([r["lead_sec"] for r in row["readings"]], [420])
+            self.assertEqual(row["readings"][0]["values"][0], [36.1, 5.1, 7.1])
+            self.assertTrue(row["readings"][0]["named"])
+        self.assertEqual(self.asked[0], "https://www.boatrace-shimonoseki.jp/modules/yosou/group-cyokuzen.php?day=20261231&race=1&if=0&kind=2")
+
+    def test_missing_numbers_are_looked_for_once_more(self):
+        late = lambda url: (200, self.PAGE if self.clock.minute % 30 >= 24 else "<p>まわり足</p>")
+        record = self.run_day(["19"], late, races=2)
+        self.assertEqual([[r["lead_sec"], bool(r["values"])] for r in record["races"]["19-1"]["readings"]], [[420, False], [300, True]])
+        self.assertEqual(record["requests"], 4)
+
+    def test_venues_without_numbers_are_left_alone(self):
+        record = self.run_day(["19"], lambda url: (0, ""))
+        self.assertEqual((record["requests"], len(record["races"])), (6, 3))
+        record = self.run_day(["01"], lambda url: (404, ""))  # never gave any: both addresses once
+        self.assertEqual((record["requests"], len(record["races"])), (2, 1))
+        self.assertEqual(self.run_day(["02"], lambda url: (200, self.PAGE))["requests"], 0)  # no address
+
+    def test_the_day_has_a_limit_that_a_later_window_keeps(self):
+        known = sorted(boat_site_exhibition.KNOWN)
+        record = self.run_day(known, lambda url: (200, self.PAGE))
+        self.assertEqual(record["requests"], boat_site_exhibition.MAX_REQUESTS)
+        self.assertEqual(self.run_day(known, lambda url: (200, self.PAGE), saved=record)["requests"], boat_site_exhibition.MAX_REQUESTS)
+        self.assertEqual(self.run_day(["19"], lambda url: (200, self.PAGE), saved={**record, "date": "2026-12-30"})["requests"], 12)
+
+    def test_it_runs_on_its_day_alone_and_never_stops_the_odds(self):
+        with patch("boat_site_exhibition.threading.Thread") as thread, patch("builtins.print"):
+            self.assertIsNone(boat_site_exhibition.start("2027-01-01", Path("."), []))
+            thread.assert_not_called()
+            self.assertIsNotNone(boat_site_exhibition.start(boat_site_exhibition.TRIAL_DAY, Path("missing"), []))
+        trial = boat_site_exhibition.Trial(self.DAY, sleep=unittest.mock.Mock(side_effect=[None, SystemExit]))
+        with patch.object(trial, "step", side_effect=ValueError) as step, patch("builtins.print"), self.assertRaises(SystemExit):
+            trial.watch([])
+        self.assertEqual(step.call_count, 2)
+
+
 class PublishTest(unittest.TestCase):
     """Runs against real repositories in a temporary folder."""
 
@@ -571,6 +635,20 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(json.loads((two / "odds.json").read_bytes()), feed)
         self.assertEqual(self.git(self.root / "remote.git", "rev-parse", "boat-odds"), before)
         self.assertEqual(data_branch.MAX_GZIP_BYTES, 500 * 1024)
+
+    def test_the_trial_record_travels_with_the_odds(self):
+        one, two = self.clone("one"), self.clone("two")
+        trial = boat_site_exhibition.Trial("2026-12-31")
+        with patch("time.sleep"), patch("builtins.print"):
+            self.assertTrue(boat_live_odds.publish(one / "odds.json", self.feed("2026-12-31", v02_1=("10:00:00", "a")), trial))
+            self.assertFalse((one / boat_site_exhibition.FILE).exists())  # nothing read yet
+            trial.record["races"]["19-1"] = {"venue": "19"}
+            feed = self.feed("2026-12-31", v02_2=("10:30:00", "b"))
+            self.assertTrue(boat_live_odds.publish(two / "odds.json", feed, trial))  # the branch has moved on
+            self.assertTrue(boat_live_odds.publish(two / "odds.json", feed, trial))
+        saved = json.loads(self.git(self.root / "remote.git", "show", f"boat-odds:{boat_site_exhibition.FILE}"))
+        self.assertEqual(saved["races"], trial.record["races"])
+        self.assertEqual(set(self.published()["races"]), {"v02-1", "v02-2"})
 
     def test_newer_day_is_not_replaced(self):
         one, two = self.clone("one"), self.clone("two")

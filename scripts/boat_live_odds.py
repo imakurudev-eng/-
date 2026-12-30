@@ -21,6 +21,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import boat_site_exhibition
 from data_branch import push_odds
 from official import JST, write_json
 
@@ -526,7 +527,7 @@ def next_wait_seconds(
     return min(waits)
 
 
-def publish(path: Path, feed: dict) -> bool:
+def publish(path: Path, feed: dict, trial=None) -> bool:
     raw = json.dumps(feed, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     gz_size = len(gzip.compress(raw, mtime=0))
     if gz_size >= 500 * 1024:
@@ -538,6 +539,9 @@ def publish(path: Path, feed: dict) -> bool:
 
     message = f"BOAT RACE T-4m odds {feed['date']} ({len(feed['races'])}R) [skip ci]"
     git("add", path.name)
+    if trial and (found := trial.text()):
+        (path.parent / boat_site_exhibition.FILE).write_text(found + "\n", encoding="utf-8")
+        git("add", boat_site_exhibition.FILE)
     diff = git("diff", "--cached", "--quiet", check=False)
     if diff.returncode != 0:
         git("commit", "-m", message)
@@ -610,16 +614,17 @@ def main():
         return
 
     failures: dict[str, tuple[int, datetime]] = {}
+    trial = boat_site_exhibition.start(day, args.publish, cards)
     pending_push = False
     stop = time.monotonic() + args.max_hours * 3600
     while time.monotonic() < stop:
         captured = capture_due_races(day, cards, feed, failures=failures)
         if captured or pending_push:
-            pending_push = not publish(path, feed)
+            pending_push = not publish(path, feed, trial)
         wait = next_wait_seconds(day, cards, feed, datetime.now(JST), failures)
         if wait is None:
             if pending_push:
-                publish(path, feed)
+                publish(path, feed, trial)
             print(f"All races for {day} finished or captured ({len(feed['races'])}R).", flush=True)
             write_github_output("finished", "true")
             return
@@ -630,7 +635,7 @@ def main():
         time.sleep(max(1.0, min(wait, MAX_SLEEP_SEC, remaining_budget)))
 
     if pending_push:
-        publish(path, feed)
+        publish(path, feed, trial)
     done = next_wait_seconds(day, cards, feed, datetime.now(JST), failures) is None
     print(
         f"Window complete ({len(feed['races'])}R captured, finished={done}).",

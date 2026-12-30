@@ -67,6 +67,8 @@
   - 小さな補正の手本の2本目の台本はこのリポジトリにない（`docs/boatrate-phases.md` の「作り直すとき」）。
   - 最後の確認（2027-01-21以降の5,200レースで1回だけ）の合格条件は、12/30に利用者が承認した。`docs/boatrate-final-check.md` に固定してある。結果を見てから変えない。
   - 場ごとの展示の数字（一周・まわり足・直線）は、予想に使う方針を利用者が決めた（12/30）。締切前に出ているかは未確認で、これを先に確かめる。
+  - その確認として、12/31の1日だけ、オッズ収集の中で締切7分前に場のページを読む（`scripts/boat_site_exhibition.py`）。数字が無ければ5分前にもう一度だけ読む。3レース続けて無い場はやめ、これまで一度も取れていない場は最初の1レースだけ見る。その日の上限は110回。
+  - 記録は `boat-odds` ブランチの `exhibition_trial.json`。画面にも予想にも使わない。12/31を過ぎると何もしない。続けるか外すかは、結果を見て利用者が決める。
 
 ### 2026-12-30 06:42 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `d1ffe54`） | `AGENTS.md` へ `boat_long` パリティ・LightGBM `save_binary()` 注意点を追記＋v2 本番切替確認
 - **担当範囲**: 利用者の承認を受け、`boat_long` v2 実装時に判明した2件の再発防止ルール（`site_races()`/`archive_races()` 37列 `fan` 整合と実データパリティ確認、LightGBM `Dataset.save_binary()` 再開時の `init_score` 別保存＋`set_init_score()` 必須化）を `AGENTS.md` へ追記。あわせて初回自動バッチ（`d1ffe54`）で `long_forecast.json`・`program_scores.json` が v2 モデルID `f6d01a7520903537` へ正常切替したことを確認。
