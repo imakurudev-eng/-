@@ -219,8 +219,9 @@ class TestProgram(unittest.TestCase):
             self.assertEqual(out["refine_sha256"], digest((DATA / "refine_params.json").read_bytes())
                              if state["as_of"] == features["as_of"] else None)
             long = json.loads((DATA / "long_forecast.json").read_bytes())
-            self.assertEqual(out["long_model"], long["model"] if out["refine_sha256"] and
-                             (long["date"], long["as_of"]) == (today["date"], features["as_of"]) else None)
+            wanted = json.loads((DATA / "refine_params.json").read_bytes())["long"]["model"]  # another one until the night after a new model
+            self.assertEqual(out["long_model"], wanted if out["refine_sha256"] and
+                             (long["model"], long["date"], long["as_of"]) == (wanted, today["date"], features["as_of"]) else None)
             with patch("export_board.corrected", return_value=None):  # The model alone also makes a board.
                 export(dst, fetch=lambda day: {})
             alone = json.loads((dst / "program_scores.json").read_bytes())

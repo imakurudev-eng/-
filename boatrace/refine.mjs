@@ -1,4 +1,5 @@
 // Correction of the v6 forecast with the daily form and the race card, then mixed with the long-run forecast.
+// That one is made the evening before, so exhibit() ends with what the exhibition would have changed in it.
 // Reference implementation: scripts/boat_refine.py. Both must agree within 1e-9.
 import { effectiveLiveCourses, liveFraction, parseSeries, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { motorDayResets } from "./ratings.mjs";
@@ -105,6 +106,22 @@ function treeSum(trees, row) {
   return total / LEAF;
 }
 
+function softmax(z) {
+  const top = Math.max(...z);
+  const e = z.map(v => Math.exp(v - top));
+  const total = sum(e);
+  return e.map(v => v / total);
+}
+
+// Probabilities of all orders by frame from step(picks), those of the next finisher after the frames in `picks`.
+function chain(step) {
+  const first = step([]);
+  return BOATS.map(i => {
+    const second = step([i]);
+    return BOATS.map(j => i === j ? new Array(6).fill(0) : step([i, j]).map(q => first[i] * second[j] * q));
+  });
+}
+
 // Probabilities of the next finisher after the frames in `picks`.
 function step(par, race, picks) {
   const { logs, lanes, frameAt, x, items, power } = race;
@@ -123,10 +140,7 @@ function step(par, race, picks) {
       logs.win[pick], power[pick]));
     return score + treeSum(par.trees[picks.length], row.map(v => Math.floor(v * GRID + .5)));
   });
-  const top = Math.max(...z);
-  const e = z.map(v => Math.exp(v - top));
-  const total = sum(e);
-  return e.map(v => v / total);
+  return softmax(z);
 }
 
 function refine(par, p, lanes, items) {
@@ -136,11 +150,7 @@ function refine(par, p, lanes, items) {
     frameAt: BOATS.map(lane => lanes.indexOf(lane)),
     power: x.map(row => .5 * row[AT.motor_exh] + .5 * row[AT.racer_exh] + .3 * row[AT.meet_exh]),
   };
-  const first = step(par, race, []);
-  return BOATS.map(i => {
-    const second = step(par, race, [i]);
-    return BOATS.map(j => i === j ? new Array(6).fill(0) : step(par, race, [i, j]).map(q => first[i] * second[j] * q));
-  });
+  return chain(picks => step(par, race, picks));
 }
 
 // Weighted logs of both forecasts, place by place. weights: [own, long-run] for 1st, 2nd and 3rd.
@@ -164,6 +174,41 @@ function mix(weights, p, numbers) {
   });
 }
 
+// The mixed forecast with what the exhibition would have changed in its long-run part. Few trees, learned from large models that
+// know the exhibition times and are too big for a page. after, card: the own forecast in it after the exhibition and from the race
+// card alone. Speeds are in 0.1 s. Unknown times count as the mean of the race, as do all of a race with fewer than four.
+function exhibit(par, p, after, card, lanes, items) {
+  const times = items.map(row => row[AT.exhibition]);
+  let seen = times.map(Number.isFinite);
+  const count = seen.filter(Boolean).length;
+  if (count < 4) seen = seen.map(() => false);
+  const centred = values => {
+    const mean = sum(values.map((v, i) => seen[i] ? v : 0)) / count;
+    return values.map((v, i) => seen[i] ? v - mean : 0);
+  };
+  const speed = centred(times).map(v => Math.min(2, Math.max(-2, -10 * v)));
+  const surprise = centred(speed.map((v, i) => v - (items[i][AT.racer_exh] + items[i][AT.motor_exh] + items[i][AT.hull_exh] + par.usual[i])));
+  const [top, next] = speed.map((v, i) => seen[i] ? v : -9).sort((a, b) => b - a);
+  const lead = speed.map((v, i) => count < 4 ? 0 : v - (seen[i] && v >= top ? next : top));
+  const [logs, own, bare] = [p, after, card].map(split);
+  const frameAt = BOATS.map(lane => lanes.indexOf(lane));
+  const at = (values, lane) => lane >= 0 && lane <= 5 ? values[frameAt[lane]] : -9;
+  return chain(picks => {
+    const base = given(logs, picks);
+    return softmax(BOATS.map(i => {
+      if (picks.includes(i)) return -Infinity;
+      const lane = lanes[i];
+      const row = [lane, lane - i, logs.win[i], speed[i], surprise[i], lead[i], at(speed, lane - 1), at(speed, lane + 1),
+        at(surprise, lane - 1), at(surprise, lane + 1), at(speed, 0), at(surprise, 0), at(logs.win, lane - 1), at(logs.win, lane + 1),
+        at(logs.win, 0), items[i][AT.meet_exh], items[i][AT.racer_exh], items[i][AT.motor_exh]];
+      picks.forEach((pick, k) => row.push(given(logs, picks.slice(0, k + 1))[i], lanes[pick], lane - lanes[pick], speed[pick],
+        surprise[pick], logs.win[pick]));
+      row.push(Math.min(5, Math.max(-5, given(own, picks)[i] - given(bare, picks)[i]))); // how far the exhibition moved the own forecast
+      return base[i] + treeSum(par.trees[picks.length], row.map(v => Math.floor((v === -Infinity ? -20 : v) * GRID + .5)));
+    }));
+  });
+}
+
 const blend = (a, b, f) => a.map((rows, i) => rows.map((row, j) => row.map((v, k) => f(v, b[i][j][k]))));
 
 // Same result shape as predictRace(). Without exhibition times this is the forecast from the race card.
@@ -172,16 +217,17 @@ export function refinedRace(model, params, slots, contexts, form, long = null) {
   const own = { ...model, rank_heads: { pre: params.pre.heads, live: params.live.heads } };
   const share = liveFraction(slots.filter(s => s[3] != null).length);
   const rows = cardItems(slots, contexts).map((row, i) => [...form[i], ...row]);
-  const part = (mode, p, lanes) => {
-    const own = refine(params[mode], p, lanes, rows);
-    return long ? mix(params.long[mode], own, long) : own;
-  };
-  const before = share < 1 ? cube(predictRace(own, slots.map(s => [...s.slice(0, 3), null, ...s.slice(4)]), contexts)) : null;
-  let result = before && part("pre", before, slots.map(s => s[1] - 1));
+  const withLong = (mode, p) => long ? mix(params.long[mode], p, long) : p;
+  const extra = long && params.long.exhibit;
+  const before = share < 1 || extra ? cube(predictRace(own, slots.map(s => [...s.slice(0, 3), null, ...s.slice(4)]), contexts)) : null;
+  const card = before && refine(params.pre, before, slots.map(s => s[1] - 1), rows);
+  let result = share < 1 && withLong("pre", card);
   if (share > 0) {
     const mixed = cube(predictRace(own, slots, contexts));
-    const live = part("live", before ? blend(mixed, before, (m, b) => (m - (1 - share) * b) / share) : mixed, effectiveLiveCourses(slots));
-    result = before ? blend(result, live, (a, b) => (1 - share) * a + share * b) : live;
+    const lanes = effectiveLiveCourses(slots);
+    const after = refine(params.live, share < 1 ? blend(mixed, before, (m, b) => (m - (1 - share) * b) / share) : mixed, lanes, rows);
+    const live = extra ? exhibit(extra, withLong("live", after), after, card, lanes, rows) : withLong("live", after);
+    result = share < 1 ? blend(result, live, (a, b) => (1 - share) * a + share * b) : live;
   }
   const tickets = [];
   for (const i of BOATS) for (const j of BOATS) for (const k of BOATS) if (i !== j && i !== k && j !== k) tickets.push(result[i][j][k]);

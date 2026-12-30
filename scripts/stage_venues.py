@@ -19,6 +19,11 @@ def history_receipt(data):
                                    for name in SOURCE_NAMES)).hexdigest()
 
 
+def without_comments(code):
+    """A script without the lines that hold only a // comment: the published copy need not carry them."""
+    return "".join(line for line in code.splitlines(keepends=True) if not line.lstrip().startswith("//"))
+
+
 def stage(root):
     data = root / "data"
     base = json.loads((data / "boatrace_data.json").read_bytes())
@@ -141,8 +146,8 @@ def stage(root):
     page.write_text(html)
     for name in SOURCE_NAMES:
         (data / name).unlink()
-
-
+    for script in (*root.glob("*.js"), *root.glob("*.mjs")):
+        script.write_text(without_comments(script.read_text()))
 
 if __name__ == "__main__":
     stage(Path(sys.argv[1]) / "boatrace")

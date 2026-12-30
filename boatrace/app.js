@@ -5,7 +5,7 @@ import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261229-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { formRows, longLogs, refinedRace, usableRefinement } from "./refine.mjs?v=2";
+import { formRows, longLogs, refinedRace, usableRefinement } from "./refine.mjs?v=3";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261229-1";
 import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261228-1";
 

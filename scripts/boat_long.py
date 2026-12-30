@@ -1,10 +1,12 @@
 """Long-run forecast of BOATRATE: a second forecast of the day's races, learned from years of official results.
 
 fit_boat_long.py fits it on the official archive. Here the same inputs are computed from the rolling two-year history,
-so one implementation serves both. Every input uses earlier days only. The site mixes the forecast with the corrected
+so one implementation serves both. Every input uses earlier days only. Two models of different kinds read them, trees and a small
+network that compares the six boats at once (fit_boat_net.py), and the forecast is the mean of both. The site mixes the forecast with the corrected
 v6 forecast (boat_refine.py, refine.mjs). It is written once a day as boatrace/data/long_forecast.json.
 """
 import argparse
+import base64
 import gzip
 import json
 import re
@@ -847,6 +849,71 @@ def logs(z):
     return z - logsumexp(z, axis=1, keepdims=True)
 
 
+def packed(numbers):
+    """Numbers of the network as text: shape and half precision, by name."""
+    return {name: [list(np.shape(v)), base64.b64encode(np.asarray(v, "<f2").tobytes()).decode()] for name, v in numbers.items()}
+
+
+def network_inputs(values, names, net):
+    """What the network reads: every input in units of its usual spread, unknown as the mean, and which of them are unknown.
+
+    The venue is no quantity. The network knows it by its number."""
+    x = (values - np.asarray(net["mean"])) / np.asarray(net["sd"])
+    unknown = np.isnan(x)
+    x = np.where(unknown, 0, x).clip(-6, 6)
+    x[:, :, names.index("venue")] = 0
+    return np.concatenate([x, unknown[:, :, net["flags"]]], 2)
+
+
+class Network:
+    """Set attention over the six boats, fitted by fit_boat_net.py. Only the most likely entry is asked."""
+    HEADS = 4
+
+    def __init__(self, net):
+        self.net = net
+        self.p = {name: np.frombuffer(base64.b64decode(text), "<f2").reshape(shape).astype(float) for name, (shape, text) in net["numbers"].items()}
+        self.layers = sum(name.endswith(".n1") for name in self.p)
+
+    def dense(self, name, h):
+        return h @ self.p[f"{name}.w"] + self.p[f"{name}.b"]
+
+    def norm(self, name, h):
+        h = h - h.mean(-1, keepdims=True)
+        return self.p[name] * h / np.sqrt((h ** 2).mean(-1, keepdims=True) + 1e-6)
+
+    def tickets(self, field, block=2000):
+        """Logs of the 120 finishing orders."""
+        return np.concatenate([self.some(field.values[a:a + block], field.names, field.lane[a:a + block].astype(int), field["venue"][a:a + block, 0].astype(int) - 1)
+                               for a in range(0, field.n, block)])
+
+    def some(self, values, names, lane, venue):
+        p, dense, norm = self.p, self.dense, self.norm
+        n, size = len(values), len(p["norm"])
+        part = size // self.HEADS
+        h = dense("in", network_inputs(values, names, self.net)) + p["lane"][lane] + p["venue"][venue][:, None]
+        for layer in (f"layers.{k}" for k in range(self.layers)):
+            u = norm(f"{layer}.n1", h)
+            q, k, v = (dense(f"{layer}.{name}", u).reshape(n, 6, self.HEADS, part) for name in "qkv")
+            seen = softmax(np.einsum("nihd,njhd->nhij", q, k) / np.sqrt(part), axis=3)
+            h = h + dense(f"{layer}.o", np.einsum("nhij,njhd->nihd", seen, v).reshape(n, 6, size))
+            up = dense(f"{layer}.up", norm(f"{layer}.n2", h))
+            h = h + dense(f"{layer}.down", .5 * up * (1 + np.tanh(np.sqrt(2 / np.pi) * (up + .044715 * up ** 3))))
+        h = norm("norm", h)
+        courses = lane[:, :, None], lane[:, None, :]
+        pair = lambda a, b: np.einsum("nid,njd->nij", a, b) / 4
+        first = dense("one", h)[..., 0] + p["venue_lane"][venue[:, None], lane]
+        second = dense("two", h)[..., 0][:, None] + pair(dense("a2", h), dense("b2", h)) + p["pair2"][courses]
+        third = (dense("three", h)[..., 0][:, None, None] + (pair(dense("a3", h), dense("c3", h)) + p["pair3"][courses])[:, :, None]
+                 + pair(dense("b3", h), dense("d3", h))[:, None])
+        i, j, k = ORDERS.T
+        same = np.eye(6, dtype=bool)
+        second = np.where(same, -np.inf, second)
+        third = np.where(same[:, None] | same[None], -np.inf, third)
+        third[:, same] = 0  # nobody finishes twice, never read
+        behind = lambda z: z - logsumexp(z, axis=-1, keepdims=True)
+        return behind(first)[:, i] + behind(second)[:, i, j] + behind(third)[:, i, j, k]
+
+
 class Forecast:
     """The fitted numbers: spreads, linear starts, pre-race kimarite model, and stage ensembles with entry marginalization."""
 
@@ -856,6 +923,7 @@ class Forecast:
         self.kim = lgb.Booster(model_str=saved["kim_trees"])
         self.stage_weights = [float(w) for w in saved["stage_weights"]]
         self.trees = [[lgb.Booster(model_str=text) for text in stage] for stage in saved["trees"]]
+        self.net = Network(saved["net"]) if "net" in saved else None
 
     def place(self, field, gaps, rows, power, placed, kim_probs):
         """Logs of who comes next behind `placed`."""
@@ -893,8 +961,16 @@ class Forecast:
                 out[a:a + block, k] = first[:, i] + second[i][:, j] + third[i, j][:, h]
         return out
 
-    def tickets(self, field, block=2000, entry_min_prob=0.03):
-        """Logs of the 120 finishing orders, marginalized over likely entry-course permutations."""
+    def tickets(self, field):
+        """Logs of the 120 finishing orders: the mean of the logs of the trees and of the network."""
+        found = self.tree_tickets(field)
+        if self.net is None:
+            return found
+        share = self.net.net["share"]
+        return logs((1 - share) * found + share * self.net.tickets(field))
+
+    def tree_tickets(self, field, block=2000, entry_min_prob=0.03):
+        """The same from the trees alone, marginalized over likely entry-course permutations."""
         lp0 = self._tickets_for_lane(field.with_lane(field.lanes[:, 0]), block=block)
         if field.lanes.shape[1] == 1:
             return lp0

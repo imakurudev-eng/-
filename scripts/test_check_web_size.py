@@ -9,9 +9,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_web_size as cws
+from stage_venues import without_comments
 
 
 class TestCheckWebSize(unittest.TestCase):
+    def test_published_scripts_lose_only_the_comment_lines(self):
+        code = "// a\nconst a = 1; // kept\n  // b\n\nconst u = \"https://x\";\n"
+        self.assertEqual(without_comments(code), "const a = 1; // kept\n\nconst u = \"https://x\";\n")
+
     def test_size_limits_and_full_violation_reporting(self):
         self.assertEqual(cws.size_limit_kib(Path("boatrace/data/racer_features.json")), 320)
         self.assertEqual(cws.size_limit_kib(Path("boatrace/data/generation/abc/racer_features.json")), 320)

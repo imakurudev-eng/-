@@ -24,8 +24,9 @@ from scipy.optimize import minimize, minimize_scalar
 from scipy.special import logsumexp, softmax
 
 import boat_form
-from boat_refine import ITEMS, LEAF, LONG_UNIT, card_items, centre, linear, mix, refine, split, tree_inputs
-from boat_long import read_model
+from boat_long import EXHIBITION, read_model
+from boat_refine import (ITEMS, LEAF, LONG_UNIT, card_items, centre, chain, exhibit, exhibition, exhibition_inputs, given, linear, mix, refine,
+                         split, tree_inputs)
 from official import write_json
 import rank_model as rank
 import train_models as T
@@ -40,6 +41,10 @@ FIRST = "2025-04-01"  # the form needs a few months to settle
 WEIGH = "2025-12-01"
 TREES = {"max_depth": 4, "num_leaves": 12, "learning_rate": .05, "min_child_samples": 1000, "reg_lambda": 200.0,
          "colsample_bytree": .5, "subsample": .7, "subsample_freq": 1, "seed": 1, "verbose": -1}
+# The trees of boat_refine.exhibit(). They learn the probabilities of large models, not single results, so few races suffice.
+EXHIBIT = {"max_depth": 4, "num_leaves": 10, "learning_rate": .15, "min_child_samples": 1500, "reg_lambda": 50.0,
+           "colsample_bytree": .7, "subsample": .8, "subsample_freq": 1, "seed": 1, "verbose": -1}
+EXHIBIT_ROUNDS = 20
 MODES = ("pre", "live")
 
 
@@ -234,15 +239,60 @@ def long_numbers(paths, race):
     return out
 
 
-def weigh(tickets, long, place):
-    """Weights of boat_refine.mix() for two forecasts that were made without these races."""
+def probabilities(long):
+    return np.exp(-long / LONG_UNIT)
+
+
+def weigh(forecasts, place):
+    """Weights of the logs of several forecasts that were made without these races: one row per place."""
     at, order, weights = np.arange(len(place)), np.argsort(place, 1)[:, :3], []
-    for k, steps in enumerate(zip(split(tickets), split(np.exp(-long / LONG_UNIT)))):
-        a, b = (step[(at, *order[:, :k].T)] for step in steps)
-        left = np.isfinite(a)
-        both = np.stack([np.where(left, v, 0) for v in (a, b)], 2)
-        weights += conditional_logit(both, np.where(left, 0.0, -np.inf), order[:, k]).round(4).tolist()
-    return weights
+    for k, steps in enumerate(zip(*(split(p) for p in forecasts))):
+        steps = [step[(at, *order[:, :k].T)] for step in steps]
+        left = np.isfinite(steps[0])
+        weights.append(conditional_logit(np.stack([np.where(left, v, 0) for v in steps], 2), np.where(left, 0.0, -np.inf), order[:, k]))
+    return np.array(weights).round(4)
+
+
+def pooled(weights, forecasts):
+    """boat_refine.mix() for any number of forecasts, all given as probabilities."""
+    logs = [split(p) for p in forecasts]
+
+    def step(picks):
+        ahead = [np.tile(p, len(logs[0][0])) for p in picks.T]
+        steps = [given([np.repeat(v, len(picks), 0) for v in part], ahead) for part in logs]
+        z = np.full(steps[0].shape, -np.inf)
+        left = np.isfinite(steps[0])
+        z[left] = sum(w * v[left] for w, v in zip(weights[picks.shape[1]], steps))
+        return softmax(z, axis=1).reshape(-1, len(picks), 6)
+
+    return chain(step)
+
+
+def learn_exhibition(mixed, aim, own, lanes, items, order):
+    """Small trees that turn the mixed forecast into the one that large models with the exhibition times would have given.
+
+    The later places are learned behind the real finishers and behind finishers drawn from that forecast."""
+    import lightgbm as lgb
+    logs, wanted, own, seen = split(mixed), split(aim), [split(p) for p in own], exhibition(EXHIBITION, items)
+    rng, reach = np.random.default_rng(1), np.cumsum(aim, 1) / aim.sum(1, keepdims=True)
+    trees = []
+    for stage in range(3):
+        rows = []
+        for drawn in range((1, 3, 4)[stage]):
+            ahead = rank.ORDERS[(reach < rng.random(len(mixed))[:, None]).sum(1).clip(0, 119)] if drawn else order
+            picks = list(ahead[:, :stage].T)
+            start = given(logs, picks)
+            left = np.isfinite(start)
+            rows.append((exhibition_inputs(logs, own, lanes, seen, items, picks)[left], np.exp(given(wanted, picks))[left], start[left]))
+        x, label, start = (np.concatenate(part) for part in zip(*rows))
+
+        def objective(z, data):
+            p = softmax(z.reshape(-1, 6 - stage), axis=1)
+            return (p - data.get_label().reshape(-1, 6 - stage)).ravel(), np.maximum(1e-4, p * (1 - p)).ravel()
+
+        model = lgb.train({**EXHIBIT, "objective": objective}, lgb.Dataset(x, label=label, init_score=start), EXHIBIT_ROUNDS)
+        trees.append([nested(tree) for tree in T.export_trees(model) if tree[0]])
+    return {"usual": list(EXHIBITION), "trees": trees}
 
 
 def compare(new, old, place, dates):
@@ -279,6 +329,7 @@ def main():
     parser.add_argument("--output")
     parser.add_argument("--long", nargs="+", required=True, help="forecasts of races that the long-run model had not seen")
     parser.add_argument("--long-model", required=True, help="the long-run model that will be published with --output")
+    parser.add_argument("--exhibit", nargs="+", required=True, help="the same races after the exhibition, one file per large model")
     parser.add_argument("--jobs", type=int, default=4)
     args = parser.parse_args()
     warnings.filterwarnings("ignore", message=".*best_iteration.*")
@@ -304,6 +355,7 @@ def main():
     result = {"version": 2, "base_version": published["version"], "items": ITEMS["live"]}
     long = long_numbers(args.long, data["race"])
     told = ~np.isnan(long[:, 0])
+    large = [long_numbers([path], data["race"]) for path in args.exhibit]
 
     @cache
     def fitted(mode, stop):
@@ -312,27 +364,44 @@ def main():
         return fit(mode, (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]), data["lanes"][rows],
                    data["items"][rows][:, :, :len(ITEMS[mode])], place[rows], dates[rows])
 
-    def weights(mode, until):
-        par = fitted(mode, WEIGH)
+    def own(par, mode, rows, scores=None):
+        return corrected(par, mode, scores or (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]), data["lanes"][rows],
+                         data["items"][rows][:, :, :len(ITEMS[mode])])
+
+    def long_part(until):
+        """The part `long` of the published numbers, learned on the races before that day."""
         rows = np.flatnonzero(usable & told & (dates >= WEIGH) & (dates < until))
-        print(mode, "weights of the mix from", len(rows), "races", flush=True)
-        return weigh(corrected(par, mode, (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]), data["lanes"][rows],
-                               data["items"][rows][:, :, :len(ITEMS[mode])]), long[rows], place[rows])
+        if any(np.isnan(found[rows]).any() for found in large):
+            parser.error("--exhibit must hold the races of --long")
+        print("weights of the mix from", len(rows), "races", flush=True)
+        alone = {mode: own(fitted(mode, WEIGH), mode, rows) for mode in MODES}
+        out = {mode: weigh((alone[mode], probabilities(long[rows])), place[rows]).ravel().tolist() for mode in MODES}
+        forecasts = alone["live"], *(probabilities(found[rows]) for found in (long, *large))
+        out["exhibit"] = learn_exhibition(mix(out["live"], alone["live"], long[rows]), pooled(weigh(forecasts, place[rows]), forecasts),
+                                          (alone["live"], alone["pre"]), data["lanes"][rows], data["items"][rows],
+                                          np.argsort(place[rows], 1)[:, :3])
+        return out
 
     if args.check:
-        report, checked = {}, {**result, "long": {mode: weights(mode, args.check) for mode in MODES}}
-        print(checked["long"], flush=True)
-        rows = np.flatnonzero(usable & (dates >= args.check))
+        report, checked = {}, {**result, "long": long_part(args.check)}
+        print({mode: checked["long"][mode] for mode in MODES}, flush=True)
+        rows, alone = np.flatnonzero(usable & (dates >= args.check)), {}
         for mode in MODES:
             par = checked[mode] = fitted(mode, args.check)
             scores = (T.boat_scores(published, features(data, rows), mode) if args.check > published["data_used_until"]
                       else (base[f"{mode}_z"][rows], base[f"{mode}_wl"][rows]))
             old = rank.distribution_v5(*scores, softmax(scores[1], axis=1), published["rank_heads"][mode],
                                        courses=data["lanes"][rows] if mode == "live" else None)
-            alone = corrected(par, mode, scores, data["lanes"][rows], data["items"][rows][:, :, :len(ITEMS[mode])])
-            new = np.where(told[rows][:, None], mix(checked["long"][mode], alone, np.nan_to_num(long[rows], nan=100)), alone)
-            step = compare(new, alone, place[rows], dates[rows])
+            alone[mode] = own(par, mode, rows, scores)
+            new = np.where(told[rows][:, None], mix(checked["long"][mode], alone[mode], np.nan_to_num(long[rows], nan=100)), alone[mode])
+            step = compare(new, alone[mode], place[rows], dates[rows])
             print(mode, "what the long-run forecast adds:", json.dumps(step, indent=1), flush=True)
+            if mode == "live":
+                mixed = new
+                new = np.where(told[rows][:, None], exhibit(checked["long"]["exhibit"], mixed, (alone["live"], alone["pre"]),
+                                                            data["lanes"][rows], data["items"][rows]), mixed)
+                step = compare(new, mixed, place[rows], dates[rows])
+                print("what the exhibition adds to that:", json.dumps(step, indent=1), flush=True)
             report[mode] = {**compare(new, old, place[rows], dates[rows]), "trees": [len(t) for t in par["trees"]]}
             print(mode, json.dumps(report[mode], indent=1), flush=True)
         result["check"] = report
@@ -340,7 +409,7 @@ def main():
     if args.output:
         model = read_model(args.long_model)["id"]
         result.update(fitted_until=str(max(dates[usable])), **{mode: fitted(mode, args.until) for mode in MODES},
-                      long={"model": model, **{mode: weights(mode, args.until) for mode in MODES}})
+                      long={"model": model, **long_part(args.until)})
         write_json(args.output, result)
 
 

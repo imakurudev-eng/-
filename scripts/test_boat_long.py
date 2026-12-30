@@ -107,6 +107,24 @@ class PublishedTest(unittest.TestCase):
         self.assertTrue(all(len(stage) == len(saved["stage_weights"]) for stage in saved["trees"]))
         self.assertEqual(json.loads((DATA / "refine_params.json").read_bytes())["long"]["model"], name)
 
+    def test_the_forecast_is_the_mean_of_the_trees_and_the_network(self):
+        db, card = history()
+        saved = L.read_model()
+        model, races = L.Forecast(saved), L.Races(L.site_races(db, card))
+        at = np.flatnonzero(races.day == races.day.max())
+        values, lanes, chance = L.inputs(races, at, model.entry)
+        field = L.Field(model.names, np.stack([values[name] for name in model.names], 2), lanes, chance)
+        trees, network, share = model.tree_tickets(field), model.net.tickets(field), saved["net"]["share"]
+        self.assertTrue(np.isfinite(network).all())
+        np.testing.assert_allclose(np.exp(network).sum(1), 1, atol=1e-9)
+        self.assertGreater(np.abs(np.exp(trees) - np.exp(network)).max(), .001)
+        both = np.exp((1 - share) * trees + share * network)
+        np.testing.assert_allclose(np.exp(model.tickets(field)), both / both.sum(1, keepdims=True), atol=1e-12)
+        self.assertEqual((len(saved["net"]["mean"]), len(saved["net"]["sd"])), (len(model.names),) * 2)
+        self.assertEqual(model.net.p["in.w"].shape[0], len(model.names) + len(saved["net"]["flags"]))
+        alone = L.Forecast({key: value for key, value in saved.items() if key != "net"})
+        np.testing.assert_allclose(alone.tickets(field), trees, atol=1e-12)
+
     def test_a_day_gets_120_probabilities_for_every_race(self):
         db, card = history()
         venues = L.day_forecast(db, card, L.read_model())

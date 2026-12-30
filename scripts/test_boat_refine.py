@@ -119,26 +119,33 @@ class RefineTest(unittest.TestCase):
             cls.model[f"{mode}_gbdt"].setdefault("feature_scale", GBDT_FEATURE_SCALE)
         cls.params = json.loads((DATA / "refine_params.json").read_bytes())
 
+    def whole_numbers(self, stages, columns, more):
+        """The trees of every place have only the inputs there are, and whole numbers: both languages take the same branch."""
+        for stage, trees in enumerate(stages):
+            self.assertTrue(trees)
+            nodes = list(trees)
+            for node in nodes:
+                if isinstance(node, list):
+                    self.assertLess(node[0], columns + more * stage)
+                    self.assertIsInstance(node[1], int)
+                    nodes += node[2:]
+                    self.assertEqual(len(node), 4)
+                else:
+                    self.assertIsInstance(node, int)
+
     def test_published_numbers_fit_the_code(self):
         self.assertEqual(self.params["items"], list(boat_refine.ITEMS["live"]))
         self.assertEqual(self.params["version"], 2)
-        self.assertEqual({mode: len(w) for mode, w in self.params["long"].items() if mode != "model"}, {"pre": 6, "live": 6})
+        long, extra = self.params["long"], self.params["long"]["exhibit"]
+        self.assertEqual({key: len(long[key]) for key in long.keys() - {"model", "exhibit"}}, {"pre": 6, "live": 6})
+        self.assertEqual({key: len(value) for key, value in extra.items()}, {"usual": 6, "trees": 3})
+        self.whole_numbers(extra["trees"], 19, 6)
         for mode, items in boat_refine.ITEMS.items():
             par, columns = self.params[mode], len(items) + 8
             self.assertEqual([len(par[k]) for k in ("sd", "second", "third")], [len(items)] * 3)
             self.assertEqual(np.shape(par["win"]), (6, len(items) + 2))
             self.assertEqual([len(w) for w in par["heads"]], [len(w) for w in self.model["rank_heads"][mode]])
-            for stage, trees in enumerate(par["trees"]):
-                self.assertTrue(trees)
-                nodes = list(trees)
-                for node in nodes:
-                    if isinstance(node, list):
-                        self.assertLess(node[0], columns + 5 * stage)
-                        self.assertIsInstance(node[1], int)
-                        nodes += node[2:]
-                        self.assertEqual(len(node), 4)
-                    else:
-                        self.assertIsInstance(node, int)
+            self.whole_numbers(par["trees"], columns, 5)
         for mode in ("pre", "live"):  # what the site says about it
             check = self.params["check"][mode]
             self.assertLess(check["change_ci95"]["log_loss"][1], 0)
@@ -181,6 +188,19 @@ class RefineTest(unittest.TestCase):
         for (tickets, marginals), wanted in zip(actual, expected, strict=True):
             self.assertLess(np.abs(np.array(tickets) - wanted).max(), 1e-9)
             self.assertLess(np.abs(np.array(marginals) - rank.marginal(wanted[None])[0]).max(), 1e-9)
+
+    def test_too_few_exhibition_times_change_nothing(self):
+        """Below four times no speed is known. One more second for everybody changes nothing either."""
+        rng, usual, at = np.random.default_rng(5), self.params["long"]["exhibit"]["usual"], boat_refine.AT["exhibition"]
+        items, times = rng.normal(0, .3, (40, 6, len(boat_refine.AT))), rng.uniform(6.6, 7.1, (40, 6)).round(2)
+        for known in range(7):
+            items[:, :, at] = np.where(np.argsort(rng.random((40, 6)), 1) < known, times, np.nan)
+            seen = np.array(boat_refine.exhibition(usual, items))
+            self.assertTrue(np.isfinite(seen).all())
+            self.assertEqual(np.any(seen), known >= 4)
+            self.assertFalse(np.any(seen[:2, np.isnan(items[:, :, at])]))
+            items[:, :, at] += 1
+            np.testing.assert_allclose(boat_refine.exhibition(usual, items), seen, atol=1e-9)
 
     def test_the_long_run_forecast_must_be_made_for_this_very_race(self):
         ids = [4001, 4002, 4003, 4004, 4005, 4006]
