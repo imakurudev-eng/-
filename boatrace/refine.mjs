@@ -1,4 +1,5 @@
 // Correction of the v6 forecast with the daily form and the race card, then mixed with the long-run forecast.
+// Small trees correct the long-run forecast of the night before once the exhibition times are known.
 // Reference implementation: scripts/boat_refine.py. Both must agree within 1e-9.
 import { effectiveLiveCourses, liveFraction, parseSeries, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
 import { motorDayResets } from "./ratings.mjs";
@@ -8,6 +9,8 @@ const MEET_GAP = 2;
 const GRID = 1024; // the inputs, thresholds and leaves of the trees are whole numbers in units of 1/GRID and 1/LEAF
 const LEAF = 1000;
 const LONG_UNIT = 100; // -log(probability) of the long-run forecast is published in units of 1/LONG_UNIT
+const HABIT_UNIT = 1000; // of the usual exhibition of racer, motor and meet, published with the long-run forecast
+const TIMES = 4; // exhibition times that the correction of the long-run forecast needs
 const BOATS = [0, 1, 2, 3, 4, 5];
 const FORM = ["racer_exh", "motor_exh", "hull_exh", "meet_exh", "racer_win", "racer_place", "racer_win_long",
   "racer_place_long", "motor_win", "motor_place", "hull_win", "hull_place", "meet_win", "meet_place"];
@@ -22,12 +25,13 @@ export function usableRefinement(params, model) {
   return params?.version === 2 && String(params.items) === String(ITEMS) && params.base_version === model?.version;
 }
 
-// Numbers of the long-run forecast (scripts/boat_long.py) for these six racers in frame order, or null.
+// Long-run forecast (scripts/boat_long.py) for these six racers in frame order, or null: `logs` holds its numbers,
+// `exh` the usual exhibition of racer, motor and meet and the expected course (none before 2026-12-31).
 // Like the form, `file` (long_forecast.json) must end with the results that the forecast is built on.
-export function longLogs(file, params, featuresAsOf, venue, raceDay, number, ids) {
+export function longRace(file, params, featuresAsOf, venue, raceDay, number, ids) {
   if (file?.version !== 1 || file.model !== params.long.model || file.date !== raceDay || file.as_of !== featuresAsOf) return null;
   const race = file.venues[venue]?.[number];
-  return race && String(race.ids) === String(ids) ? race.logs : null;
+  return race && String(race.ids) === String(ids) ? race : null;
 }
 
 // Form before the race day of the six boats [registration, motor number, hull number] (scripts/boat_form.py).
@@ -82,6 +86,18 @@ const cube = race => {
   return p;
 };
 const sum = values => values.reduce((a, b) => a + b, 0);
+// The published numbers of the 120 orders as probabilities by 1st, 2nd and 3rd frame.
+function ticketCube(numbers) {
+  let n = 0;
+  return BOATS.map(i => BOATS.map(j => BOATS.map(k =>
+    i !== j && i !== k && j !== k ? Math.exp(-numbers[n++] / LONG_UNIT) : 0)));
+}
+function softmax(z) {
+  const top = Math.max(...z);
+  const e = z.map(v => Math.exp(v - top));
+  const total = sum(e);
+  return e.map(v => v / total);
+}
 
 // Logs of P(1st), P(2nd | 1st) and P(3rd | 1st, 2nd) by frame. Impossible places are -Infinity.
 function split(p) {
@@ -123,10 +139,7 @@ function step(par, race, picks) {
       logs.win[pick], power[pick]));
     return score + treeSum(par.trees[picks.length], row.map(v => Math.floor(v * GRID + .5)));
   });
-  const top = Math.max(...z);
-  const e = z.map(v => Math.exp(v - top));
-  const total = sum(e);
-  return e.map(v => v / total);
+  return softmax(z);
 }
 
 function refine(par, p, lanes, items) {
@@ -145,17 +158,10 @@ function refine(par, p, lanes, items) {
 
 // Weighted logs of both forecasts, place by place. weights: [own, long-run] for 1st, 2nd and 3rd.
 function mix(weights, p, numbers) {
-  let n = 0;
-  const long = split(p.map((rows, i) => rows.map((row, j) => row.map((_, k) =>
-    i !== j && i !== k && j !== k ? Math.exp(-numbers[n++] / LONG_UNIT) : 0))));
+  const long = split(ticketCube(numbers));
   const own = split(p);
-  const next = (stage, a, b) => {
-    const z = a.map((v, i) => v === -Infinity ? v : weights[2 * stage] * v + weights[2 * stage + 1] * b[i]);
-    const top = Math.max(...z);
-    const e = z.map(v => Math.exp(v - top));
-    const total = sum(e);
-    return e.map(v => v / total);
-  };
+  const next = (stage, a, b) =>
+    softmax(a.map((v, i) => v === -Infinity ? v : weights[2 * stage] * v + weights[2 * stage + 1] * b[i]));
   const first = next(0, own.win, long.win);
   return BOATS.map(i => {
     const second = next(1, own.second[i], long.second[i]);
@@ -166,15 +172,67 @@ function mix(weights, p, numbers) {
 
 const blend = (a, b, f) => a.map((rows, i) => rows.map((row, j) => row.map((v, k) => f(v, b[i][j][k]))));
 
+const usableTime = value => value != null && value > 5 && value < 9;
+
+// Whether these exhibition times can correct the long-run forecast `long`, given the trees.
+export function takesExhibition(params, long, slots) {
+  return Boolean(params?.long?.seen && long?.exh) && slots.filter(s => usableTime(s[3])).length >= TIMES;
+}
+
+// The numbers of the long-run forecast after the exhibition, or null where the trees or the times are missing.
+// live: long_live.json, made together with params.long.seen, or null.
+export function longAfterExhibition(live, params, long, slots) {
+  if (live?.version !== 1 || live.id !== params.long.trees || !takesExhibition(params, long, slots)) return null;
+  const times = slots.map(s => usableTime(s[3]) ? Number(s[3]) : NaN);
+  const seen = times.filter(Number.isFinite);
+  const mean = sum(seen) / seen.length;
+  const best = Math.min(...seen);
+  const [own, motor, meet] = long.exh.map(row => row.map(v => v / HABIT_UNIT));
+  const lanes = long.exh[3];
+  const speed = times.map((t, i) => Math.min(2, Math.max(-2, -10 * (t - mean))) - live.frames[i]);
+  const fresh = speed.map((v, i) => v - own[i] - motor[i]);
+  const at = lane => lane >= 0 && lane <= 5 ? speed[lanes.indexOf(lane)] : NaN;
+  const logs = split(ticketCube(long.logs));
+  const boats = BOATS.map(i => [
+    lanes[i], speed[i], speed[i] - own[i], fresh[i], speed[i] - own[i] - meet[i],
+    speed[i] - at(lanes[i] - 1), speed[i] - at(lanes[i] + 1), speed[i] - at(0),
+    times.filter((t, j) => t < times[i] || t === times[i] && j < i).length + (Number.isFinite(times[i]) ? 0 : NaN),
+    10 * (times[i] - best), logs.win[i],
+  ]);
+  const next = picks => {
+    const base = given(logs, picks);
+    return softmax(BOATS.map(i => {
+      if (picks.includes(i)) return -Infinity;
+      const row = [...boats[i]];
+      picks.forEach((pick, k) => row.push(given(logs, picks.slice(0, k + 1))[i], lanes[pick], lanes[i] - lanes[pick],
+        speed[i] - speed[pick], fresh[i] - fresh[pick]));
+      return base[i] + treeSum(live.trees[picks.length], row.map(v => Math.floor((Number.isFinite(v) ? v : -9) * GRID + .5)));
+    }));
+  };
+  const first = next([]);
+  const out = [];
+  for (const i of BOATS) {
+    const second = next([i]);
+    for (const j of BOATS) {
+      if (i === j) continue;
+      const third = next([i, j]);
+      for (const k of BOATS) if (k !== i && k !== j) out.push(-LONG_UNIT * Math.log(Math.max(1e-15, first[i] * second[j] * third[k])));
+    }
+  }
+  return out;
+}
+
 // Same result shape as predictRace(). Without exhibition times this is the forecast from the race card.
-// long: the race's numbers from longLogs(), or null to do without.
-export function refinedRace(model, params, slots, contexts, form, long = null) {
+// long: the race from longRace(), or null to do without. live: long_live.json, or null.
+export function refinedRace(model, params, slots, contexts, form, long = null, live = null) {
   const own = { ...model, rank_heads: { pre: params.pre.heads, live: params.live.heads } };
   const share = liveFraction(slots.filter(s => s[3] != null).length);
   const rows = cardItems(slots, contexts).map((row, i) => [...form[i], ...row]);
   const part = (mode, p, lanes) => {
     const own = refine(params[mode], p, lanes, rows);
-    return long ? mix(params.long[mode], own, long) : own;
+    if (!long) return own;
+    const seen = mode === "live" ? longAfterExhibition(live, params, long, slots) : null;
+    return seen ? mix(params.long.seen, own, seen) : mix(params.long[mode], own, long.logs);
   };
   const before = share < 1 ? cube(predictRace(own, slots.map(s => [...s.slice(0, 3), null, ...s.slice(4)]), contexts)) : null;
   let result = before && part("pre", before, slots.map(s => s[1] - 1));

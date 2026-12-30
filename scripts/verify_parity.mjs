@@ -70,6 +70,7 @@ if (process.argv[2]) {
     readFile(process.argv[2], "utf8").then(JSON.parse),
   ]);
   const refinement = process.argv[4] && JSON.parse(await readFile(process.argv[4], "utf8"));
+  const live = process.argv[5] && JSON.parse(await readFile(process.argv[5], "utf8"));
   let refined = 0;
   assert.ok([3, 4, 5, 6, 7].includes(model.version), `Unexpected model version: ${model.version}`);
   assert.ok(tests.length >= 7);
@@ -104,7 +105,7 @@ if (process.argv[2]) {
     assert.deepEqual(assembled, test.contexts);
     compare(predictRace(model, test.slots, assembled), test.tickets, test.probabilities, `Case ${index}`);
     if (test.refined) {
-      compare(refinedRace(model, refinement, test.slots, assembled, test.form, test.long), ...test.refined, `Corrected case ${index}`);
+      compare(refinedRace(model, refinement, test.slots, assembled, test.form, test.long, live), ...test.refined, `Corrected case ${index}`);
       refined++;
     }
   }

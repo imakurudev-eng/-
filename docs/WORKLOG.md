@@ -49,6 +49,23 @@
 
 ## 作業履歴（新しい順）
 
+### 2026-12-30 22:20 JST | Claude Code | ブランチ `claude/confident-cori-z49yh5`（ベース `f12da6e`、`main` へは未反映・未公開） | BOATRATE の展示後の予想で、長期データの予想を展示タイムで直す
+- **担当範囲**: 展示タイムが4艇以上そろったら、前の晩に作った長期データの予想を小さな木で直してから混ぜる。あわせて `fit_boat_refine.py` の `BLOCKS` の重なり（約6週間）を直し、`refine_params.json` を作り直した。仕組みは `docs/boatrate-phases.md` の「展示タイムで長期データの予想を直す層」。
+- **主な変更ファイル**:
+  - `boatrace/refine.mjs`・`scripts/boat_refine.py`: 直す計算（`longAfterExhibition` / `with_exhibition`）。`longLogs` は `longRace` に変わり、レースの値をまとめて返す。
+  - `boatrace/data/long_live.json`（新規、gzip約10 KiB）と `scripts/fit_boat_live.py`（新規、手動）: 木とその学習。
+  - `scripts/boat_long.py`: `long_forecast.json` の各レースに `exh`（展示の癖と予想した進入）を足す。
+  - `boatrace/app.js`: 必要になったときだけ木を読む。表示は「＋長期（展示で補正）」。
+  - `scripts/fit_boat_long.py`（`--half`、`exh`、展示タイム）・`scripts/fit_boat_refine.py`（`--live`、`long.seen`）・`scripts/stage_venues.py`・`scripts/forecast_boat.mjs`・試験・`boatrace/index.html` の表。
+- **検証結果**:
+  - 11/7〜12/21 の6,554R（重みは11/6まで）: 展示後の3連単LogLoss `3.6649 → 3.6598`（95%区間 −0.0072〜−0.0029）、TOP15 `65.8% → 66.0%`（−0.1〜+0.5pt）、1着ECE `0.44% → 0.55%`。
+  - 12/20 の番組表168Rで夜の処理を動かし、`exh` は学習時の値と相関0.9998以上。
+  - Node 81件、Python（`scripts` 91件・`scripts/jra` 87件・`scripts/shadow` 47件）、実データの一致（v6 300件・v7 301件、最大差 `4.44e-15`）、`check_web_size.py`、`check_boat_browser.py`（390px・320px、初回 539.6 KiB / `#compare` 633.7 KiB）、`check_refresh_browser.py`（33件）に合格。`check_mobile_memory.py` は `venues`・`boatrace` の2ケースを、係数を差し替える前の版で確認。
+- **次担当への引き継ぎ・注意点**:
+  - **このブランチは、そのまま `main` へ入れない。** 作業中の 12/30 20:50 JST に、別のセッションが同じ目的の補正を含む長期データの予想 v3（`0c968d6`）を `main` で公開した。同じ場所を別の作り方で変えているので競合し、ここの `refine_params.json` は v2 用で識別子も合わない。v3 には最後の確認（`docs/boatrate-final-check.md`）もある。記録と、次の版を考えるときの材料として残す。
+  - `exh` は夜の処理が作るので、`main` へ入れても、直す計算が働くのは次の夜の処理のあとから。`refine_params.json` は入れた時点で替わり、一覧（`program_scores.json`）は次の更新で作り直される。
+  - v7 の前向き検証（〜2027-01-20）の固定ファイル、`model_params.json`、過去の予想記録は変えていない。12/22以降のレースは学習にも採点にも使っていない。
+
 ### 2026-12-30 06:42 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `d1ffe54`） | `AGENTS.md` へ `boat_long` パリティ・LightGBM `save_binary()` 注意点を追記＋v2 本番切替確認
 - **担当範囲**: 利用者の承認を受け、`boat_long` v2 実装時に判明した2件の再発防止ルール（`site_races()`/`archive_races()` 37列 `fan` 整合と実データパリティ確認、LightGBM `Dataset.save_binary()` 再開時の `init_score` 別保存＋`set_init_score()` 必須化）を `AGENTS.md` へ追記。あわせて初回自動バッチ（`d1ffe54`）で `long_forecast.json`・`program_scores.json` が v2 モデルID `f6d01a7520903537` へ正常切替したことを確認。
 - **主な変更ファイル**: `AGENTS.md`, `docs/WORKLOG.md`

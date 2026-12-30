@@ -116,6 +116,9 @@ class PublishedTest(unittest.TestCase):
                 found = venues[venue][str(number)]
                 self.assertEqual(found["ids"], [e[1] for e in entries])
                 self.assertEqual(len(found["logs"]), 120)
+                self.assertEqual([len(row) for row in found["exh"]], [6] * 4)
+                self.assertEqual(sorted(found["exh"][3]), list(range(6)))
+                self.assertTrue(all(type(v) is int for row in found["exh"] for v in row))
                 self.assertAlmostEqual(np.exp(-np.array(found["logs"]) / L.UNIT).sum(), 1, delta=.01)
 
     def test_the_published_day_has_the_shape_that_the_page_reads(self):
@@ -125,6 +128,7 @@ class PublishedTest(unittest.TestCase):
         for races in file["venues"].values():
             for found in races.values():
                 self.assertEqual((len(found["ids"]), len(found["logs"])), (6, 120))
+                self.assertEqual([len(row) for row in found.get("exh", [[0] * 6] * 4)], [6] * 4)  # none before 2026-12-31
                 self.assertAlmostEqual(np.exp(-np.array(found["logs"]) / L.UNIT).sum(), 1, delta=.01)
 
 

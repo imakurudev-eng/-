@@ -334,6 +334,49 @@ with sync_playwright() as pw:
     assert not cmp_errors, cmp_errors
     p_cmp.close()
 
+    # The trees for the exhibition load with the first race that has its times. Without them the night's forecast stays.
+    if corrected and board.get("long_model"):
+        def with_habits(route):
+            body = route.fetch().json()
+            for races in body.get("long", {}).get("venues", {}).values():
+                for one in races.values():  # files before 2026-12-31 have none
+                    one.setdefault("exh", [[0] * 6, [0] * 6, [0] * 6, [0, 1, 2, 3, 4, 5]])
+            route.fulfill(json=body)
+
+        for broken in (False, True):
+            p_exh = b.new_page(viewport={"width": args.width, "height": 844}, timezone_id="Asia/Tokyo", is_mobile=True)
+            p_exh.set_default_timeout(12000)
+            p_exh.clock.install(time=datetime.fromisoformat(f"{today_day}T07:30:00+09:00"))
+            exh_errors, exh_requests = [], []
+            p_exh.on("pageerror", lambda e: exh_errors.append(str(e)))
+            p_exh.on("request", lambda r: exh_requests.append(r.url))
+            p_exh.route(re.compile(r"^https://"), lambda r: r.abort("failed"))
+            p_exh.route("**/data/venues/*.json", with_habits)
+            if broken:
+                p_exh.route("**/long_live.json", lambda r: r.fulfill(status=503, body="unavailable"))
+            loads = lambda: sum(urlsplit(u).path.endswith("/long_live.json") for u in exh_requests)
+            says = lambda text: p_exh.wait_for_function(
+                "text => document.getElementById('race-model-mode').textContent.includes(text)", arg=text)
+            p_exh.goto(f"http://127.0.0.1:{srv.server_port}/boatrace/#race", wait_until="domcontentloaded")
+            p_exh.locator("#today-venue").select_option(first_venue)
+            p_exh.locator("#today-race-buttons button").first.click()
+            says("＋長期 出走表モード")
+            if not p_exh.locator("#race-editor").evaluate("n => n.open"):
+                p_exh.locator("#race-editor > summary").click()
+            for i, value in enumerate(("6.95", "6.70", "6.80")):
+                p_exh.locator(f"#quick-exh-{i + 1}").fill(value)
+            says("展示 3/6艇")
+            assert loads() == 0, "three times cannot correct the long-run forecast"
+            for i, value in enumerate(("6.82", "6.78", "6.90")):
+                p_exh.locator(f"#quick-exh-{i + 4}").fill(value)
+            says("＋長期 直前モード" if broken else "＋長期（展示で補正） 直前モード")
+            p_exh.wait_for_timeout(300)
+            assert loads() == 1, exh_requests
+            assert p_exh.evaluate("document.documentElement.scrollWidth") <= args.width
+            assert not exh_errors, exh_errors
+            p_exh.close()
+        print("trees for the exhibition: loaded once when needed, night forecast kept without them")
+
     # 1. Normal startup (without #compare): must stay <= 722 KiB and NOT fetch full roster.
     p_norm = b.new_page(
         viewport={"width": args.width, "height": 844},

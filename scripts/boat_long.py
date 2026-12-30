@@ -24,6 +24,7 @@ from rank_model import ORDERS
 MODEL = Path(__file__).with_name("boat_long_model.json.gz")
 WINDOW = 725  # days of history behind every input: a little less than the site keeps
 UNIT = 100  # the published numbers are -log(probability) in units of 1/100
+HABIT_UNIT = 1000  # of the published usual exhibition of racer, motor and meet
 GRADES = ("A1", "A2", "B1", "B2")
 CLASS = np.array([1.0, .33, -.33, -1.0])
 SIDES = np.array([0, 1, 1, 2, 2, 2])  # entry courses taken together: inside, 2-3, outside
@@ -982,6 +983,13 @@ def site_races(db, card=None):
             "started": started, "series": series, "records": np.array(records, float).reshape(-1, 37)}
 
 
+def usual_exhibition(field):
+    """The usual exhibition of racer, motor and meet and the expected course: what the correction after the exhibition needs
+    (boat_refine.with_exhibition), one row each by frame."""
+    usual = [np.rint(HABIT_UNIT * field[name].astype(float)) for name in ("racer_exh", "motor_exh", "meet_exh")]
+    return np.stack([*usual, field.lanes[:, 0]], 1).astype(int)
+
+
 def day_forecast(db, card, saved):
     """The published numbers of every race on the card."""
     model = Forecast(saved)
@@ -992,6 +1000,8 @@ def day_forecast(db, card, saved):
     out = {}
     for i, row in zip(at, np.rint(-UNIT * model.tickets(field)).astype(int)):
         out.setdefault(f"{races.venue[i]:02d}", {})[str(races.number[i])] = {"ids": races.reg[i].tolist(), "logs": row.tolist()}
+    for i, row in zip(at, usual_exhibition(field)):
+        out[f"{races.venue[i]:02d}"][str(races.number[i])]["exh"] = row.tolist()
     return out
 
 
