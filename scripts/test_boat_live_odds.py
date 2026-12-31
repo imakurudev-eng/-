@@ -5,6 +5,7 @@ import http.server
 import itertools
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import threading
@@ -412,10 +413,14 @@ class FetchFailureTest(unittest.TestCase):
 
 
 class SiteExhibitionTrialTest(unittest.TestCase):
-    """The one-day look at the venues' own exhibition times."""
+    """The daily look at the venues' own exhibition times."""
     DAY = "2026-12-31"
-    PAGE = "<table><tr><th>まわり足</th></tr>" + "".join(
-        f"<tr><td>{i}</td><td>選手</td><td>36.{i}0</td><td>5.{i}0</td><td>7.{i}0</td></tr>" for i in range(1, 7)) + "</table>"
+    @staticmethod
+    def page(url, race=None):
+        """A venue's page. Every race has its own numbers."""
+        race = race or int(re.search(r"race=(\d+)", url)[1])
+        return 200, "<table><tr><th>まわり足</th></tr>" + "".join(
+            f"<tr><td>{i}</td><td>選手</td><td>36.{i}0</td><td>5.{i}0</td><td>7.{race:02d}</td></tr>" for i in range(1, 7)) + "</table>"
 
     def run_day(self, venues, answer, saved=None, races=12, every=30):
         """Step through a day whose races start at 10:00. answer(url, lead) -> (status, html)"""
@@ -435,39 +440,47 @@ class SiteExhibitionTrialTest(unittest.TestCase):
         return trial.record
 
     def test_a_race_is_read_once_seven_minutes_before_its_deadline(self):
-        record = self.run_day(["19"], lambda url: (200, self.PAGE))
+        record = self.run_day(["19"], self.page)
         self.assertEqual((record["requests"], len(record["races"])), (12, 12))
         for row in record["races"].values():
             self.assertEqual([r["lead_sec"] for r in row["readings"]], [420])
-            self.assertEqual(row["readings"][0]["values"][0], [36.1, 5.1, 7.1])
+            self.assertEqual(row["readings"][0]["values"][0], [36.1, 5.1, 7 + row["number"] / 100])
             self.assertTrue(row["readings"][0]["named"])
         self.assertEqual(self.asked[0], "https://www.boatrace-shimonoseki.jp/modules/yosou/group-cyokuzen.php?day=20261231&race=1&if=0&kind=2")
 
     def test_missing_numbers_are_looked_for_once_more(self):
-        late = lambda url: (200, self.PAGE if self.clock.minute % 30 >= 24 else "<p>まわり足</p>")
+        late = lambda url: self.page(url) if self.clock.minute % 30 >= 24 else (200, "<p>まわり足</p>")
         record = self.run_day(["19"], late, races=2)
         self.assertEqual([[r["lead_sec"], bool(r["values"])] for r in record["races"]["19-1"]["readings"]], [[420, False], [300, True]])
         self.assertEqual(record["requests"], 4)
 
+    def test_the_numbers_of_the_race_before_are_not_taken(self):
+        """On 2026-12-31 the page of 大村 6R still showed the numbers of 5R seven minutes before the deadline."""
+        stale = lambda url: self.page(url, 1) if "race=02" in url and self.clock.minute % 30 < 24 else self.page(url)
+        record = self.run_day(["24", "19"], stale, races=3)
+        first, second = record["races"]["24-2"]["readings"]
+        self.assertEqual((first["values"], first["same_as"]), (None, "24-1"))
+        self.assertEqual((second["values"][0][2], "same_as" in second), (7.02, False))
+        self.assertEqual(record["requests"], 7)  # the same numbers at another venue are its own
+
     def test_venues_without_numbers_are_left_alone(self):
         record = self.run_day(["19"], lambda url: (0, ""))
         self.assertEqual((record["requests"], len(record["races"])), (6, 3))
-        record = self.run_day(["01"], lambda url: (404, ""))  # never gave any: both addresses once
-        self.assertEqual((record["requests"], len(record["races"])), (2, 1))
-        self.assertEqual(self.run_day(["02"], lambda url: (200, self.PAGE))["requests"], 0)  # no address
+        self.assertEqual(self.run_day(["01", "02"], self.page)["requests"], 0)
 
     def test_the_day_has_a_limit_that_a_later_window_keeps(self):
         known = sorted(boat_site_exhibition.KNOWN)
-        record = self.run_day(known, lambda url: (200, self.PAGE))
+        self.assertEqual(self.run_day(known[:8], self.page)["requests"], 96)  # the most venues of a day so far
+        record = self.run_day(known, self.page)
         self.assertEqual(record["requests"], boat_site_exhibition.MAX_REQUESTS)
-        self.assertEqual(self.run_day(known, lambda url: (200, self.PAGE), saved=record)["requests"], boat_site_exhibition.MAX_REQUESTS)
-        self.assertEqual(self.run_day(["19"], lambda url: (200, self.PAGE), saved={**record, "date": "2026-12-30"})["requests"], 12)
+        self.assertEqual(self.run_day(known, self.page, saved=record)["requests"], boat_site_exhibition.MAX_REQUESTS)
+        self.assertEqual(self.run_day(["19"], self.page, saved={**record, "date": "2026-12-30"})["requests"], 12)
 
-    def test_it_runs_on_its_day_alone_and_never_stops_the_odds(self):
+    def test_it_ends_with_its_last_day_and_never_stops_the_odds(self):
         with patch("boat_site_exhibition.threading.Thread") as thread, patch("builtins.print"):
-            self.assertIsNone(boat_site_exhibition.start("2027-01-01", Path("."), []))
+            self.assertIsNone(boat_site_exhibition.start("2027-04-01", Path("."), []))
             thread.assert_not_called()
-            self.assertIsNotNone(boat_site_exhibition.start(boat_site_exhibition.TRIAL_DAY, Path("missing"), []))
+            self.assertIsNotNone(boat_site_exhibition.start(boat_site_exhibition.LAST_DAY, Path("missing"), []))
         trial = boat_site_exhibition.Trial(self.DAY, sleep=unittest.mock.Mock(side_effect=[None, SystemExit]))
         with patch.object(trial, "step", side_effect=ValueError) as step, patch("builtins.print"), self.assertRaises(SystemExit):
             trial.watch([])

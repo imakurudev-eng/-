@@ -1,8 +1,8 @@
-"""One-day trial: do the venues show their own exhibition times (lap, turn, straight) before the deadline?
+"""Read the venues' own exhibition times (lap, turn, straight) before the deadline, every day until LAST_DAY.
 
-The nightly job reads these pages after the races (fetch_original_exh.py). A forecast could use them only if they are out in
-time. The odds watch (boat_live_odds.py) runs this beside its own work on TRIAL_DAY alone. The record goes to
-exhibition_trial.json of the branch boat-odds. No page and no forecast reads it.
+The nightly job reads these pages after the races (fetch_original_exh.py). On 2026-12-31 the numbers of 91 of 94 races were
+out in time. The odds watch (boat_live_odds.py) runs this beside its own work. The record of the day goes to
+exhibition_trial.json of the branch boat-odds, whose history keeps the earlier days. No page and no forecast reads it.
 """
 from datetime import datetime
 import json
@@ -15,8 +15,8 @@ from fetch_original_exh import STADIUM_TEMPLATES, parse_original_exh
 from official import JST
 
 FILE = "exhibition_trial.json"
-TRIAL_DAY = "2026-12-31"
-KNOWN = {"06", "08", "10", "11", "14", "19", "20", "21", "23", "24"}  # venues whose numbers the nightly job has found
+LAST_DAY = "2027-03-31"  # by then it is to be judged whether the numbers help the forecast
+KNOWN = {"06", "08", "10", "11", "14", "19", "20", "21", "23", "24"}  # venues that show the numbers: at most 8 a day from July to December 2026
 LEADS = (420, 315)  # seconds before the deadline: the second reading only where the first found nothing
 LAST_LEAD = 270  # then the odds of the race are due
 MAX_REQUESTS = 110
@@ -41,6 +41,11 @@ class Trial:
         same = isinstance(saved, dict) and saved.get("date") == day and isinstance(saved.get("races"), dict)
         self.record = saved if same else {"date": day, "updated_at": None, "requests": 0, "races": {}}
 
+    def repeated(self, card, values):
+        """The other race of the venue that gave the same numbers: a page can still show the race before."""
+        return next((key for key, row in self.record["races"].items() if key != card["key"] and row["venue"] == card["venue"]
+                     and any(r["values"] == values for r in row["readings"])), None) if values else None
+
     def readings(self, venue):
         """What each race of the venue gave so far, in order of time: whether numbers were found."""
         rows = [row for row in self.record["races"].values() if row["venue"] == venue]
@@ -50,14 +55,12 @@ class Trial:
         """Whether the race is to be read now."""
         venue, lead = card["venue"], self.lead(card)
         row = self.record["races"].get(card["key"])
-        if venue not in STADIUM_TEMPLATES or not LAST_LEAD < lead <= LEADS[0]:
+        if venue not in KNOWN or not LAST_LEAD < lead <= LEADS[0]:
             return False
         if row:
             found = any(r["values"] for r in row["readings"])
-            return venue in KNOWN and not found and lead <= LEADS[1] and row["readings"][-1]["lead_sec"] > LEADS[1]
+            return not found and lead <= LEADS[1] and row["readings"][-1]["lead_sec"] > LEADS[1]
         seen = self.readings(venue)
-        if venue not in KNOWN and seen:
-            return seen[-1]  # one look at a venue that never gave numbers, unless there are some
         return len(seen) < GIVE_UP or any(seen[-GIVE_UP:])
 
     def lead(self, card):
@@ -69,25 +72,25 @@ class Trial:
         for card in cards:
             if not self.due(card):
                 continue
+            if self.record["requests"] >= MAX_REQUESTS:
+                return
             base, templates = STADIUM_TEMPLATES[card["venue"]]
-            for number, template in enumerate(templates):
-                if self.record["requests"] >= MAX_REQUESTS:
-                    return
-                url = base + template.format(ymd=self.day.replace("-", ""), r=card["number"], r2=f"{card['number']:02d}")
-                lead, at = self.lead(card), self.now().isoformat(timespec="seconds")
-                status, html = self.read(url)
-                values = parse_original_exh(html) if html else None
-                with self.lock:
-                    self.record["requests"] += 1
-                    self.record["updated_at"] = at
-                    row = self.record["races"].setdefault(card["key"], {"venue": card["venue"], "number": card["number"], "readings": []})
-                    row["deadline"] = card["deadline"]
-                    row["readings"].append({"at": at, "lead_sec": lead, "page": number, "status": status, "size": len(html),
-                                            "named": "まわり足" in html or "一周" in html, "values": values})
-                print(f"{card['key']}: venue page {number}, status {status}, {'numbers' if values else 'no numbers'}, lead {lead}s", flush=True)
-                self.sleep(PAUSE)
-                if values or card["venue"] in KNOWN:
-                    break  # the first address is the one that works at the known venues
+            url = base + templates[0].format(ymd=self.day.replace("-", ""), r=card["number"], r2=f"{card['number']:02d}")
+            lead, at = self.lead(card), self.now().isoformat(timespec="seconds")
+            status, html = self.read(url)
+            values = parse_original_exh(html) if html else None
+            with self.lock:
+                self.record["requests"] += 1
+                self.record["updated_at"] = at
+                row = self.record["races"].setdefault(card["key"], {"venue": card["venue"], "number": card["number"], "readings": []})
+                row["deadline"] = card["deadline"]
+                reading = {"at": at, "lead_sec": lead, "status": status, "size": len(html),
+                           "named": "まわり足" in html or "一周" in html, "values": values}
+                if other := self.repeated(card, values):
+                    reading.update(values=None, same_as=other)
+                row["readings"].append(reading)
+            print(f"{card['key']}: venue page, status {status}, {'numbers' if reading['values'] else 'no numbers'}, lead {lead}s", flush=True)
+            self.sleep(PAUSE)
 
     def text(self):
         with self.lock:
@@ -103,8 +106,8 @@ class Trial:
 
 
 def start(day, folder, cards):
-    """The running trial, or None on any other day."""
-    if day != TRIAL_DAY:
+    """The running trial, or None after its last day."""
+    if day > LAST_DAY:
         return None
     try:
         saved = json.loads((folder / FILE).read_bytes())
