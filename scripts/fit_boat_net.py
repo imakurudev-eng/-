@@ -9,6 +9,7 @@ import argparse
 import gzip
 import hashlib
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import jax
@@ -130,15 +131,19 @@ def main():
     parser.add_argument("--stop", type=F.ymd, required=True)
     parser.add_argument("--model", required=True, help="the trees (fit_boat_long.py fit)")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--half", action="store_true", help="fit on the same random half as fit_boat_long.py fit --half")
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     saved = L.read_model(args.model)
     if not saved["trained_to"] < args.stop:
         parser.error(f"The trees know races to {saved['trained_to']}")
-    field, order, ids, _ = F.load_inputs(args.work, args.first, min(args.stop, saved["trained_to"]))
+    last_before = int(f"{date(args.stop // 10000, args.stop // 100 % 100, args.stop % 100) - timedelta(days=1):%Y%m%d}")
+    field, order, ids, _ = F.load_inputs(args.work, args.first, last_before if args.half else min(last_before, saved["trained_to"]))
     use = ids // 10000 < args.stop
-    if not use.all():
+    if args.half:
+        use = np.flatnonzero(use)[F.fitted_half(ids[use])]
+    if not (isinstance(use, np.ndarray) and use.dtype == bool and use.all()):
         field, order, ids = field.some(use), order[use], ids[use]
     if sorted(field.names) != sorted(saved["inputs"]) or (field.n, ids.max() // 10000) != (saved["races"], saved["trained_to"]):
         parser.error("The trees were fitted on other inputs or races")

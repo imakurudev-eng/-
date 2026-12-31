@@ -5,7 +5,7 @@ import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261229-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { formRows, longLogs, refinedRace, usableRefinement } from "./refine.mjs?v=3";
+import { formRows, longRace, refinedRace, takesExhibition, usableRefinement } from "./refine.mjs?v=4";
 import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261229-1";
 import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261228-1";
 
@@ -63,6 +63,24 @@ let EVAL_HISTORY = null;
 let BOAT_FEATURES = null;
 let REFINEMENT = null; // numbers of refine.mjs that fit MODEL, or null: the forecast model alone
 let LONG_FORECAST = null; // all of long_forecast.json, only where the venue files do not bring it
+let LONG_LIVE = null; // long_live.json: corrects the long-run forecast after the exhibition
+let longLiveRetry = 0; // time from which it may be requested (again)
+
+// Only a race with exhibition times needs this file, so the start of the page does without it.
+// Until it is there, and if it cannot be read, the long-run forecast stays as it was the night before.
+async function loadLongLive() {
+  if (LONG_LIVE || Date.now() < longLiveRetry) return;
+  longLiveRetry = Date.now() + 60000;
+  try {
+    const response = await fetch(dataAsset("long_live"));
+    if (!response.ok) return;
+    LONG_LIVE = await response.json();
+  } catch {
+    return;
+  }
+  viewDirty.race = true;
+  flushView(appState.view);
+}
 let FORM_STATE = null; // all of form_state.json with the full roster. Before that every venue file brings its part
 let TODAY = null;
 let OFFICIAL_TODAY_RAW = null;
@@ -1909,8 +1927,10 @@ function renderRaceSimulation() {
     appState.raceSlots.map(s => [s.reg, s.motorNo ?? null, s.hullNo ?? null]), currentCards?.flatMap(r => r[3]));
   // The long-run forecast expects its own entry, so it stays out of a race whose courses were changed by hand.
   const long = form && !appState.raceSlots.some(s => s.manualCourse)
-    ? longLogs(LONG_FORECAST ?? venues.get(stadium.jcd)?.long, REFINEMENT, resultsUntil(), stadium.jcd, raceDay, activeR?.rno, racers.map(r => r.reg)) : null;
-  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form, long) : predictRace(MODEL, boats, contexts);
+    ? longRace(LONG_FORECAST ?? venues.get(stadium.jcd)?.long, REFINEMENT, resultsUntil(), stadium.jcd, raceDay, activeR?.rno, racers.map(r => r.reg)) : null;
+  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form, long, LONG_LIVE) : predictRace(MODEL, boats, contexts);
+  const seesExhibition = fraction > 0 && takesExhibition(REFINEMENT, long, slots);
+  if (seesExhibition) loadLongLive();
   const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null, ...s.slice(12)]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
@@ -1951,7 +1971,7 @@ function renderRaceSimulation() {
     race = conditionOnStarters(race, refundSet) || race;
     before = conditionOnStarters(before, refundSet) || before;
   }
-  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""}${long ? "＋長期" : ""} ` : "従来モデル · ";
+  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""}${long ? "＋長期" : ""}${seesExhibition && LONG_LIVE?.id === REFINEMENT.long.trees ? "（展示で補正）" : ""} ` : "従来モデル · ";
   const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
   document.getElementById("race-model-mode").textContent = `${verTag}${mode}${count}`;

@@ -2,9 +2,10 @@
 
 The published model stays untouched. Its forecast is split into 1st place, 2nd given 1st and 3rd given both,
 and every step is corrected with the daily form (boat_form.py) and with values of the race card.
-Then every step is mixed with the long-run forecast of the race (boat_long.py), where there is one. That forecast is made
-the evening before, so exhibit() ends with what the exhibition would have changed in it.
-The numbers come from fit_boat_refine.py and are published as boatrace/data/refine_params.json.
+Then every step is mixed with the long-run forecast of the race (boat_long.py), where there is one.
+That forecast is made the night before. Once the exhibition times are known, small trees (fit_boat_live.py, published as
+boatrace/data/long_live.json) correct it before it is mixed.
+The other numbers come from fit_boat_refine.py and are published as boatrace/data/refine_params.json.
 """
 import numpy as np
 from scipy.special import softmax
@@ -20,6 +21,8 @@ ITEMS = {"pre": FORM + CARD, "live": FORM + CARD + LIVE}
 GRID = 1024  # tree inputs are whole numbers in units of 1/GRID, so that Python and the browser take the same branches
 LEAF = 1000  # so are the leaves, in units of 1/LEAF
 LONG_UNIT = 100  # -log(probability) of the long-run forecast is published in units of 1/LONG_UNIT
+HABIT_UNIT = 1000  # of the usual exhibition of racer, motor and meet, published with the long-run forecast
+TIMES = 4  # exhibition times that the correction of the long-run forecast needs
 AT = {name: i for i, name in enumerate(ITEMS["live"])}
 I, J, K = ORDERS.T
 PAIRS = np.array([(i, j) for i in range(6) for j in range(6) if i != j])
@@ -72,19 +75,19 @@ def given(logs, picks):
     return logs[0] if not picks else logs[len(picks)][(at, *picks)]
 
 
-def beside(values, lanes, step):
-    """The value of the boat `step` lanes further out, -9 where there is none."""
-    lane = lanes + step
-    found = np.take_along_axis(values, np.take_along_axis(np.argsort(lanes, 1), np.clip(lane, 0, 5), 1), 1)
-    return np.where((lane >= 0) & (lane <= 5), found, -9.0)
-
-
 def tree_inputs(logs, lanes, x, items, picks):
     """One row per frame as the next finisher after the frames in `picks`."""
     at = np.arange(len(lanes))
     power = .5 * x[:, :, AT["motor_exh"]] + .5 * x[:, :, AT["racer_exh"]] + .3 * x[:, :, AT["meet_exh"]]
-    columns = [lanes, *np.moveaxis(x, 2, 0), beside(logs[0], lanes, -1), beside(logs[0], lanes, 1), beside(power, lanes, -1),
-               beside(power, lanes, 1), logs[0], items[:, :, AT["win_rate"]], items[:, :, AT["class"]]]
+    frame_at = np.argsort(lanes, 1)
+
+    def beside(values, step):
+        lane = lanes + step
+        found = np.take_along_axis(values, np.take_along_axis(frame_at, np.clip(lane, 0, 5), 1), 1)
+        return np.where((lane >= 0) & (lane <= 5), found, -9.0)
+
+    columns = [lanes, *np.moveaxis(x, 2, 0), beside(logs[0], -1), beside(logs[0], 1), beside(power, -1), beside(power, 1),
+               logs[0], items[:, :, AT["win_rate"]], items[:, :, AT["class"]]]
     for k, pick in enumerate(picks):
         lane = np.repeat(lanes[at, pick][:, None], 6, 1)
         columns += [given(logs, picks[:k + 1]), lane, lanes - lane, np.repeat(logs[0][at, pick][:, None], 6, 1),
@@ -118,14 +121,6 @@ def scores(par, logs, lanes, x, items, picks):
     return z
 
 
-def chain(step):
-    """(n, 120) probabilities from step(picks), those of the next finisher by race and row of `picks`."""
-    first, second = step(np.zeros((1, 0), int)), step(np.arange(6)[:, None])
-    third = np.zeros((len(first), 6, 6, 6))
-    third[:, PAIRS[:, 0], PAIRS[:, 1]] = step(PAIRS)
-    return first[:, 0, I] * second[:, I, J] * third[:, I, J, K]
-
-
 def refine(par, tickets, lanes, items):
     """(n, 120) forecasts of the model with par["heads"], the entry course by frame (0-5) and the item rows."""
     n = len(tickets)
@@ -137,7 +132,10 @@ def refine(par, tickets, lanes, items):
         z = scores(par, [again(v) for v in logs], again(lanes), again(x), again(items), [np.tile(p, n) for p in picks.T])
         return softmax(z, axis=1).reshape(n, len(picks), 6)
 
-    return chain(step)
+    first, second = step(np.zeros((1, 0), int)), step(np.arange(6)[:, None])
+    third = np.zeros((n, 6, 6, 6))
+    third[:, PAIRS[:, 0], PAIRS[:, 1]] = step(PAIRS)
+    return first[:, 0, I] * second[:, I, J] * third[:, I, J, K]
 
 
 def mix(weights, tickets, long):
@@ -155,91 +153,112 @@ def mix(weights, tickets, long):
     return first[:, I] * second[:, I, J] * third[:, I, J, K]
 
 
-def exhibition(usual, items):
-    """What the exhibition times show, by frame in 0.1 s: ahead of the mean of the race, ahead of what is usual for this racer,
-    motor, hull and frame, and ahead of the best other boat. Unknown times count as the mean, as do all of a race with fewer
-    than four."""
-    times = items[:, :, AT["exhibition"]]
-    seen = np.isfinite(times)
-    seen &= seen.sum(1, keepdims=True) >= 4
-
-    def centred(values):
-        mean = np.where(seen, values, 0.0).sum(1, keepdims=True) / np.maximum(1, seen.sum(1, keepdims=True))
-        return np.where(seen, values - mean, 0.0)
-
-    speed = np.clip(-10 * centred(np.where(seen, times, 0.0)), -2, 2)
-    surprise = centred(speed - (sum(items[:, :, AT[name]] for name in ("racer_exh", "motor_exh", "hull_exh")) + np.asarray(usual)))
-    ranked = np.sort(np.where(seen, speed, -9.0), 1)
-    lead = np.where(seen & (speed >= ranked[:, -1:]), speed - ranked[:, -2:-1], speed - ranked[:, -1:])
-    return speed, surprise, np.where(seen.any(1, keepdims=True), lead, 0.0)
+def usable_times(times):
+    """The exhibition times by race and frame, nan where unknown, and the races with enough of them."""
+    times = np.asarray(times, float)
+    times = np.where((times > 5) & (times < 9), times, np.nan)
+    return times, np.isfinite(times).sum(1) >= TIMES
 
 
-def exhibition_inputs(logs, own, lanes, seen, items, picks):
-    """Tree inputs of exhibit(): one row per frame as the next finisher after the frames in `picks`."""
-    at, inner, win, (speed, surprise, lead) = np.arange(len(lanes)), np.argmin(lanes, 1), logs[0], seen
-    of = lambda values, frame: np.repeat(values[at, frame][:, None], 6, 1)
-    columns = [lanes, lanes - np.arange(6), win, speed, surprise, lead, beside(speed, lanes, -1), beside(speed, lanes, 1),
-               beside(surprise, lanes, -1), beside(surprise, lanes, 1), of(speed, inner), of(surprise, inner), beside(win, lanes, -1),
-               beside(win, lanes, 1), of(win, inner), *(items[:, :, AT[name]] for name in ("meet_exh", "racer_exh", "motor_exh"))]
+def live_rows(frames, habits, times):
+    """What the trees of long_live.json know about each boat, by race, frame and column, with the course and both speeds.
+
+    habits: (n, 4, 6) the usual exhibition of racer, motor and meet in units of 1/HABIT_UNIT and the expected course (0-5).
+    """
+    habits = np.asarray(habits)
+    lanes, (own, motor, meet) = habits[:, 3].astype(int), np.moveaxis(habits[:, :3] / HABIT_UNIT, 1, 0)
+    seen, frame_at = np.isfinite(times), np.argsort(lanes, 1)
+    mean = np.where(seen, times, 0.0).sum(1, keepdims=True) / seen.sum(1, keepdims=True)
+    speed = (-10 * (times - mean)).clip(-2, 2) - np.asarray(frames)
+    fresh = speed - own - motor
+
+    def beside(step):
+        lane = lanes + step
+        found = np.take_along_axis(speed, np.take_along_axis(frame_at, np.clip(lane, 0, 5), 1), 1)
+        return np.where((lane >= 0) & (lane <= 5), found, np.nan)
+
+    filled = np.where(seen, times, 99.0)
+    rank = np.where(seen, np.argsort(np.argsort(filled, 1, kind="stable"), 1, kind="stable"), np.nan)
+    columns = [lanes, speed, speed - own, fresh, speed - own - meet, speed - beside(-1), speed - beside(1),
+               speed - np.take_along_axis(speed, frame_at[:, :1], 1), rank, 10 * (times - filled.min(1, keepdims=True))]
+    return np.stack(columns, 2), lanes, speed, fresh
+
+
+def live_inputs(boats, logs, picks):
+    """One row per frame as the next finisher after the frames in `picks`. boats: from live_rows()."""
+    rows, lanes, speed, fresh = boats
+    at = np.arange(len(lanes))
+    columns = [*np.moveaxis(rows, 2, 0), logs[0]]
     for k, pick in enumerate(picks):
-        before = given(logs, picks[:k + 1])
-        columns += [np.where(np.isfinite(before), before, -20.0), of(lanes, pick), lanes - of(lanes, pick), of(speed, pick),
-                    of(surprise, pick), of(win, pick)]
-    left = np.isfinite(given(logs, picks))
-    after, card = (np.where(left, given(v, picks), 0.0) for v in own)
-    columns.append(np.clip(after - card, -5, 5))  # how far the exhibition moved the own forecast
-    return np.floor(np.stack(columns, 2) * GRID + .5)
+        of = lambda values: np.repeat(values[at, pick][:, None], 6, 1)
+        columns += [given(logs, picks[:k + 1]), of(lanes), lanes - of(lanes), speed - of(speed), fresh - of(fresh)]
+    columns = np.stack(columns, 2)
+    return np.floor(np.where(np.isfinite(columns), columns, -9.0) * GRID + .5)
 
 
-def exhibit(par, tickets, own, lanes, items):
-    """The mixed forecast (n, 120) with what the exhibition would have changed in its long-run part.
-
-    own: the own forecasts in it after the exhibition and from the race card alone, both (n, 120).
-    Few trees, learned from large models that know the exhibition times and are too big for a page (fit_boat_exhibit.py)."""
-    n = len(tickets)
-    logs, own, seen = split(tickets), [split(v) for v in own], exhibition(par["usual"], items)
+def with_exhibition(live, long, habits, times):
+    """The numbers of the long-run forecast after the exhibition. Every race needs TIMES usable times."""
+    n = len(long)
+    logs, boats = split(np.exp(-np.asarray(long) / LONG_UNIT)), live_rows(live["frames"], habits, times)
 
     def step(picks):
         again = lambda values: np.repeat(values, len(picks), 0)
-        now, ahead = [again(v) for v in logs], [np.tile(p, n) for p in picks.T]
-        z = given(now, ahead).copy()
+        rows, tiled = [again(v) for v in logs], [np.tile(p, n) for p in picks.T]
+        z = given(rows, tiled).copy()
         left = np.isfinite(z)
-        z[left] += tree_sum(par["trees"][len(ahead)], exhibition_inputs(
-            now, [[again(v) for v in part] for part in own], again(lanes), [again(v) for v in seen], again(items), ahead)[left])
+        z[left] += tree_sum(live["trees"][len(tiled)], live_inputs([again(v) for v in boats], rows, tiled)[left])
         return softmax(z, axis=1).reshape(n, len(picks), 6)
 
-    return chain(step)
+    first, second = step(np.zeros((1, 0), int)), step(np.arange(6)[:, None])
+    third = np.zeros((n, 6, 6, 6))
+    third[:, PAIRS[:, 0], PAIRS[:, 1]] = step(PAIRS)
+    return -LONG_UNIT * np.log((first[:, 0, I] * second[:, I, J] * third[:, I, J, K]).clip(1e-15))
 
 
-def forecast(model, params, races):
+def usable_live(params, live):
+    """The published trees are the ones that the weights of the mix were made for."""
+    return bool(live) and live["version"] == 1 and "seen" in params["long"] and params["long"].get("trees") == live["id"]
+
+
+def forecast(model, params, races, live=None):
     """(n, 120) forecasts as in the browser, mixed like the model while exhibition times come in.
 
-    races: (slots, contexts, form) or (slots, contexts, form, numbers of the long-run forecast or None).
+    races: (slots, contexts, form), then the numbers of the long-run forecast or None, then its "exh" or None.
+    live: long_live.json, or None to leave the long-run forecast as it was the night before.
     """
-    longs = [race[3] if len(race) > 3 else None for race in races]
+    longs, habits = ([race[k] if len(race) > k else None for race in races] for k in (3, 4))
     races = [race[:3] for race in races]
+    if not usable_live(params, live):
+        habits = [None] * len(races)
 
     def with_long(mode, tickets, at):
-        """Mixed with the long-run forecast, and which rows have one."""
         known = [k for k, i in enumerate(at) if longs[i] is not None]
-        out = tickets.copy()
-        if known:
-            out[known] = mix(params["long"][mode], tickets[known], np.array([longs[at[k]] for k in known]))
-        return out, known
+        if not known:
+            return tickets
+        numbers, weights = np.array([longs[at[k]] for k in known], float), [mode] * len(known)
+        if mode == "live":
+            times, enough = usable_times([[np.nan if s[3] is None else s[3] for s in races[at[k]][0]] for k in known])
+            new = [k for k in range(len(known)) if enough[k] and habits[at[known[k]]] is not None]
+            if new:
+                numbers[new] = with_exhibition(live, numbers[new], [habits[at[known[k]]] for k in new], times[new])
+            weights = ["seen" if k in new else mode for k in range(len(known))]
+        for name in set(weights):
+            rows = [k for k, w in enumerate(weights) if w == name]
+            to = [known[k] for k in rows]
+            tickets[to] = mix(params["long"][name], tickets[to], numbers[rows])
+        return tickets
 
     own = {**model, "rank_heads": {mode: params[mode]["heads"] for mode in ("pre", "live")}}
     before = np.array([race_prediction(own, [[*s[:3], None, *s[4:]] for s in slots], contexts) for slots, contexts, _ in races])
     items = np.array([np.concatenate([np.asarray(form, float), card_items(slots, contexts)], 1) for slots, contexts, form in races])
-    card = refine(params["pre"], before, np.array([[s[1] - 1 for s in race[0]] for race in races]), items[:, :, :len(ITEMS["pre"])])
-    out, _ = with_long("pre", card, range(len(races)))
+    out = refine(params["pre"], before, np.array([[s[1] - 1 for s in race[0]] for race in races]), items[:, :, :len(ITEMS["pre"])])
+    out = with_long("pre", out, range(len(races)))
     share = np.array([live_fraction(sum(s[3] is not None for s in race[0])) for race in races], float)[:, None]
     seen = np.flatnonzero(share)
     if len(seen):
         f, mixed = share[seen], np.array([race_prediction(own, *races[i][:2]) for i in seen])
-        lanes = np.array([effective_live_courses(races[i][0]) for i in seen])
-        alone = refine(params["live"], (mixed - (1 - f) * before[seen]) / f, lanes, items[seen])
-        live, known = with_long("live", alone, seen)
-        if known and "exhibit" in params["long"]:
-            live[known] = exhibit(params["long"]["exhibit"], live[known], (alone[known], card[seen[known]]), lanes[known], items[seen[known]])
-        out[seen] = (1 - f) * out[seen] + f * live
+        late = refine(params["live"], (mixed - (1 - f) * before[seen]) / f,
+                      np.array([effective_live_courses(races[i][0]) for i in seen]), items[seen])
+        late = with_long("live", late, seen)
+        out[seen] = (1 - f) * out[seen] + f * late
     return out

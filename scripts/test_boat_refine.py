@@ -1,5 +1,6 @@
 """The correction of the BOATRATE forecast: daily form, published numbers, and agreement with the browser."""
 from datetime import date, timedelta
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -10,6 +11,7 @@ import unittest
 import numpy as np
 
 import boat_form
+import boat_long
 import boat_refine
 import rank_model as rank
 from train_models import DEFAULT_RECENT, DEFAULT_TACTICAL, GBDT_FEATURE_SCALE, race_prediction
@@ -118,6 +120,7 @@ class RefineTest(unittest.TestCase):
         for mode in ("pre", "live"):
             cls.model[f"{mode}_gbdt"].setdefault("feature_scale", GBDT_FEATURE_SCALE)
         cls.params = json.loads((DATA / "refine_params.json").read_bytes())
+        cls.live = json.loads((DATA / "long_live.json").read_bytes())
 
     def whole_numbers(self, stages, columns, more):
         """The trees of every place have only the inputs there are, and whole numbers: both languages take the same branch."""
@@ -136,10 +139,8 @@ class RefineTest(unittest.TestCase):
     def test_published_numbers_fit_the_code(self):
         self.assertEqual(self.params["items"], list(boat_refine.ITEMS["live"]))
         self.assertEqual(self.params["version"], 2)
-        long, extra = self.params["long"], self.params["long"]["exhibit"]
-        self.assertEqual({key: len(long[key]) for key in long.keys() - {"model", "exhibit"}}, {"pre": 6, "live": 6})
-        self.assertEqual({key: len(value) for key, value in extra.items()}, {"usual": 6, "trees": 3})
-        self.whole_numbers(extra["trees"], 19, 6)
+        long = self.params["long"]
+        self.assertEqual({key: len(long[key]) for key in long.keys() - {"model", "trees"}}, {"pre": 6, "live": 6, "seen": 6})
         for mode, items in boat_refine.ITEMS.items():
             par, columns = self.params[mode], len(items) + 8
             self.assertEqual([len(par[k]) for k in ("sd", "second", "third")], [len(items)] * 3)
@@ -150,6 +151,14 @@ class RefineTest(unittest.TestCase):
             check = self.params["check"][mode]
             self.assertLess(check["change_ci95"]["log_loss"][1], 0)
             self.assertGreater(check["after"]["top15"], check["before"]["top15"])
+
+    def test_the_trees_for_the_exhibition_are_the_ones_that_the_weights_were_made_for(self):
+        saved = dict(self.live)
+        name = saved.pop("id")
+        self.assertEqual(name, hashlib.sha256(json.dumps(saved, sort_keys=True).encode()).hexdigest()[:16])
+        self.assertEqual(self.params["long"]["trees"], name)
+        self.assertEqual((self.live["version"], self.live["frames"]), (1, boat_long.EXHIBITION.tolist()))
+        self.whole_numbers(self.live["trees"], 11, 5)
 
     def test_forecasts_are_complete_and_agree_with_the_browser(self):
         """Random cards with unknown values, changed courses and 0 to 6 exhibition times."""
@@ -171,36 +180,49 @@ class RefineTest(unittest.TestCase):
                                  [0, None, None, None, None, 0, 0, 0, 1, -1, 0]])
             form = rng.normal(0, .3, (6, len(boat_form.ITEMS))).round(4).tolist()
             long = rng.integers(250, 1400, 120).tolist() if case % 3 else None
-            races.append([slots, contexts, form, long])
-        expected = boat_refine.forecast(self.model, self.params, races)
+            habits = [*rng.integers(-700, 700, (3, 6)).tolist(), rng.permutation(6).tolist()] if long and case % 4 else None
+            races.append([slots, contexts, form, long, habits])
+        expected = boat_refine.forecast(self.model, self.params, races, self.live)
         self.assertEqual(expected.shape, (len(races), 120))
         self.assertGreater(expected.min(), 0)
         self.assertLess(np.abs(expected.sum(1) - 1).max(), 1e-12)
         without = boat_refine.forecast(self.model, self.params, [race[:3] for race in races])
-        for (slots, contexts, _, long), wanted, alone in zip(races, expected, without):
+        night = boat_refine.forecast(self.model, self.params, races)
+        for (slots, contexts, _, long, habits), wanted, alone, before in zip(races, expected, without, night):
             self.assertGreater(np.abs(wanted - race_prediction(self.model, slots, contexts)).max(), 1e-4)
             self.assertEqual(np.array_equal(wanted, alone), long is None)
+            corrected = habits is not None and sum(s[3] is not None for s in slots) >= boat_refine.TIMES
+            self.assertEqual(not np.array_equal(wanted, before), corrected)
+        other = {**self.live, "id": "another"}  # trees that the weights were not made for
+        np.testing.assert_array_equal(boat_refine.forecast(self.model, self.params, races, other), night)
         actual = node('import { refinedRace } from "./boatrace/refine.mjs"; '
-                      'process.stdout.write(JSON.stringify(input.races.map(race => { '
-                      'const r = refinedRace(input.model, input.params, ...race); '
-                      'return [r.trifecta.toSorted(([a], [b]) => a.localeCompare(b)).map(([, p]) => p), r.probabilities]; })));',
-                      {"races": races, "model": self.model, "params": self.params})
-        for (tickets, marginals), wanted in zip(actual, expected, strict=True):
+                      'const run = (race, live) => { const r = refinedRace(input.model, input.params, ...race, live); '
+                      'return [r.trifecta.toSorted(([a], [b]) => a.localeCompare(b)).map(([, p]) => p), r.probabilities]; }; '
+                      'process.stdout.write(JSON.stringify([input.live, null, input.other].flatMap(live => input.races.map(race => run(race, live)))));',
+                      {"races": [[*race[:3], race[3] and ({"logs": race[3], "exh": race[4]} if race[4] else {"logs": race[3]})] for race in races],
+                       "model": self.model, "params": self.params, "live": self.live, "other": other})
+        for (tickets, marginals), wanted in zip(actual, [*expected, *night, *night], strict=True):
             self.assertLess(np.abs(np.array(tickets) - wanted).max(), 1e-9)
             self.assertLess(np.abs(np.array(marginals) - rank.marginal(wanted[None])[0]).max(), 1e-9)
 
     def test_too_few_exhibition_times_change_nothing(self):
-        """Below four times no speed is known. One more second for everybody changes nothing either."""
-        rng, usual, at = np.random.default_rng(5), self.params["long"]["exhibit"]["usual"], boat_refine.AT["exhibition"]
-        items, times = rng.normal(0, .3, (40, 6, len(boat_refine.AT))), rng.uniform(6.6, 7.1, (40, 6)).round(2)
+        """Below four times no race is corrected. Adding one second to everybody leaves live_rows unchanged."""
+        rng = np.random.default_rng(5)
+        raw = rng.uniform(6.6, 7.1, (40, 6)).round(2)
+        habits = np.stack([*rng.integers(-600, 600, (3, 40, 6)), np.array([rng.permutation(6) for _ in range(40)])], 1)
         for known in range(7):
-            items[:, :, at] = np.where(np.argsort(rng.random((40, 6)), 1) < known, times, np.nan)
-            seen = np.array(boat_refine.exhibition(usual, items))
-            self.assertTrue(np.isfinite(seen).all())
-            self.assertEqual(np.any(seen), known >= 4)
-            self.assertFalse(np.any(seen[:2, np.isnan(items[:, :, at])]))
-            items[:, :, at] += 1
-            np.testing.assert_allclose(boat_refine.exhibition(usual, items), seen, atol=1e-9)
+            masked = np.where(np.argsort(rng.random((40, 6)), 1) < known, raw, np.nan)
+            times, enough = boat_refine.usable_times(masked)
+            self.assertEqual(bool(enough.any()), known >= boat_refine.TIMES)
+            if known >= boat_refine.TIMES:
+                self.assertTrue(enough.all())
+                cols, lanes, speed, fresh = boat_refine.live_rows(self.live["frames"], habits, times)
+                shifted, _ = boat_refine.usable_times(masked + 1.0)
+                cols2, lanes2, speed2, fresh2 = boat_refine.live_rows(self.live["frames"], habits, shifted)
+                np.testing.assert_allclose(cols2, cols, atol=1e-9, equal_nan=True)
+                np.testing.assert_array_equal(lanes2, lanes)
+                np.testing.assert_allclose(speed2, speed, atol=1e-9, equal_nan=True)
+                np.testing.assert_allclose(fresh2, fresh, atol=1e-9, equal_nan=True)
 
     def test_the_long_run_forecast_must_be_made_for_this_very_race(self):
         ids = [4001, 4002, 4003, 4004, 4005, 4006]
@@ -211,9 +233,9 @@ class RefineTest(unittest.TestCase):
                   (("version", 2), ("model", "n"), ("date", "2026-12-31"), ("as_of", "2026-12-28"), ("venues", {}))]
         for at, value in ((0, "2026-12-28"), (1, "03"), (2, "2026-12-31"), (3, 8), (3, None), (4, ids[::-1])):
             cases.append([file, params, *race[:at], value, *race[at + 1:]])
-        self.assertEqual(node('import { longLogs } from "./boatrace/refine.mjs"; '
-                              'process.stdout.write(JSON.stringify(input.map(x => longLogs(...x))));', cases),
-                         [[1, 2]] + [None] * (len(cases) - 1))
+        self.assertEqual(node('import { longRace } from "./boatrace/refine.mjs"; '
+                              'process.stdout.write(JSON.stringify(input.map(x => longRace(...x) ?? null)));', cases),
+                         [file["venues"]["02"]["7"]] + [None] * (len(cases) - 1))
 
     def test_only_matching_numbers_are_used(self):
         params = {k: self.params[k] for k in ("version", "base_version", "items")}

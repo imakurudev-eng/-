@@ -25,6 +25,9 @@ def main():
     parser.add_argument(
         "--refine", type=Path, default=Path("boatrace/data/refine_params.json"), help="Correction of that model"
     )
+    parser.add_argument(
+        "--live", type=Path, default=Path("boatrace/data/long_live.json"), help="Trees that correct the long-run forecast"
+    )
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     path = args.archive or args.work / "20261220.json"
@@ -43,6 +46,7 @@ def main():
     )
     model = json.loads(args.model.read_bytes())
     refinement = json.loads(args.refine.read_bytes())
+    live = json.loads(args.live.read_bytes())
     refined = refinement["base_version"] == model["version"]
     fixtures, races = [], []
     for index, row in enumerate(rows):
@@ -62,10 +66,13 @@ def main():
             )
             # Any numbers of a realistic size serve this comparison. Every third race goes without.
             long = [300 + (37 * index + 101 * k + 13 * k * k) % 900 for k in range(120)] if index % 3 else None
-            fixtures[-1]["long"] = long
-            races.append((slots, row["contexts"], row["form"], long))
+            # So does any usual exhibition. Every fifth race has none, as in the files before 2026-12-31.
+            lanes = [(i + index) % 6 if index % 2 else i for i in range(6)]
+            exh = [*([(211 * index + 97 * i * (k + 1)) % 1200 - 600 for i in range(6)] for k in range(3)), lanes]
+            fixtures[-1]["long"] = long and ({"logs": long, "exh": exh} if index % 5 else {"logs": long})
+            races.append((slots, row["contexts"], row["form"], long, exh if long and index % 5 else None))
     if refined:
-        for fixture, q in zip(fixtures, boat_refine.forecast(model, refinement, races), strict=True):
+        for fixture, q in zip(fixtures, boat_refine.forecast(model, refinement, races, live), strict=True):
             fixture["refined"] = [q.tolist(), rank.marginal(q[None])[0].tolist()]
     if model["version"] == 7:
         # Neutral motor state for manual paste, OCR, presets and simulator fixtures.
@@ -85,7 +92,7 @@ def main():
     output = args.work / "real-boat-parity.json"
     output.write_text(json.dumps(fixtures, allow_nan=False))
     subprocess.run(
-        ["node", "scripts/verify_parity.mjs", output, args.model, args.refine], check=True
+        ["node", "scripts/verify_parity.mjs", output, args.model, args.refine, args.live], check=True
     )
 
 

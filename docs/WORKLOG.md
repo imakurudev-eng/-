@@ -30,6 +30,7 @@
   - **v7 のチェックポイント**: 12/23 の初回（run 51176311314）は `Late workflow receipt` で失敗。受領時刻の比べ方を直し、実際の記録で集計が最後まで通ることを手元で確認した。修正後の集計は、12/23 の手動実行（run 51346869557）で GitHub Actions 上でも最後まで通った。次の予約は 2027-01-02 01:31 JST 以降。
   - **v7 の期間中の集計**: 利用者の承認を得て、件数だけを出す修正を 2026-12-23 に `main` へ反映した。v6/v7 の成績比較は、期間が終わり最終日の結果がそろってから出る。次の集計からは、件数を実行の注釈（annotation）にも出す。`gh api repos/{owner}/{repo}/check-runs/{job_id}/annotations` で読める。
   - **v7 の LIVE の件数不足（対策を `main` へ反映済み、効果は未確認）**: 以前のペースだと約330R で、500R に届かない見込みだった。利用者の承認を得て、記録を20分おきにする変更を 2026-12-23 に反映した（下の作業履歴）。12/24 は時刻どおり20分おきに動いたが、番組表が未公開だったため 08:12〜08:52 の3回は記録が0件だった（同日に対策。下の作業履歴）。LIVE の1日の件数は引き続き確認する。
+  - **展示後補正の次期改善（案A'、ローカル準備ブランチ `feat/boat-long-live-v3` 完了・未公開）**: v3 土台で再学習した `long_live.json`（ID `83defc0591839b5e`・gzip 9.36 KiB）＋ `BLOCKS[4]` 修正をローカルブランチへ実装・全回帰検証済み。v7 前向き検証（〜2027-01-20）および v3 最終確認（2027-01-21〜5,200R）の完了後、**2027年2月下旬**に最新履歴で `refine_params.json` を作り直してから `main` へ公開予定。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
   - `a2070ba` 初回転送量削減（通常起動 514.6 KiB / `#compare` 597.2 KiB、目標 722 KiB 以下。12/30 16場開催での実測は通常起動 542.3 KiB / `#compare` 632.8 KiB gzip）と特徴量障害時の原子的な旧世代保持・自動フォールバック
@@ -49,6 +50,20 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2026-12-31 11:55 JST | Antigravity (Gemini) | ブランチ `feat/boat-long-live-v3`（ベース `ff60235`、ローカルのみ・未プッシュ） | 展示タイム補正の別案を v3 土台で再学習・準備実装（案A'）＋ `BLOCKS[4]` 修正
+- **担当範囲**: 利用者の承認（A案：v3 の 5,200R 最終確認完了後の 2027年2月下旬公開を前提に、準備ブランチへ先行実装・全検証完了、`main` 無変更・push/PR なし）に基づき、①`claude/confident-cori-z49yh5`（`58b6e01`）の展示後補正方式を v3（木＋ネット平均）の OOF 予想（2016〜2024年半分 240,110R 学習・2025年1〜11月 48,942R 停止）で再学習した `boatrace/data/long_live.json`（267本 `[147, 58, 62]`、ID `83defc0591839b5e`、gzip `9.36 KiB`）を配置、②`boatrace/refine.mjs`・`boatrace/app.js`・`scripts/boat_refine.py`・`scripts/boat_long.py`・`scripts/fit_boat_long.py`（`--half`＋`predict` 列順明示整列）・`scripts/fit_boat_net.py`（`--half`）・`scripts/fit_boat_live.py`・`scripts/fit_boat_refine.py`（`BLOCKS[4]` の 6週間重なり修正＋`--live`/`seen` 重み）・`scripts/stage_venues.py`（`141cacd` の `COMPARED` を維持しつつ `long_live.json` を追加）を統合、③`2026-12-22` 未満のレースのみで検証用 `boatrace/data/refine_params.json`（`fitted_until: 2026-12-21`）を再生成、④依頼のあった2件の再発防止ルール（年別 `.npz` 推論時の `saved["inputs"]` 列順明示整列＋パリティ確認、LightGBM 学習の順次実行）を `AGENTS.md` へ追記。保護対象ファイル（`PINS`・`v7-protocol.json`・`frozen/`・`model_params.json`・ルート `index.html`・`eva/`・`race-records`）は一切無変更。
+- **主な変更ファイル**:
+  - `boatrace/refine.mjs`・`boatrace/app.js`・`boatrace/index.html`: 展示4艇以上かつ `exh` あり時のみ `long_live.json` を遅延1回取得し、`longAfterExhibition` で長期予想を展示補正してから `long.seen` で混合（未取得・503時は夜間予想を安全維持）。
+  - `boatrace/data/long_live.json`（新規、ID `83defc0591839b5e`、gzip `9,589 B = 9.36 KiB`）・`boatrace/data/refine_params.json`（`< 2026-12-22` 検証係数、gzip `36,719 B` で旧版比 `−1.05 KiB`）。
+  - `scripts/boat_long.py`（`usual_exhibition` / `exh` 出力）・`scripts/boat_refine.py`（`with_exhibition` / `usable_live`）・`scripts/fit_boat_live.py`（新規、`--archive` フォールバック付き）・`scripts/fit_boat_long.py`（`--half`・`exhibition` 保存・`predict` の `saved["inputs"]` 列順整列）・`scripts/fit_boat_net.py`（`--half`）・`scripts/fit_boat_refine.py`（`BLOCKS[4]` を `2026-09-24` へ修正＋`--live`/`seen`）・`scripts/stage_venues.py`・`scripts/forecast_boat.mjs`・`scripts/verify_parity.mjs`・`scripts/verify_boat_real_parity.py`・`scripts/test_boat_long.py`・`scripts/test_boat_refine.py`・`scripts/check_boat_browser.py`・`AGENTS.md`・`docs/boatrate-phases.md`・`docs/WORKLOG.md`。
+- **検証結果**:
+  - 2期間再現検証（`2026-04-01`〜`08-15` 19,685R / `2026-08-16`〜`12-21` 18,968R、合算 38,653R・259日、`>= 2026-12-22` 未使用）: 展示後3連単LogLoss `3.66080`（v3展示補正なし比 `−0.00386`、v3 1手本再現比 **`−0.00192` [−0.00258〜−0.00126]**、期間1 `−0.00153`・期間2 `−0.00233`、ECE 0.26/0.22/0.23%・的中率劣化なし）。直近6,554R（11/7〜12/21）の展示補正単体改善は `−0.00597` [−0.00809〜−0.00366]。
+  - 構文（全JS/MJS `node --check`・Python `py_compile`）、配信サイズ（`check_web_size.py` リポジトリ＆ステージ）、Node 81/81件、Python（`scripts` 101件・`scripts/jra` 87件・`scripts/shadow` 47件）、numpy 非導入 stdlib 単体テスト 78/78件、実データパリティ（v6 300件全件補正＋`long_live.json`・v7 301件、最大差 `4.44e-15 < 1e-9`）、`check_boat_browser.py`（390px・320px、展示3艇で未取得・6艇で1回遅延取得・503フォールバック含む）、`check_refresh_browser.py`（33/33件）、`check_mobile_memory.py`（5/5ケース）、保護対象ファイル差分0件をすべて確認済み。
+  - 配信サイズ実測（2026-12-31・18場216R）: 通常起動 **`574.8 KiB`** / `#compare` **`674.0 KiB`** gzip（上限 722 KiB）。`exh` 増分は1場平均 `556 B`（最大45.4 KiB/場・上限300 KiB）、`refine_params.json` の旧 `exhibit` 削除（`−1,072 B`）により初回通信量は現行 v3 と同等以下。
+- **次担当への引き継ぎ・注意点**:
+  - 本ブランチ（`feat/boat-long-live-v3`）はローカル待機ブランチであり、`main` には未反映・未プッシュ。v7 前向き検証（〜2027-01-20）と v3 最終確認（2027-01-21〜5,200R、`docs/boatrate-final-check.md`）が完了する **2027年2月下旬** まで公開しないこと。
+  - 公開直前に①最新 `origin/main` へリベース、②最新履歴（直前日まで）で `scripts/fit_boat_refine.py --live boatrace/data/long_live.json` を再実行して `boatrace/data/refine_params.json` を更新、③`boatrace/index.html` の較正表・全回帰確認を再実行してから、最終レース締切後〜夜間処理前の時間帯に `main` へ反映する。
 
 ### 2026-12-30 20:50 JST | Claude Code | コミット `HEAD`（ベース `f12da6e`） | BOATRATE の長期データの予想にネットを加え、展示タイムの小さな補正を足した（v3）
 - **担当範囲**: 利用者の承認（設計報告の決定1）を受けた公開。①長期データの予想を、今の木と、6艇を一度に見比べるネットの平均にした。②展示後だけ、混ぜたあとに小さな木（20本×3段）を足した。③初回の通信量を先に減らすため、配信用のJSからコメントだけの行を除いた。v6のモデル、調子補正の `pre`/`live` 係数、長期モデルの木、v7固定ファイル、`PINS`、EVの係数、ルート `index.html`、`eva/`、過去の予想実績は無変更。

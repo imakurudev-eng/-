@@ -5,7 +5,8 @@ The archive is the database built by tools/build.py of the private repository bo
   python scripts/fit_boat_long.py ARCHIVE.sqlite WORK inputs  --first 2016-01-01
   python scripts/fit_boat_long.py ARCHIVE.sqlite WORK fit     --first 2016-01-01 --stop 2026-11-07 --output MODEL.json.gz
   python scripts/fit_boat_long.py ARCHIVE.sqlite WORK predict --first 2026-11-07 --model MODEL.json.gz --output FORECASTS.npz
-Only races before --stop are used for fitting.
+Only races before --stop are used for fitting. With --half, `fit` uses a random half of the races from --first to --stop and
+`predict` forecasts the other half: the forecasts that fit_boat_live.py learns from.
 Inputs are computed year by year from the two years before, exactly as the site does it every day.
 """
 import argparse
@@ -211,8 +212,13 @@ def inputs_part(job):
     method_code = np.array([L.METHOD_CODE.get(str(m), -1) for m in r.method[rows]], dtype=np.int8)
     np.savez(file, x=np.stack(list(values.values()), 2), names=np.array(list(values)), id=r.id[rows],
              lanes=lanes, chance=chance, order=r.order[rows], regular=r.regular[rows],
-             real=r.lane[rows], whole=r.whole[rows], method_code=method_code)
+             real=r.lane[rows], whole=r.whole[rows], method_code=method_code, exhibition=r.exhibition[rows])
     return file, len(rows)
+
+
+def fitted_half(ids):
+    """Marks the races that `fit --half` uses, given all regular races from --first to --stop in order."""
+    return np.random.default_rng(20261230).random(len(ids)) < .5
 
 
 def load_inputs(work, first, last, regular=True):
@@ -281,7 +287,7 @@ def fit_trees(data, size, cfg, rounds, seed, threads, row_weights=None):
     return lgb.train({**COMMON, **cfg, "seed": seed, "num_threads": threads, "objective": objective}, data, rounds)
 
 
-def fit(work, first, last, stop, entry_trees, threads, ckpt_dir=None, max_sec=None, prep_bins=False):
+def fit(work, first, last, stop, entry_trees, threads, ckpt_dir=None, max_sec=None, prep_bins=False, half=False):
     """Fit v2 long-run model with optional per-stage checkpointing & binary dataset reuse."""
     ckpt = Path(ckpt_dir) if ckpt_dir else None
     if ckpt:
@@ -337,6 +343,8 @@ def fit(work, first, last, stop, entry_trees, threads, ckpt_dir=None, max_sec=No
     if not all_done:
         field, order, ids, method_code = load_inputs(work, first, last)
         use = ids // 10000 < stop
+        if half:
+            use = np.flatnonzero(use)[fitted_half(ids[use])]
         field, order, ids, method_code = field.some(use), order[use], ids[use], method_code[use]
         day = ids // 10000
         say(f"{field.n:,} races")
@@ -486,6 +494,7 @@ def main():
     parser.add_argument("--ckpt", help="checkpoint directory for resumable fit")
     parser.add_argument("--max-sec", type=float, help="pause cleanly after this many seconds during fit")
     parser.add_argument("--prep-bins", action="store_true", help="only prepare LightGBM binary datasets in --ckpt")
+    parser.add_argument("--half", action="store_true", help="fit on a random half of the races, predict the other half")
     parser.add_argument("--every", type=int, default=1, help="predict: only every nth race")
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--threads", type=int, default=4)
@@ -507,21 +516,29 @@ def main():
                 say(file, n)
     elif args.step == "fit":
         saved = fit(args.work, args.first, end, args.stop, Path(trees).read_text(), args.threads,
-                    ckpt_dir=args.ckpt, max_sec=args.max_sec, prep_bins=args.prep_bins)
+                    ckpt_dir=args.ckpt, max_sec=args.max_sec, prep_bins=args.prep_bins, half=args.half)
         if saved is None:
             return
         raw = gzip.compress(json.dumps(saved, separators=(",", ":")).encode(), mtime=0)
         Path(args.output or L.MODEL).write_bytes(raw)
         say(f"model {saved['id']}: {len(raw) / 1e6:.2f} MB")
     else:
-        field, order, ids, _ = load_inputs(args.work, args.first, end, regular=False)
-        use = np.flatnonzero(ids // 10000 < args.stop)[::args.every]
-        found = L.Forecast(L.read_model(args.model or L.MODEL)).tickets(field.some(use))
+        saved = L.read_model(args.model or L.MODEL)
+        field, order, ids, _ = load_inputs(args.work, args.first, end, regular=args.half)
+        use = np.flatnonzero(ids // 10000 < args.stop)
+        if args.half:
+            use = use[~fitted_half(ids[use])]
+        use = use[::args.every]
+        field = field.some(use)
+        if field.names != saved["inputs"]:
+            field = L.Field(saved["inputs"], field.values[:, :, [field.names.index(name) for name in saved["inputs"]]],
+                            field.lanes, field.chance)
+        found = L.Forecast(saved).tickets(field)
         hit = (ORDERS[None] == order[use][:, None]).all(2)
         known = hit.any(1)
         ahead = (found[known] > found[hit][:, None]).sum(1)
         say(f"{known.sum():,} races, loss {-found[hit].mean():.5f}, among the first 15 {(ahead < 15).mean():.4f}")
-        np.savez(args.output, id=ids[use], L=found.astype(np.float32), order=order[use])
+        np.savez(args.output, id=ids[use], L=found.astype(np.float32), order=order[use], exh=L.usual_exhibition(field))
 
 
 if __name__ == "__main__":
