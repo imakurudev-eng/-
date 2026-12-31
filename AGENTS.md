@@ -22,7 +22,7 @@
     - `scripts/boat_long.py`（`site_races()`）と `scripts/fit_boat_long.py`（`archive_races()`）を変更する際は、`fan` 37列形式と全特徴量を完全一致させ、実データ重複日で NaN 不一致0件・高相関パリティおよび当日結果反転・欠損に対する無漏洩テスト（`test_boat_long.py`）を確認する。
     - `scripts/fit_boat_long.py` 等で LightGBM の `Dataset.save_binary()` を使って学習を再開する場合は、`save_binary()` が `init_score` を保存しないため、必ず `init_score` を別ファイル保存してロード直後に `set_init_score()` と存在アサーションを行う。
     - `scripts/fit_boat_long.py predict` や `fit_boat_exhibit.py predict` で年別入力（`inputs_YYYY.npz`）から予測する場合は、年別ファイル間で特徴量列順が異なるケースに備えて必ずモデルの `saved["inputs"]` 順へ明示整列してから推論し、少数レースで `Forecast.tickets()` とのパリティを確認する。
-    - LightGBM 学習（`fit_boat_refine.py` / `fit_boat_long.py` 等）を複数プロセス並列で同時に走らせると OpenMP スレッド競合で大幅に遅延するため、`num_threads` を明示分割しない限り1プロセスずつ順次実行する。
+    - LightGBM 学習（`fit_boat_refine.py` / `fit_boat_long.py` 等）を複数プロセス並列で同時に走らせると OpenMP スレッド競合で大幅に遅延するため、`num_threads` を明示分割しない限り1プロセスずつ順次実行する。特に `fit_boat_refine.py` 実行時は `OPENBLAS_NUM_THREADS=2` を明示指定し、中断した過去プロセスの残留がないことを確認する。
   - `boatrace/data/refine_params.json` は手で書き換えず、`scripts/fit_boat_refine.py` で作る。モデルの `version` を変えたら作り直す（合わない間は自動で補正なしになる）。
   - `boatrace/data/form_state.json` は夜の処理が `racer_features.json` と同じ日付で作る。片方だけを更新・復旧すると補正が外れる。
   - 当日の調子は `data/venues/` の開催場ごとのファイルに入れて配信する。初回の読み込みに `form_state.json` 全体を足さない（18場開催で約672 KiB、上限722 KiB）。
