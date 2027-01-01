@@ -26,6 +26,7 @@
   - `boatrace/data/refine_params.json` は手で書き換えず、`scripts/fit_boat_refine.py` で作る。モデルの `version` を変えたら作り直す（合わない間は自動で補正なしになる）。
   - `boatrace/data/form_state.json` は夜の処理が `racer_features.json` と同じ日付で作る。片方だけを更新・復旧すると補正が外れる。
   - 当日の調子は `data/venues/` の開催場ごとのファイルに入れて配信する。初回の読み込みに `form_state.json` 全体を足さない（18場開催で約672 KiB、上限722 KiB）。
+  - 場の独自展示（`scripts/fetch_original_exh.py` / `scripts/boat_site_exhibition.py` / `boatrace/site-exhibition.mjs`）は、周回短縮（安定板等）時に一周だけ `--.--` になり（`[None, turn, straight]` として記録）、悪天候時はまわり足・直線が10秒台になることもある（例: 2027-01-01 鳴門6R 10.83）。`boatrace/data/site_exhibition.json` の現行重みは3種同時学習（一周と直線の共線性あり）のため、予想計算・`odds.json` の `site` 付与は3種×6艇そろったレースのみに限定する。大村（`24`）のSPページは展示掲出中のみ独自展示テーブルが出現し翌日・展示前は非掲載に戻るため、実ページ確認は開催当日の展示時間帯に行う。
 - `scripts/requirements.txt` を導入しない軽量ワークフロー（`boat-odds.yml` / `jra-odds.yml` / `jra-weights.yml` / `jra-results.yml` / `race-records.yml` 等）から呼ぶスクリプト・テストは Python 標準ライブラリのみで完結させ、`numpy` 等への推移的 import を入れない（変更時は `numpy` 未導入環境で対象テストを実行して確認）。
 - GitHub Actions のマルチチェックアウト（`git -C` で配信ブランチへ push する構成）は認証配置互換のため `actions/checkout@v5`（Node 24）を維持し、挙動変更のある `v6` 以降へ検証なしで更新しない。
 - モバイル画面で CSS Grid 配下に横スクロール表（`overflow-x: auto`）を含むカード・`<details>` を配置する場合は、親グリッド項目に `min-width: 0; max-width: 100%` を指定して 320px/390px 幅の横はみ出しを防ぐ。

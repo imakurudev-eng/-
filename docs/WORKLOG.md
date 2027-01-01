@@ -52,6 +52,15 @@
 
 ## 作業履歴（新しい順）
 
+### 2027-01-02 08:58 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `7a7736d`） | `af8adde` の実ページ照合（23ページ）完了＋独自展示の注意点を `AGENTS.md` へ追記
+- **担当範囲**: Claude 公開版 `af8adde`（`7a7736d`）の [`parse_original_exh()`](scripts/fetch_original_exh.py) 実ページ検証（既知10場の通常・短縮・10秒台・欠場・展示前 計23ページを1.2秒間隔・メモリ上で照合）および、利用者の承認に基づく `AGENTS.md` への再発防止ルール追記。アプリ・スクリプト・モデル・重み・v6/v7 固定ファイル・ルート `index.html`・`eva/`・過去実績・ワークフローは一切無変更。
+- **主な変更ファイル**: `AGENTS.md`、`docs/WORKLOG.md`
+- **検証結果**:
+  - 実ページ照合（23ページ、リポジトリ保存なし）: 大村（`24`）を除く既知9場の通常・短縮（1/2 三国1R・1/1 鳴門6R `10.83`・1/1 芦屋8R 欠場艇あり・1/1 下関8R/若松12R 復活含む）と展示前5場で **全艇 100% 一致・誤拾い 0 件・展示前誤検出 0 件**。短縮ダッシュは確認9場すべて半角 `--.--`。
+  - 手元単体テスト `test_fetch_original_exh.py`・`test_boat_live_odds.py`（32件）全合格、`git diff --check`・`python3 scripts/check_web_size.py` 合格（ドキュメント2ファイルのみ変更、`daily-pipeline.yml` の `push` トリガ対象外）。
+- **次担当への引き継ぎ・注意点**:
+  - 残る時刻待ち確認3点: ①12:14 JST 以降の `boat-odds`（新コード切替後の `exhibition_trial.json` / `odds.json`）、②17:34 JST 以降の大村（`24`）実テーブル確認（展示掲出中のみ表示されるため朝時点は57.7 KiB・非掲載）、③23:19 JST ごろの `daily-pipeline`（`evening`）ログで 1/1 取り直し（旧コード夜の記録は `10 races across 2 venues`）と 1/2 分の件数確認。
+
 ### 2027-01-02 08:45 JST | Claude Code | コミット `af8adde`（ベース `cfa2c0f`） | 一周が `--.--` のレースを読めず、場ごと読むのをやめていた不具合などを修正
 - **担当範囲**: 利用者から届いたバグ報告（別のエージェントが1/1の場のページを見て作成）のうち、利用者が選んだ範囲。予想、重み（`site_exhibition.json`）、予想実績、v6・v7、ワークフローは無変更。
 - **主な変更ファイル**: `scripts/fetch_original_exh.py`、`scripts/boat_site_exhibition.py`、`boatrace/app.js`、`boatrace/index.html`、試験（`scripts/test_fetch_original_exh.py` を新設、`test_boat_live_odds.py`、`check_refresh_browser.py`）
