@@ -52,7 +52,7 @@
 
 ## 作業履歴（新しい順）
 
-### 2027-01-02 09:00 JST | Claude Code | コミット `HEAD`（ベース `cfa2c0f`） | 一周が `--.--` のレースを読めず、場ごと読むのをやめていた不具合などを修正
+### 2027-01-02 08:45 JST | Claude Code | コミット `af8adde`（ベース `cfa2c0f`） | 一周が `--.--` のレースを読めず、場ごと読むのをやめていた不具合などを修正
 - **担当範囲**: 利用者から届いたバグ報告（別のエージェントが1/1の場のページを見て作成）のうち、利用者が選んだ範囲。予想、重み（`site_exhibition.json`）、予想実績、v6・v7、ワークフローは無変更。
 - **主な変更ファイル**: `scripts/fetch_original_exh.py`、`scripts/boat_site_exhibition.py`、`boatrace/app.js`、`boatrace/index.html`、試験（`scripts/test_fetch_original_exh.py` を新設、`test_boat_live_odds.py`、`check_refresh_browser.py`）
 - **原因と変更内容**:
