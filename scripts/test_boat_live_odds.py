@@ -215,8 +215,25 @@ class BoatLiveOddsTest(unittest.TestCase):
         )
         self.assertEqual(count, 0)
         self.assertEqual(feed["races"], {})
-        # Closed page marks race terminally done so watcher does not re-fetch it in a spin loop.
-        self.assertIsNone(next_wait_seconds(day, cards, feed, t_capture, failures))
+        # A closed page before the deadline is a failed attempt like any other, so the watcher does not re-fetch it in a spin loop.
+        self.assertEqual(next_wait_seconds(day, cards, feed, t_capture, failures), 45)
+        capture_due_races(day, cards, feed, now_fn=lambda: t_capture + timedelta(seconds=45), pause=0, failures=failures,
+                          fetcher=lambda _u: _sample_odds_html(deadline="08:32", closed=True))
+        self.assertIsNone(next_wait_seconds(day, cards, feed, t_capture + timedelta(seconds=90), failures))
+
+    def test_a_race_put_back_twice_is_captured_before_its_last_deadline(self):
+        """宮島 7R on 2026-12-26: at the second delay the page showed the last odds as final, and the race was given up."""
+        day = "2026-12-26"
+        names = ["岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力", "田頭虎親", "廣瀬真也"]
+        cards = build_race_cards({"date": day, "venues": {"17": [[7, "12:55", "一般", [[i, 4000 + i, n] for i, n in enumerate(names, 1)]]]}}, day)
+        feed, failures = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}, {}
+        for clock, page, deadline, lead, wait in (
+                ("12:51:09", {"deadline": "13:17"}, "13:17", 1551, 1311), ("13:12:48", {"deadline": "13:35", "closed": True}, "13:17", 1551, 1092),
+                ("13:31:00", {"deadline": "13:35"}, "13:35", 240, None)):
+            now = datetime.fromisoformat(f"{day}T{clock}+09:00")
+            capture_due_races(day, cards, feed, now_fn=lambda: now, fetcher=lambda _u: _sample_odds_html(**page), pause=0, failures=failures)
+            row = feed["races"]["17-7"]
+            self.assertEqual((row["deadline"], row["lead_sec"], next_wait_seconds(day, cards, feed, now, failures)), (deadline, lead, wait))
 
     def test_failure_backoff_prevents_spin_loop(self):
         day = "2026-12-22"

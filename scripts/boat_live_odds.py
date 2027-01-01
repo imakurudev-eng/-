@@ -445,7 +445,8 @@ def capture_due_races(
         lead_sec = round((eff_dl - fetched).total_seconds())
         if lead_sec < MIN_LEAD_SEC or parsed["closed"]:
             print(f"{key}: skipped post-close snapshot (lead={lead_sec}s)", flush=True)
-            record_failure(key, fetched, terminal=True)
+            # A race that is put back shows its last odds as final for a while. Only a deadline that has passed ends it.
+            record_failure(key, fetched, terminal=lead_sec < MIN_LEAD_SEC)
             continue
         valid_count = sum(v is not None for v in parsed["trifecta"])
         if valid_count == 0:
