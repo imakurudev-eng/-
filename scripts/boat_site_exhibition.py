@@ -12,16 +12,15 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from fetch_original_exh import STADIUM_TEMPLATES, parse_original_exh
+from fetch_original_exh import KNOWN, STADIUM_TEMPLATES, parse_original_exh
 from official import JST
 
 FILE = "exhibition_trial.json"
 LAST_DAY = "2027-03-31"  # by then it is to be judged whether the numbers help the forecast
-KNOWN = {"06", "08", "10", "11", "14", "19", "20", "21", "23", "24"}  # venues that show the numbers: at most 8 a day from July to December 2026
 LEADS = (420, 315)  # seconds before the deadline: the second reading only where the first found nothing
 LAST_LEAD = 270  # then the odds of the race are due
 MAX_REQUESTS = 110
-GIVE_UP = 3  # races without numbers, one after the other, after which a venue is left alone
+GIVE_UP = 3  # races without any numbers, one after the other, after which a venue is left alone. An untimed lap counts as numbers.
 PAUSE = .5
 
 
@@ -59,8 +58,11 @@ class Trial:
         if venue not in KNOWN or not LAST_LEAD < lead <= LEADS[0]:
             return False
         if row:
-            found = any(r["values"] for r in row["readings"])
-            return not found and lead <= LEADS[1] and row["readings"][-1]["lead_sec"] > LEADS[1]
+            if any(r["values"] for r in row["readings"]):
+                return False
+            if row.get("deadline") != card["deadline"]:  # put back: read again for the new deadline
+                return True
+            return lead <= LEADS[1] and row["readings"][-1]["lead_sec"] > LEADS[1]
         seen = self.readings(venue)
         return len(seen) < GIVE_UP or any(seen[-GIVE_UP:])
 
@@ -94,7 +96,7 @@ class Trial:
             self.sleep(PAUSE)
 
     def attach(self, feed):
-        """Give the races with odds their numbers, if all of them are known."""
+        """Give the races with odds their numbers, if all of them are known. The forecast has weights for all three."""
         with self.lock:
             for key, row in feed["races"].items():
                 for reading in self.record["races"].get(key, {}).get("readings", ()):

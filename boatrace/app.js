@@ -29,7 +29,7 @@ const BRANCH_TO_JCDS = {
 const QUICK_RACER_IDS = [4320, 4238, 4418, 3941, 4502, 4571, 4926, 3415];
 const QUICK_STADIUM_JCDS = ["24", "19", "21", "02", "03", "04", "12", "16"];
 
-// Convert half-width katakana (from official fan-book) and hiragana to normalized hiragana for effortless search
+// Half-width katakana and hiragana to hiragana, for search
 const HW_KATA_MAP = {
   "ｱ":"ア","ｲ":"イ","ｳ":"ウ","ｴ":"エ","ｵ":"オ","ｶ":"カ","ｷ":"キ","ｸ":"ク","ｹ":"ケ","ｺ":"コ",
   "ｻ":"サ","ｼ":"シ","ｽ":"ス","ｾ":"セ","ｿ":"ソ","ﾀ":"タ","ﾁ":"チ","ﾂ":"ツ","ﾃ":"テ","ﾄ":"ト",
@@ -1089,9 +1089,9 @@ function resumeBoatOdds() {
   if (ACTIVE_RACE.date === getJstDate() && state !== "upcoming" && state !== "captured") refreshBoatOdds();
 }
 
-// Redraw what depends on the odds, or the whole forecast when the venue's own times have come with them.
+// Redraw what depends on the odds, or all of it when the venue's own times changed.
 function showBoatOdds() {
-  const newTimes = siteTimes() && !lastBoatSim.site;
+  const newTimes = String(siteTimes()) !== String(lastBoatSim.site);
   // Rebuilding would remove the field being typed in. focusout redraws it.
   boatGridStale = Boolean(document.activeElement?.matches(`#race-trifecta-grid input${newTimes ? ", #race-table-wrap input" : ""}`));
   if (boatGridStale) {
@@ -1978,7 +1978,7 @@ function renderRaceSimulation() {
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
   document.getElementById("race-model-mode").textContent = `${verTag}${mode}${count}`;
 
-  // Calibrated Upset Meter (波乱度メーター = 1 - P(1コース1着), aligned to exhibition course 1 when live!)
+  // 波乱度 = 1 - P(1コース1着), by the course of the exhibition when live
   const effCourses = fraction > 0 ? effectiveLiveCourses(slots) : slots.map(s => s[1] - 1);
   const c1BoatIdx = Math.max(0, effCourses.indexOf(0));
   const c1WinP = race.probabilities[c1BoatIdx]?.[0] ?? race.probabilities[0][0];
@@ -4148,7 +4148,8 @@ async function init() {
       renderRaceSlots();
       renderRaceSimulation();
     };
-    document.getElementById("site-mode-btn").onclick = async () => {
+    document.getElementById("site-mode-btn").onclick = async ({ currentTarget: button }) => {
+      button.disabled = true; // not switched twice while loading
       try {
         siteForecast ??= await (await import("./site-exhibition.mjs?v=1")).loadSiteForecast();
         siteOn = !siteOn;
@@ -4156,6 +4157,7 @@ async function init() {
       } catch {
         showToast("独自展示入りの予想を読み込めませんでした");
       }
+      button.disabled = false;
     };
     document.getElementById("go-today-races").onclick = () => {
       switchView("race");
@@ -4472,7 +4474,7 @@ async function init() {
     });
     document.getElementById("rank-select").onchange = renderRankings;
 
-    // Initial render: only render the active tab (other 3 tabs render lazily on first open)
+    // Only the active tab. The others render when first opened.
     initRaceDaySelector();
     renderQuickChips();
     renderCourseButtons();

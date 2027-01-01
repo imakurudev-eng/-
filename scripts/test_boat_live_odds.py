@@ -480,6 +480,37 @@ class SiteExhibitionTrialTest(unittest.TestCase):
         self.assertEqual((second["values"][0][2], "same_as" in second), (7.02, False))
         self.assertEqual(record["requests"], 7)  # the same numbers at another venue are its own
 
+    def test_a_race_shortened_to_two_laps_does_not_end_the_venue(self):
+        """下関 on 2027-01-01: no lap time for 1R to 6R, all three numbers from 7R on. The venue was left after 3R."""
+        def shortened(url):
+            race = int(re.search(r"race=(\d+)", url)[1])
+            status, html = self.page(url)
+            return status, html if race >= 7 else re.sub(r"36\.\d0", "--.--", html)
+        record = self.run_day(["19"], shortened)
+        self.assertEqual((record["requests"], len(record["races"])), (12, 12))
+        self.assertEqual(record["races"]["19-1"]["readings"][0]["values"][0], [None, 5.1, 7.01])
+        feed = {"races": {"19-1": {}, "19-7": {}}}
+        boat_site_exhibition.Trial(self.DAY, record).attach(feed)
+        self.assertEqual((feed["races"]["19-1"], feed["races"]["19-7"]["site"][0]), ({}, [36.1, 5.1, 7.07]))
+
+    def test_a_race_put_back_is_read_again_for_its_new_deadline(self):
+        """Read twice before 10:00 without numbers, the race was not read again when it was put back to 10:20."""
+        card, self.clock, asked = {"key": "19-1", "venue": "19", "number": 1, "deadline": "10:00"}, datetime.fromisoformat(f"{self.DAY}T09:50:00+09:00"), []
+
+        def read(url):
+            asked.append(self.clock.strftime("%H:%M"))
+            return self.page(url) if self.clock.strftime("%H:%M") >= "10:15" else (200, "<p>まわり足</p>")
+
+        trial = boat_site_exhibition.Trial(self.DAY, read=read, now=lambda: self.clock, sleep=lambda s: None)
+        with patch("builtins.print"):
+            while self.clock.strftime("%H:%M") < "10:30":
+                if self.clock.strftime("%H:%M") == "09:56":
+                    card["deadline"] = "10:20"  # as the odds watch found at T-4
+                trial.step([card])
+                self.clock += timedelta(seconds=30)
+        self.assertEqual(asked, ["09:53", "09:55", "10:13", "10:15"])
+        self.assertTrue(trial.record["races"]["19-1"]["readings"][-1]["values"])
+
     def test_venues_without_numbers_are_left_alone(self):
         record = self.run_day(["19"], lambda url: (0, ""))
         self.assertEqual((record["requests"], len(record["races"])), (6, 3))

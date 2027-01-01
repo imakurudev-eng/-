@@ -39,16 +39,18 @@ STADIUM_TEMPLATES = {
     "23": ("https://www.boatrace-karatsu.jp", ("/modules/yosou/group-cyokuzen.php?day={ymd}&race={r}&if=0&kind=2",)),
     "24": ("https://omurakyotei.jp", ("/yosou/sp/index.php?day={ymd}&race={r2}",)),
 }
+KNOWN = {"06", "08", "10", "11", "14", "19", "20", "21", "23", "24"}  # venues that show the numbers: at most 8 a day from July to December 2026
 
 STRIP_BLOCK_RE = re.compile(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<svg[\s\S]*?</svg>", re.I)
 TR_RE = re.compile(r"<tr\b[^>]*>([\s\S]*?)</tr>", re.I)
 TAG_RE = re.compile(r"<[^>]+>")
-TIMES_RE = re.compile(r"\b((?:3[4-9]|4[0-2])\.\d{2})\s+([4-9]\.\d{2})\s+([5-9]\.\d{2})\b")
+# Lap, turn, straight of one boat. A race shortened to two laps, as with the stabilisers, has a dash for the lap.
+TIMES_RE = re.compile(r"(?<![\w.-])([34]\d\.\d{2}|[-−]+(?:\.[-−]+)?)\s+((?:[3-9]|1[0-5])\.\d{2})\s+((?:[4-9]|1[0-5])\.\d{2})(?![\w.])")
 FRAME_RE = re.compile(r"^(?:[^\d]*?)([1-6])\b")
 
 
 def parse_original_exh(html):
-    """Extract 6-boat `[lap, turn, straight]` original exhibition times from stadium HTML."""
+    """Extract 6-boat `[lap, turn, straight]` original exhibition times from stadium HTML. An untimed lap is None."""
     body = unicodedata.normalize("NFKC", STRIP_BLOCK_RE.sub(" ", html))
     found = {}
     for tr in TR_RE.findall(body):
@@ -61,7 +63,8 @@ def parse_original_exh(html):
             continue
         frame = int(fm.group(1))
         if frame not in found:
-            found[frame] = [float(m.group(1)), float(m.group(2)), float(m.group(3))]
+            lap = m.group(1)
+            found[frame] = [float(lap) if lap[0].isdigit() else None, float(m.group(2)), float(m.group(3))]
     if len(found) >= 4:
         return [found.get(f) for f in range(1, 7)]
     return None
@@ -81,25 +84,29 @@ def _collect_venue_day(iso, jcd, rnos):
     ymd = iso.replace("-", "")
     rows = []
     snaps = []
-    # Probe first race to find working template for this venue; skip venue politely if unavailable
-    working_tpl = None
-    first_r = rnos[0]
-    for tpl in templates:
-        url = base + tpl.format(ymd=ymd, r=first_r, r2=f"{first_r:02d}")
-        try:
-            parsed = parse_original_exh(_get_html(url))
-            if parsed:
-                working_tpl = tpl
-                fetched_at = utc_now_iso()
-                rows.append(("O", iso, jcd, first_r, json.dumps(parsed, separators=(",", ":"))))
-                snaps.append((jcd, first_r, fetched_at, working_tpl, parsed))
-                break
-        except Exception:
-            continue
-        time.sleep(0.15)
-    if not working_tpl:
-        return [], []
-    for rno in rnos[1:]:
+    if jcd in KNOWN:
+        # Their pages show the numbers. A race without them says nothing of the races after it.
+        working_tpl, rest = templates[0], rnos
+    else:
+        # Probe first race to find working template for this venue; skip venue politely if unavailable
+        working_tpl, rest = None, rnos[1:]
+        first_r = rnos[0]
+        for tpl in templates:
+            url = base + tpl.format(ymd=ymd, r=first_r, r2=f"{first_r:02d}")
+            try:
+                parsed = parse_original_exh(_get_html(url))
+                if parsed:
+                    working_tpl = tpl
+                    fetched_at = utc_now_iso()
+                    rows.append(("O", iso, jcd, first_r, json.dumps(parsed, separators=(",", ":"))))
+                    snaps.append((jcd, first_r, fetched_at, working_tpl, parsed))
+                    break
+            except Exception:
+                continue
+            time.sleep(0.15)
+        if not working_tpl:
+            return [], []
+    for rno in rest:
         time.sleep(0.2)
         url = base + working_tpl.format(ymd=ymd, r=rno, r2=f"{rno:02d}")
         try:

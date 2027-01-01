@@ -579,7 +579,8 @@ class Checks:
         assert whole in code
         code = code.replace(whole, "Boolean(site && (long || harness.whole) &&") + """
           window.harness = { active: () => ACTIVE_RACE, sim: () => lastBoatSim, busy: () => !!boatOddsFetchInFlight,
-            tickets: () => JSON.stringify(lastBoatSim.race.trifecta), render: renderRaceSimulation };"""
+            tickets: () => JSON.stringify(lastBoatSim.race.trifecta), render: renderRaceSimulation,
+            site: times => { BOAT_ODDS_FEED.races[`${ACTIVE_RACE.jcd}-${ACTIVE_RACE.race.rno}`].site = times; showBoatOdds(); } };"""
         page.route("**/app.js?*", lambda r: r.fulfill(body=code, content_type="text/javascript"))
         loaded = []
         page.on("request", lambda r: loaded.append(r.url))
@@ -605,11 +606,18 @@ class Checks:
         page.evaluate("harness.whole = true; harness.render()")
         assert page.evaluate("harness.tickets()") == standard and "独自展示" not in mode.inner_text()
         assert not any("site" in u.rsplit("/", 1)[-1] for u in loaded), "loaded before it is asked for"
-        switch.click()
+        page.evaluate("const button = document.getElementById('site-mode-btn'); button.click(); button.click()")
         page.wait_for_function("document.getElementById('race-model-mode').textContent.includes('＋独自展示 直前')")
-        assert page.evaluate("harness.tickets()") != standard and switch.get_attribute("aria-pressed") == "true"
+        page.wait_for_timeout(300)
+        assert switch.get_attribute("aria-pressed") == "true", "a second press while loading switched it back"
+        assert sum("site_exhibition" in u for u in loaded) == 1 and switch.is_enabled()
+        assert page.evaluate("harness.tickets()") != standard
         assert "試験中の予想" in page.locator("#race-forecast-summary").inner_text()
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        first = page.evaluate("harness.tickets()")
+        page.evaluate("harness.site([...Array(6).keys()].map(i => [37 - .1 * i, 5.6 - .02 * i, 7.1 - .01 * i]))")
+        assert "周36.50・5.50・7.05" in last.text_content(), "changed times were not shown"
+        assert page.evaluate("harness.tickets()") not in (first, standard)
         switch.click()
         assert page.evaluate("harness.tickets()") == standard, "the standard forecast has changed"
         return page, errors
