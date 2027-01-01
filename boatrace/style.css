@@ -1517,6 +1517,12 @@ button, input, select {
   gap: 6px;
 }
 .today-races .section-sub { margin: 8px 0 0; }
+.today-races > .chip-btn { margin: 8px 6px 0 0; }
+#site-mode-btn[aria-pressed="true"] {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+  color: var(--teal);
+}
 .today-cta { min-height: 44px; }
 .today-race-summary {
   margin-top: 12px;
