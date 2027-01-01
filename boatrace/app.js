@@ -77,6 +77,8 @@ const RACE_DAY_CACHE_MAX = 5;
 let raceDayRequest = 0;
 let followingToday = true;
 let previewEnabled = true;
+let siteOn = false; // the forecast with the venue's own exhibition times
+let siteForecast = null;
 let conditionalStarters = false;
 let detailedRace = true;
 let fullTickets = false;
@@ -1044,6 +1046,12 @@ function activeAutoOdds() {
   return extractRaceAutoOdds(BOAT_ODDS_FEED, ACTIVE_RACE);
 }
 
+// The venue's own exhibition times [lap, turn, straight] by frame. They come with the odds.
+function siteTimes() {
+  const times = activeAutoOdds() && BOAT_ODDS_FEED.races[`${ACTIVE_RACE.jcd}-${ACTIVE_RACE.race.rno}`].site;
+  return times?.length === 6 && times.every(row => row?.length === 3 && row.every(Number.isFinite)) ? times : null;
+}
+
 // Chance, payout and EV of each 3連単 with odds, for the forecast on display.
 function boatReturns(sim = lastBoatSim) {
   if (!sim?.race?.trifecta) return new Map();
@@ -1081,6 +1089,21 @@ function resumeBoatOdds() {
   if (ACTIVE_RACE.date === getJstDate() && state !== "upcoming" && state !== "captured") refreshBoatOdds();
 }
 
+// Redraw what depends on the odds, or the whole forecast when the venue's own times have come with them.
+function showBoatOdds() {
+  const newTimes = siteTimes() && !lastBoatSim.site;
+  // Rebuilding would remove the field being typed in. focusout redraws it.
+  boatGridStale = Boolean(document.activeElement?.matches(`#race-trifecta-grid input${newTimes ? ", #race-table-wrap input" : ""}`));
+  if (boatGridStale) {
+    renderBoatEvTop10();
+    updateBoatEvFilterBadges();
+  } else if (newTimes) {
+    renderRaceSimulation();
+  } else {
+    renderBoatTicketGrids(lastBoatSim, { exacta: false });
+  }
+}
+
 async function refreshBoatOdds({ force = false, silent = true } = {}) {
   const btn = document.getElementById("refresh-odds-btn");
   if (!force && BOAT_ODDS_FEED && Date.now() - boatOddsLastFetchedAt < 15000) {
@@ -1093,14 +1116,7 @@ async function refreshBoatOdds({ force = false, silent = true } = {}) {
       programBoard?.setOddsFeed?.(BOAT_ODDS_FEED);
     }
     if (lastBoatSim && appState.view === "race") {
-      // Rebuilding the grid would remove the field being typed in. focusout redraws it.
-      if (document.activeElement?.matches("#race-trifecta-grid input")) {
-        boatGridStale = true;
-        renderBoatEvTop10();
-        updateBoatEvFilterBadges();
-      } else {
-        renderBoatTicketGrids(lastBoatSim, { exacta: false });
-      }
+      showBoatOdds();
       if (ACTIVE_RACE?.race?.result) {
         renderRaceResultReview(lastBoatSim.race, lastBoatSim.modeLabel || "");
       }
@@ -1724,7 +1740,7 @@ function showNoForecast(modeLabel, message, bannerClass = "") {
   document.getElementById("race-table-wrap").innerHTML =
     `<div class="scratch-banner${bannerClass}">${escapeHTML(message)}</div>`;
   for (const id of ["race-trifecta-grid", "race-exacta-grid"]) document.getElementById(id).innerHTML = "";
-  for (const id of ["race-forecast-summary", "preview-mode-btn", "race-tactics-panel"]) {
+  for (const id of ["race-forecast-summary", "preview-mode-btn", "site-mode-btn", "race-tactics-panel"]) {
     document.getElementById(id).hidden = true;
   }
   renderRaceResultReview(null, modeLabel);
@@ -1812,6 +1828,7 @@ function renderRaceSimulation() {
     exGrid.innerHTML = "";
     document.getElementById("race-forecast-summary").hidden = true;
     document.getElementById("preview-mode-btn").hidden = true;
+    document.getElementById("site-mode-btn").hidden = true;
     const tacticsPanel = document.getElementById("race-tactics-panel");
     if (tacticsPanel) tacticsPanel.hidden = true;
     renderRaceResultReview(null, "欠場対象外");
@@ -1947,11 +1964,16 @@ function renderRaceSimulation() {
       race = summarizeRace(pre.map((p, i) => (1 - fraction) * p + fraction * live[i]));
     }
   }
+  // These weights were learned on the complete forecast after the exhibition.
+  const site = siteTimes();
+  const siteFits = Boolean(site && long && fraction === 1 && !conditionalStarters);
+  const withSite = siteFits && siteOn && siteForecast;
+  if (withSite) race = siteForecast(race, site);
   if (conditionalStarters) {
     race = conditionOnStarters(race, refundSet) || race;
     before = conditionOnStarters(before, refundSet) || before;
   }
-  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""}${long ? "＋長期" : ""} ` : "従来モデル · ";
+  const verTag = MODEL?.version ? `v${MODEL.version}${form ? "＋調子補正" : ""}${long ? "＋長期" : ""}${withSite ? "＋独自展示" : ""} ` : "従来モデル · ";
   const mode = fraction === 0 ? "出走表モード" : fraction === 1 ? "直前モード" : "展示一部反映";
   const count = times.length > 0 && times.length < 6 ? `（展示 ${times.length}/6艇）` : "";
   document.getElementById("race-model-mode").textContent = `${verTag}${mode}${count}`;
@@ -2014,6 +2036,7 @@ function renderRaceSimulation() {
       const isFast = fastest !== null && time === fastest;
       metaBits.push(`<span class="${isFast ? "is-fast" : ""}" title="展示タイム">展${exhDisp.toFixed(2)}</span>`);
     }
+    if (site) metaBits.push(`<span title="場の独自展示（一周・まわり足・直線、秒）">周${site[i].map(v => v.toFixed(2)).join("・")}</span>`);
     if (s.previewSt) {
       const isF = String(s.previewSt).startsWith("F") || (s.previewStVal != null && s.previewStVal < 0);
       metaBits.push(`<span class="${isF ? "is-warn" : ""}" title="展示スタートタイミング">ST ${escapeHTML(s.previewSt)}</span>`);
@@ -2072,7 +2095,7 @@ function renderRaceSimulation() {
           : ACTIVE_RACE
             ? `${modePrefix}出走表モード（公式番組表のみ）`
             : `${modePrefix}出走表モード（手入力）`;
-  lastBoatSim = { race, refundSet, previewMissSet, isRefundCode, coverageMode, modeLabel: mode, conditional: conditionalStarters };
+  lastBoatSim = { race, site, refundSet, previewMissSet, isRefundCode, coverageMode, modeLabel: mode, conditional: conditionalStarters };
   const summary = document.getElementById("race-forecast-summary");
   const missingHistory = racers.flatMap((r, i) => r.reg && !racerById.has(r.reg) ? [i + 1] : []);
   const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
@@ -2084,6 +2107,10 @@ function renderRaceSimulation() {
   previewButton.hidden = !activeR || !times.length;
   previewButton.setAttribute("aria-pressed", String(previewEnabled));
   previewButton.textContent = previewEnabled ? "展示反映　出走表のみに切替" : "出走表のみ　展示反映に切替";
+  const siteButton = document.getElementById("site-mode-btn");
+  siteButton.hidden = !siteFits;
+  siteButton.setAttribute("aria-pressed", String(Boolean(withSite)));
+  siteButton.textContent = withSite ? "独自展示入り（試験中）　標準の予想に切替" : "標準の予想　独自展示入りに切替";
   const percent = p => (100 * p).toFixed(1) + "%";
   const detectedConditions = {
     wind: (weather ?? pvRace?.windSpeed ?? 0) >= 6 ? "強風" : null,
@@ -2116,7 +2143,8 @@ function renderRaceSimulation() {
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
-    <p class="section-sub">${times.length === 1 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>`;
+    <p class="section-sub">${times.length === 1 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>
+    ${withSite ? `<p class="section-sub">場の独自展示（一周・まわり足・直線）を足した試験中の予想です。12月の1,508レースでは、確率の精度は少し良くなり、的中率は変わりませんでした。</p>` : ""}`;
   summary.hidden = false;
   renderBoatTicketGrids(lastBoatSim, { exacta: true });
   renderRaceTactics(stadium, racers, slots, effCourses, weather ?? legacyWind, wave, upsetInfo);
@@ -4120,6 +4148,15 @@ async function init() {
       renderRaceSlots();
       renderRaceSimulation();
     };
+    document.getElementById("site-mode-btn").onclick = async () => {
+      try {
+        siteForecast ??= await (await import("./site-exhibition.mjs?v=1")).loadSiteForecast();
+        siteOn = !siteOn;
+        renderRaceSimulation();
+      } catch {
+        showToast("独自展示入りの予想を読み込めませんでした");
+      }
+    };
     document.getElementById("go-today-races").onclick = () => {
       switchView("race");
       scrollBelowHeader(document.getElementById("today-races"));
@@ -4292,11 +4329,11 @@ async function init() {
         renderBoatTicketGrids(lastBoatSim, { exacta: false });
       }
     });
-    document.getElementById("race-trifecta-grid").addEventListener("focusout", () => setTimeout(() => {
-      if (!boatGridStale || document.activeElement?.matches("#race-trifecta-grid input")) return;
-      boatGridStale = false;
-      if (lastBoatSim) renderBoatTicketGrids(lastBoatSim, { exacta: false });
-    }, 0));
+    for (const id of ["race-trifecta-grid", "race-table-wrap"]) {
+      document.getElementById(id).addEventListener("focusout", () => setTimeout(() => {
+        if (boatGridStale && lastBoatSim) showBoatOdds();
+      }, 0));
+    }
     const clearEvBtn = document.getElementById("clear-ev-odds-btn");
     if (clearEvBtn) {
       clearEvBtn.onclick = () => {

@@ -572,6 +572,48 @@ class Checks:
         page.wait_for_selector("#race-trifecta-grid .src-pill.is-api")
         return page, errors
 
+    def boat_venue_times_offer_a_second_forecast(self):
+        """They come with the odds. The standard forecast stays until the switch is used, and comes back unchanged."""
+        page, remote, errors, raw = self.boat()
+        code, whole = (self.site / "boatrace/app.js").read_text(encoding="utf-8"), "Boolean(site && long &&"
+        assert whole in code
+        code = code.replace(whole, "Boolean(site && (long || harness.whole) &&") + """
+          window.harness = { active: () => ACTIVE_RACE, sim: () => lastBoatSim, busy: () => !!boatOddsFetchInFlight,
+            tickets: () => JSON.stringify(lastBoatSim.race.trifecta), render: renderRaceSimulation };"""
+        page.route("**/app.js?*", lambda r: r.fulfill(body=code, content_type="text/javascript"))
+        loaded = []
+        page.on("request", lambda r: loaded.append(r.url))
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        switch, mode = page.locator("#site-mode-btn"), page.locator("#race-model-mode")
+        standard = page.evaluate("harness.tickets()")
+        feed = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")
+        feed["races"]["02-10"]["site"] = [[37.5 - .2 * i, 5.7 - .05 * i, 7.2 - .03 * i] for i in range(6)]
+        remote.pinned["odds.json"] = feed
+        last, typed = page.locator("#race-table-wrap .boat-mini-meta").nth(5), page.locator("#race-table-wrap input").first
+        typed.focus()
+        page.keyboard.type("3")
+        page.clock.run_for(FIRST_CHECK)
+        page.wait_for_selector("#ev-top10-grid .src-pill.is-api")
+        page.keyboard.type(".7")
+        assert typed.input_value() == "3.7" and "周" not in last.text_content(), "the times removed the field being typed in"
+        page.evaluate("document.activeElement.blur()")
+        page.clock.run_for(200)
+        page.wait_for_selector("#race-trifecta-grid .src-pill.is-api")
+        assert "周36.50・5.45・7.05" in last.text_content() and typed.input_value() == "3.7"
+        assert switch.is_hidden(), "offered without the long-run forecast"  # published for the day of the site, not of this race
+        page.evaluate("harness.whole = true; harness.render()")
+        assert page.evaluate("harness.tickets()") == standard and "独自展示" not in mode.inner_text()
+        assert not any("site" in u.rsplit("/", 1)[-1] for u in loaded), "loaded before it is asked for"
+        switch.click()
+        page.wait_for_function("document.getElementById('race-model-mode').textContent.includes('＋独自展示 直前')")
+        assert page.evaluate("harness.tickets()") != standard and switch.get_attribute("aria-pressed") == "true"
+        assert "試験中の予想" in page.locator("#race-forecast-summary").inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        switch.click()
+        assert page.evaluate("harness.tickets()") == standard, "the standard forecast has changed"
+        return page, errors
+
     def boat_older_feed_is_ignored(self):
         page, remote, errors, raw = self.boat()
         remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")

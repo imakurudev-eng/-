@@ -2,7 +2,8 @@
 
 The nightly job reads these pages after the races (fetch_original_exh.py). On 2026-12-31 the numbers of 91 of 94 races were
 out in time. The odds watch (boat_live_odds.py) runs this beside its own work. The record of the day goes to
-exhibition_trial.json of the branch boat-odds, whose history keeps the earlier days. No page and no forecast reads it.
+exhibition_trial.json of the branch boat-odds, whose history keeps the earlier days. The page gets the numbers of a race
+with its odds and uses them in its second forecast only (boatrace/site-exhibition.mjs).
 """
 from datetime import datetime
 import json
@@ -91,6 +92,14 @@ class Trial:
                 row["readings"].append(reading)
             print(f"{card['key']}: venue page, status {status}, {'numbers' if reading['values'] else 'no numbers'}, lead {lead}s", flush=True)
             self.sleep(PAUSE)
+
+    def attach(self, feed):
+        """Give the races with odds their numbers, if all of them are known."""
+        with self.lock:
+            for key, row in feed["races"].items():
+                for reading in self.record["races"].get(key, {}).get("readings", ()):
+                    if reading["values"] and all(boat and None not in boat for boat in reading["values"]):
+                        row["site"] = reading["values"]
 
     def text(self):
         with self.lock:

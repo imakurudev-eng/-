@@ -663,6 +663,18 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(saved["races"], trial.record["races"])
         self.assertEqual(set(self.published()["races"]), {"v02-1", "v02-2"})
 
+    def test_the_numbers_of_a_race_come_with_its_odds(self):
+        folder, trial = self.clone("one"), boat_site_exhibition.Trial("2026-12-31")
+        full = [[37.0, 5.5, 7.1]] * 6
+        for key, *values in (("v02-1", full), ("v02-2", None, full), ("v02-3", [[37.0, None, 7.1], *full[1:]]), ("v02-4", [None, *full[1:]]),
+                             ("v02-5", None), ("v02-7", full)):
+            trial.record["races"][key] = {"readings": [{"values": v} for v in values]}
+        feed = self.feed("2026-12-31", **{f"v02_{n}": ("10:00:00", "a") for n in range(1, 7)})
+        with patch("builtins.print"):
+            self.assertTrue(boat_live_odds.publish(folder / "odds.json", feed, trial))
+        self.assertEqual({key: row["site"] for key, row in self.published()["races"].items() if "site" in row},
+                         {"v02-1": full, "v02-2": full})
+
     def test_newer_day_is_not_replaced(self):
         one, two = self.clone("one"), self.clone("two")
         self.assertTrue(self.publish(one, self.feed("2026-12-24", v02_1=("08:00:00", "new"))))

@@ -528,6 +528,8 @@ def next_wait_seconds(
 
 
 def publish(path: Path, feed: dict, trial=None) -> bool:
+    if trial:
+        trial.attach(feed)
     raw = json.dumps(feed, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
     gz_size = len(gzip.compress(raw, mtime=0))
     if gz_size >= 500 * 1024:

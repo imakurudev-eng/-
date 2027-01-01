@@ -11,6 +11,7 @@ import numpy as np
 
 import boat_form
 import boat_refine
+import fit_boat_site
 import rank_model as rank
 from train_models import DEFAULT_RECENT, DEFAULT_TACTICAL, GBDT_FEATURE_SCALE, race_prediction
 
@@ -214,6 +215,27 @@ class RefineTest(unittest.TestCase):
         self.assertEqual(node('import { longLogs } from "./boatrace/refine.mjs"; '
                               'process.stdout.write(JSON.stringify(input.map(x => longLogs(...x))));', cases),
                          [[1, 2]] + [None] * (len(cases) - 1))
+
+    def test_the_second_forecast_takes_the_venue_times(self):
+        """Same numbers in the browser. A faster boat gains. Races without a difference, or one more second for all, change nothing."""
+        rng, par = np.random.default_rng(9), json.loads((DATA / "site_exhibition.json").read_bytes())
+        tickets, times = rng.dirichlet(np.full(120, .3), 40), np.array([37.2, 5.6, 7.2]) + rng.normal(0, 1, (40, 6, 3)) * par["sd"]
+        times[:4] += rng.normal(0, 9, (4, 6, 3))  # misread times reach the limit
+        times[8] = times[8, :1]
+        wanted = fit_boat_site.site_forecast(par, tickets, times)
+        self.assertLess(np.abs(wanted.sum(1) - 1).max(), 1e-12)
+        self.assertGreater(np.abs(wanted - tickets).max(1)[9:].min(), 1e-4)
+        np.testing.assert_allclose(wanted[8], tickets[8], atol=1e-12)
+        np.testing.assert_allclose(fit_boat_site.site_forecast(par, tickets, times + 1), wanted, atol=1e-9)
+        faster = times.copy()
+        faster[:, 2] -= par["sd"]
+        gain = rank.marginal(fit_boat_site.site_forecast(par, tickets, faster))[:, 2] - rank.marginal(wanted)[:, 2]
+        self.assertGreater(gain[9:].min(), 0)
+        actual = node('import { summarizeRace } from "./boatrace/race-model.mjs"; import { siteRace } from "./boatrace/site-exhibition.mjs"; '
+                      'process.stdout.write(JSON.stringify(input.races.map(([p, t]) => siteRace(input.par, summarizeRace(p), t).trifecta'
+                      '.toSorted(([a], [b]) => a.localeCompare(b)).map(([, p]) => p))));',
+                      {"par": par, "races": [[p.tolist(), t.tolist()] for p, t in zip(tickets, times)]})
+        self.assertLess(np.abs(np.array(actual) - wanted).max(), 1e-9)
 
     def test_only_matching_numbers_are_used(self):
         params = {k: self.params[k] for k in ("version", "base_version", "items")}
