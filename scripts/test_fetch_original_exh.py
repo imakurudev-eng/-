@@ -17,9 +17,19 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(F.parse_original_exh(page([("36.75", "5.80", "6.90")] * 6)), [[36.75, 5.8, 6.9]] * 6)
 
     def test_a_race_shortened_to_two_laps_keeps_the_turn_and_the_straight(self):
-        """2027-01-01: most races had a dash for the lap, and the whole race was taken for one without numbers."""
-        for dash in ("--.--", "---", "-", "−−.−−"):
-            self.assertEqual(F.parse_original_exh(page([(dash, "5.80", "6.90")] * 6)), [[None, 5.8, 6.9]] * 6, dash)
+        """2027-01-01/02: shortened races had a dash or 測定不能 (Omura) for the lap."""
+        for token in ("--.--", "---", "-", "−−.−−", "測定不能", "計測不能"):
+            self.assertEqual(F.parse_original_exh(page([(token, "5.80", "6.90")] * 6)), [[None, 5.8, 6.9]] * 6, token)
+
+    def test_omura_shortened_race_table_keeps_turn_and_straight(self):
+        """大村 1R on 2027-01-02: header uses 回り足 and untimed lap says 測定不能 after ST and exhibition time."""
+        html = (
+            "<table><tr><th>枠</th><th>選手名</th><th>ST</th><th>展示タイム</th><th>一周</th><th>回り足</th><th>直線</th><th>チルト</th></tr>"
+            + "".join(f"<tr><td>{i}</td><td>選手{i}</td><td>.20</td><td>6.85</td><td>測定不能</td><td>6.4{i}</td><td>7.2{i}</td><td>0.0</td></tr>"
+                      for i in range(1, 7))
+            + "</table>"
+        )
+        self.assertEqual(F.parse_original_exh(html), [[None, float(f"6.4{i}"), float(f"7.2{i}")] for i in range(1, 7)])
 
     def test_a_slow_turn_of_ten_seconds(self):
         """鳴門 6R on 2027-01-01: 10.83 for the turn of boat 1."""
@@ -28,6 +38,7 @@ class ParseTest(unittest.TestCase):
 
     def test_no_numbers_before_the_exhibition(self):
         self.assertIsNone(F.parse_original_exh(page([("--.--", "--.--", "--.--")] * 6)))
+        self.assertIsNone(F.parse_original_exh(page([("測定不能", "測定不能", "測定不能")] * 6)))
         self.assertIsNone(F.parse_original_exh(page([("6.75", "0.5", ".15")] * 6)), "the exhibition time, tilt and start")
         self.assertIsNone(F.parse_original_exh(page([("36.75", "5.80", "6.90")] * 3)), "fewer than four boats")
 

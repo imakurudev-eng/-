@@ -622,6 +622,33 @@ class Checks:
         assert page.evaluate("harness.tickets()") == standard, "the standard forecast has changed"
         return page, errors
 
+    def boat_manual_course_moves_the_forecast(self):
+        """Manual course changes must move probabilities and displayed courses in both PRE and LIVE modes."""
+        page, _, errors, _ = self.boat()
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        live_before = page.evaluate("harness.sim().race.probabilities[0][0]")
+        page.click("#preview-mode-btn")
+        assert "出走表モード" in page.locator("#race-model-mode").text_content()
+        pre_before = page.evaluate("harness.sim().race.probabilities[0][0]")
+        page.evaluate("document.getElementById('race-editor').open = true")
+        page.locator('#race-slots [data-slot="course"]').first.select_option("6")
+        pre_after = page.evaluate("harness.sim().race.probabilities[0][0]")
+        assert pre_after < pre_before - 0.15, f"PRE manual course did not move win%: {pre_before:.3f} -> {pre_after:.3f}"
+        rows = page.locator("#race-table-wrap tbody tr")
+        assert "6C" in rows.nth(0).locator("td").first.text_content() and "手" in rows.nth(0).locator("td").first.text_content()
+        assert "1C" in rows.nth(5).locator("td").first.text_content()
+        page.click("#preview-mode-btn")
+        assert "直前モード" in page.locator("#race-model-mode").text_content()
+        live_after = page.evaluate("harness.sim().race.probabilities[0][0]")
+        assert live_after < live_before - 0.15, f"LIVE manual course stayed frame-bound: {live_before:.3f} -> {live_after:.3f}"
+        assert "6C" in rows.nth(0).locator("td").first.text_content() and "1C" in rows.nth(5).locator("td").first.text_content()
+        for frame in (3, 4, 5, 6):
+            page.locator(f"#quick-exh-{frame}").fill("")
+        page.clock.run_for(300)
+        assert "展示モデルは3艇以上で反映" in page.locator("#race-forecast-summary").text_content(), "2-boat notice missing"
+        return page, errors
+
     def boat_older_feed_is_ignored(self):
         page, remote, errors, raw = self.boat()
         remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")

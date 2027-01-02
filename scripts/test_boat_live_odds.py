@@ -493,6 +493,23 @@ class SiteExhibitionTrialTest(unittest.TestCase):
         boat_site_exhibition.Trial(self.DAY, record).attach(feed)
         self.assertEqual((feed["races"]["19-1"], feed["races"]["19-7"]["site"][0]), ({}, [36.1, 5.1, 7.07]))
 
+    def test_omura_untimed_lap_does_not_end_the_venue_and_sets_named(self):
+        """大村 on 2027-01-02: header says 回り足 and shortened laps say 測定不能."""
+        def omura(url):
+            race = int(re.search(r"race=(\d+)", url)[1])
+            lap = f"37.{race:02d}" if race >= 5 else "測定不能"
+            return 200, "<table><tr><th>回り足</th></tr>" + "".join(
+                f"<tr><td>{i}</td><td>選手</td><td>.15</td><td>6.80</td><td>{lap}</td><td>6.{i}0</td><td>7.{race:02d}</td></tr>"
+                for i in range(1, 7)) + "</table>"
+        record = self.run_day(["24"], omura, races=6)
+        self.assertEqual((record["requests"], len(record["races"])), (6, 6))
+        first = record["races"]["24-1"]["readings"][0]
+        self.assertTrue(first["named"])
+        self.assertEqual(first["values"][0], [None, 6.1, 7.01])
+        feed = {"races": {"24-1": {}, "24-5": {}}}
+        boat_site_exhibition.Trial(self.DAY, record).attach(feed)
+        self.assertEqual((feed["races"]["24-1"], feed["races"]["24-5"]["site"][0]), ({}, [37.05, 6.1, 7.05]))
+
     def test_a_race_put_back_is_read_again_for_its_new_deadline(self):
         """Read twice before 10:00 without numbers, the race was not read again when it was put back to 10:20."""
         card, self.clock, asked = {"key": "19-1", "venue": "19", "number": 1, "deadline": "10:00"}, datetime.fromisoformat(f"{self.DAY}T09:50:00+09:00"), []

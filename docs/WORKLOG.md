@@ -31,7 +31,7 @@
   - **v7 の期間中の集計**: 利用者の承認を得て、件数だけを出す修正を 2026-12-23 に `main` へ反映した。v6/v7 の成績比較は、期間が終わり最終日の結果がそろってから出る。次の集計からは、件数を実行の注釈（annotation）にも出す。`gh api repos/{owner}/{repo}/check-runs/{job_id}/annotations` で読める。
   - **v7 の LIVE の件数不足（対策を `main` へ反映済み、効果は未確認）**: 以前のペースだと約330R で、500R に届かない見込みだった。利用者の承認を得て、記録を20分おきにする変更を 2026-12-23 に反映した（下の作業履歴）。12/24 は時刻どおり20分おきに動いたが、番組表が未公開だったため 08:12〜08:52 の3回は記録が0件だった（同日に対策。下の作業履歴）。LIVE の1日の件数は引き続き確認する。
   - **展示後補正の次期改善（案A'、リモート待機ブランチ `origin/feat/boat-long-live-v3` `9c9903f`・未公開）**: v3 土台で再学習した `long_live.json`（ID `83defc0591839b5e`・gzip 9.36 KiB）＋ `BLOCKS[4]` 修正を実装・全回帰検証済み。v7 前向き検証（〜2027-01-20）および v3 最終確認（2027-01-21〜5,200R）の完了後、**2027年2月下旬**に最新履歴で `refine_params.json` を作り直してから `main` へ公開予定（本番コード・モデル・データは無変更）。
-  - **場ごとの展示の数字（一周・まわり足・直線）の締切前の記録**: 2027-01-01〜2027-03-31、オッズ収集の中で毎日読む（1日110回まで）。`boat-odds` の `exhibition_trial.json`。周回を短くしたレースは一周が `--.--` なので、まわり足と直線だけを記録する（一周は null）。3つそろったレースだけ、同じ数字を `odds.json` の各レースの `site` にも載せ、画面の「独自展示入り」の予想（試験中、標準の予想とは別）だけが使う。標準の予想に入れるかは、3月末ごろに効果を見て利用者が決める。
+  - **場ごとの展示の数字（一周・まわり足・直線）の締切前の記録**: 2027-01-01〜2027-03-31、オッズ収集の中で毎日読む（1日110回まで）。`boat-odds` の `exhibition_trial.json`。周回を短くしたレースは一周が `--.--` や `測定不能`（大村）なので、まわり足と直線だけを記録する（一周は null）。3つそろったレースだけ、同じ数字を `odds.json` の各レースの `site` にも載せ、画面の「独自展示入り」の予想（試験中、標準の予想とは別）だけが使う。標準の予想に入れるかは、3月末ごろに効果を見て利用者が決める。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
   - `a2070ba` 初回転送量削減（通常起動 514.6 KiB / `#compare` 597.2 KiB、目標 722 KiB 以下。12/30 16場開催での実測は通常起動 542.3 KiB / `#compare` 632.8 KiB gzip）と特徴量障害時の原子的な旧世代保持・自動フォールバック
@@ -51,6 +51,25 @@
 ---
 
 ## 作業履歴（新しい順）
+
+### 2027-01-02 18:12 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `295109b`） | 大村の周回短縮 `測定不能`・`回り足` 対応と手動進入コース計算・展示2艇注記バグを修正
+- **担当範囲**: 展示タイム・独自展示タイムの深掘り点検（実データ・数理・コード）で見つかった実害バグの修正（利用者承認の A案）。v6/v7 固定ファイル、`model_params.json`、`refine_params.json`、`site_exhibition.json`、過去予想実績、`index.html`（ルート）・`eva/`、ワークフロー、通常（手動進入なし）公式レースの予想確率は一切無変更。
+- **主な変更ファイル**:
+  - `scripts/fetch_original_exh.py`（`TIMES_RE` の一周欠損側に `(?:測定|計測)不能` を追加）
+  - `scripts/boat_site_exhibition.py`（`named` 判定に大村見出し `"回り足"` を追加）
+  - `boatrace/app.js`（手動進入コース変更 `s.manualCourse` オン時のみ `slot[1]` に `s.course ?? i + 1` を渡し、出走表モード・直前モード双方で手動進入が正しく計算・表示されるよう修正。展示反映下限注記を `times.length > 0 && times.length < 3` へ修正）
+  - `boatrace/index.html`（`app.js?v=20270102-2` へキャッシュ版番更新）
+  - `scripts/test_fetch_original_exh.py`、`scripts/test_boat_live_odds.py`、`scripts/check_refresh_browser.py`（大村 `測定不能`/`回り足` 単体テスト、手動進入 PRE/LIVE＋2艇展示注記のブラウザ回帰テスト追加）
+  - `docs/WORKLOG.md`
+- **検証結果**:
+  - 構文・サイズ: 全 `boatrace/*.{js,mjs}`・`jra/*.{js,mjs}` `node --check` 合格、`check_web_size.py`（リポジトリ＆`.work/pages-check`）合格（`boatrace/app.js` 配信版 62,785 B gzip）。
+  - 単体テスト: `PUBLIC_SITE=.work/pages-check node --test` **81/81** 合格（0 skip）、`numpy` 未導入の標準ライブラリ環境で `test_fetch_original_exh`＋`test_boat_live_odds`＋`test_check_web_size` **44/44**＆`scripts/shadow/test_pace.py` **16/16** 合格、フル Python テスト `scripts/` **115/115**・`scripts/jra/` **87/87**・`scripts/shadow/` **47/47**（計 **249/249**）全件合格。
+  - 実データパリティ: `verify_boat_real_parity.py` v6（300R・調子補正込・120通り）最大差 `4.44e-15`・v7（301R・120通り）最大差 `4.44e-15`（ともに `< 1e-9` 合格）。
+  - 実ページ照合（1ページ、メモリ上のみ）: 大村 2027-01-02 1R（`74,659 B`、`測定不能`）で `named=True`・6艇 `[None, turn, straight]` 完全一致を確認。
+  - ブラウザ E2E・メモリ: `check_boat_browser.py` 390px・320px 全合格（初回 570.2 KiB / `#compare` 663.3 KiB gzip）、`check_mobile_memory.py` 5/5 合格、`check_refresh_browser.py` **35/35** 合格（新設 `boat_manual_course_moves_the_forecast` 含む）。
+- **次担当への引き継ぎ・注意点**:
+  - 独自展示タイムの数理面（3月末の再評価・再学習時に `history.sqlite` で検証すべき課題）: ①1艇外れ値による6艇算術平均汚染＆`±2.5`クリップ飽和（直近3日間約150R中24件・約15%で発生、最速艇の勝率逆転を確認）、②場ごとの計測距離差によるレース内SD最大3.5倍の偏り（直線SD 若松 `0.034s` vs 鳴門 `0.119s`）、③3着直線重み `-0.0345` の共線性および冬場に多い周回短縮2種レース向け重み検討。
+  - 今夜 23:19 JST ごろの `daily-pipeline`（`evening`）ログで、修正版による 1/1・1/2 分（大村含む）の `Original exhibition (O)` 取得件数を確認する。
 
 ### 2027-01-02 08:58 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `7a7736d`） | `af8adde` の実ページ照合（23ページ）完了＋独自展示の注意点を `AGENTS.md` へ追記
 - **担当範囲**: Claude 公開版 `af8adde`（`7a7736d`）の [`parse_original_exh()`](scripts/fetch_original_exh.py) 実ページ検証（既知10場の通常・短縮・10秒台・欠場・展示前 計23ページを1.2秒間隔・メモリ上で照合）および、利用者の承認に基づく `AGENTS.md` への再発防止ルール追記。アプリ・スクリプト・モデル・重み・v6/v7 固定ファイル・ルート `index.html`・`eva/`・過去実績・ワークフローは一切無変更。

@@ -88,7 +88,7 @@ class Trial:
                 row = self.record["races"].setdefault(card["key"], {"venue": card["venue"], "number": card["number"], "readings": []})
                 row["deadline"] = card["deadline"]
                 reading = {"at": at, "lead_sec": lead, "status": status, "size": len(html),
-                           "named": "まわり足" in html or "一周" in html, "values": values}
+                           "named": any(word in html for word in ("まわり足", "回り足", "一周")), "values": values}
                 if other := self.repeated(card, values):
                     reading.update(values=None, same_as=other)
                 row["readings"].append(reading)

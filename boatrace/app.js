@@ -1875,7 +1875,7 @@ function renderRaceSimulation() {
     const hasPvBoat = s.manualCourse || s.previewCourse != null || s.previewStVal != null || s.tilt != null || s.propeller || (s.parts && s.parts.length);
     return [
       i + 1,
-      i + 1,
+      s.manualCourse ? (s.course ?? i + 1) : i + 1,
       s.motor,
       s.exh,
       s.hullRate ?? null,
@@ -2143,7 +2143,7 @@ function renderRaceSimulation() {
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
-    <p class="section-sub">${times.length === 1 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>
+    <p class="section-sub">${times.length > 0 && times.length < 3 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>
     ${withSite ? `<p class="section-sub">場の独自展示（一周・まわり足・直線）を足した試験中の予想です。12月の1,508レースでは、確率の精度は少し良くなり、的中率は変わりませんでした。</p>` : ""}`;
   summary.hidden = false;
   renderBoatTicketGrids(lastBoatSim, { exacta: true });

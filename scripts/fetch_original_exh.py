@@ -44,8 +44,8 @@ KNOWN = {"06", "08", "10", "11", "14", "19", "20", "21", "23", "24"}  # venues t
 STRIP_BLOCK_RE = re.compile(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<svg[\s\S]*?</svg>", re.I)
 TR_RE = re.compile(r"<tr\b[^>]*>([\s\S]*?)</tr>", re.I)
 TAG_RE = re.compile(r"<[^>]+>")
-# Lap, turn, straight of one boat. A race shortened to two laps, as with the stabilisers, has a dash for the lap.
-TIMES_RE = re.compile(r"(?<![\w.-])([34]\d\.\d{2}|[-−]+(?:\.[-−]+)?)\s+((?:[3-9]|1[0-5])\.\d{2})\s+((?:[4-9]|1[0-5])\.\d{2})(?![\w.])")
+# Lap, turn, straight of one boat. A race shortened to two laps, as with the stabilisers, has a dash or 測定不能 for the lap.
+TIMES_RE = re.compile(r"(?<![\w.-])([34]\d\.\d{2}|[-−]+(?:\.[-−]+)?|(?:測定|計測)不能)\s+((?:[3-9]|1[0-5])\.\d{2})\s+((?:[4-9]|1[0-5])\.\d{2})(?![\w.])")
 FRAME_RE = re.compile(r"^(?:[^\d]*?)([1-6])\b")
 
 
