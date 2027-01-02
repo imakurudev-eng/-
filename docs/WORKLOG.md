@@ -52,7 +52,12 @@
 
 ## 作業履歴（新しい順）
 
-### 2027-01-03 00:01 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `c4441fd`） | 安定板・1200m短縮の自動記録＆UI警告と、OOS実証済み直前荒天水面補正（`rough_water.json`）を実装・公開
+### 2027-01-03 00:04 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `6366c5c`） | `rough_water.json` 運用ルールを `AGENTS.md` へ追記し、`GEMINI.md` のルール追記方針を更新
+- **担当範囲**: 利用者の指示（「毎回確認せず追記してよい」）に基づき、`boatrace/data/rough_water.json` の生成・適用制約を `AGENTS.md` へ追記し、`GEMINI.md` のルール追記手順を「都度確認せず直接 `AGENTS.md` へ簡潔に追記して報告」へ更新。アプリ・モデル・データ・ワークフローは無変更。
+- **主な変更ファイル**: `AGENTS.md`、`GEMINI.md`、`docs/WORKLOG.md`
+- **検証結果**: `git diff --check`、`python3 scripts/check_web_size.py` 合格（ドキュメントのみ変更）。
+
+### 2027-01-03 00:01 JST | Antigravity (Gemini) | コミット `6366c5c`（ベース `c4441fd`） | 安定板・1200m短縮の自動記録＆UI警告と、OOS実証済み直前荒天水面補正（`rough_water.json`）を実装・公開
 - **担当範囲**: 利用者承認（B案）に基づく、①安定板使用（`安定板使用`）および2周短縮（`1200m`）の公式データ分析・ゼロ追加リクエスト収集・UI警告実装、②`boatrace-archive`（719,076R）＋`boatrace_history.sqlite`（実レース前 `P` プレビュー 112,260R）を用いた完全リークなし OOS 学習・検証と、本番パイプライン（`v6＋調子補正＋長期予想＋exhibit`）上での有意改善が実証された直前荒天水面補正（`boatrace/data/rough_water.json`）の実装・公開。v6/v7 固定ファイル、`model_params.json`、`refine_params.json`、`site_exhibition.json`、`boat_long_model.json.gz`、ルート `index.html`、`eva/`、過去 `race-records`、ワークフローは一切無変更。
 - **実証分析の要約（完全 OOS・本番同一パイプライン `v6+form+long+exhibit` 上）**:
   - 公式 K ファイルには `安定板` の記載が 0 件のため、まず `boat_live_odds.py` の既存 `odds3t` HTML から追加 HTTP リクエスト 0 回で `stabilizer`・`distance` を取得・蓄積する仕組みを構築（実ページ検証済: 2027-01-02 23-1R 通常 / 19-6R 1800m+安定板 / 24-2R 1200m+安定板）。

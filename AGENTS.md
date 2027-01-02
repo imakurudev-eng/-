@@ -24,6 +24,7 @@
     - `scripts/fit_boat_long.py predict` や `fit_boat_exhibit.py predict` で年別入力（`inputs_YYYY.npz`）から予測する場合は、年別ファイル間で特徴量列順が異なるケースに備えて必ずモデルの `saved["inputs"]` 順へ明示整列してから推論し、少数レースで `Forecast.tickets()` とのパリティを確認する。
     - LightGBM 学習（`fit_boat_refine.py` / `fit_boat_long.py` 等）を複数プロセス並列で同時に走らせると OpenMP スレッド競合で大幅に遅延するため、`num_threads` を明示分割しない限り1プロセスずつ順次実行する。特に `fit_boat_refine.py` 実行時は `OPENBLAS_NUM_THREADS=2` を明示指定し、中断した過去プロセスの残留がないことを確認する。
   - `boatrace/data/refine_params.json` は手で書き換えず、`scripts/fit_boat_refine.py` で作る。モデルの `version` を変えたら作り直す（合わない間は自動で補正なしになる）。
+  - `boatrace/data/rough_water.json` も手で書き換えず、`scripts/fit_boat_rough.py` で作る。`long` なし単独（`v6+form`）では風係数の符号が反転するため、`long` 混成時かつ `base_version`・`long_model` 一致時の直前荒天レース（`wind > 3m` または `wave > 3cm`）のみに限定適用する（穏やか水面・事前予想は完全 0 変動、モデル更新で不一致の間は自動無効化）。
   - `boatrace/data/form_state.json` は夜の処理が `racer_features.json` と同じ日付で作る。片方だけを更新・復旧すると補正が外れる。
   - 当日の調子は `data/venues/` の開催場ごとのファイルに入れて配信する。初回の読み込みに `form_state.json` 全体を足さない（18場開催で約672 KiB、上限722 KiB）。
   - 場の独自展示（`scripts/fetch_original_exh.py` / `scripts/boat_site_exhibition.py` / `boatrace/site-exhibition.mjs`）は、周回短縮（安定板等）時に一周だけ `--.--` や大村の `測定不能` になり（`[None, turn, straight]` として記録。見出しも大村は漢字の `回り足`）、悪天候時はまわり足・直線が10秒台になることもある（例: 2027-01-01 鳴門6R 10.83）。`boatrace/data/site_exhibition.json` の現行重みは3種同時学習（一周と直線の共線性あり）のため、予想計算・`odds.json` の `site` 付与は3種×6艇そろったレースのみに限定する。大村（`24`）のSPページは展示掲出中のみ独自展示テーブルが出現し翌日・展示前は非掲載に戻るため、実ページ確認は開催当日の展示時間帯に行う。
