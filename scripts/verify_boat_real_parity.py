@@ -25,6 +25,9 @@ def main():
     parser.add_argument(
         "--refine", type=Path, default=Path("boatrace/data/refine_params.json"), help="Correction of that model"
     )
+    parser.add_argument(
+        "--rough", type=Path, default=Path("boatrace/data/rough_water.json"), help="Live rough-water adjustment"
+    )
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     path = args.archive or args.work / "20261220.json"
@@ -43,6 +46,7 @@ def main():
     )
     model = json.loads(args.model.read_bytes())
     refinement = json.loads(args.refine.read_bytes())
+    rough = json.loads(args.rough.read_bytes()) if args.rough.exists() else None
     refined = refinement["base_version"] == model["version"]
     fixtures, races = [], []
     for index, row in enumerate(rows):
@@ -65,7 +69,7 @@ def main():
             fixtures[-1]["long"] = long
             races.append((slots, row["contexts"], row["form"], long))
     if refined:
-        for fixture, q in zip(fixtures, boat_refine.forecast(model, refinement, races), strict=True):
+        for fixture, q in zip(fixtures, boat_refine.forecast(model, refinement, races, rough=rough), strict=True):
             fixture["refined"] = [q.tolist(), rank.marginal(q[None])[0].tolist()]
     if model["version"] == 7:
         # Neutral motor state for manual paste, OCR, presets and simulator fixtures.
@@ -84,9 +88,10 @@ def main():
         fixtures.append({**row, "slots": slots, "tickets": p.tolist(), "probabilities": marginals.tolist()})
     output = args.work / "real-boat-parity.json"
     output.write_text(json.dumps(fixtures, allow_nan=False))
-    subprocess.run(
-        ["node", "scripts/verify_parity.mjs", output, args.model, args.refine], check=True
-    )
+    cmd = ["node", "scripts/verify_parity.mjs", output, args.model, args.refine]
+    if rough is not None:
+        cmd.append(args.rough)
+    subprocess.run(cmd, check=True)
 
 
 if __name__ == "__main__":

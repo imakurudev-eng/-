@@ -55,6 +55,9 @@ _DEADLINE_ROW_RE = re.compile(r"締切予定時刻[\s\S]*?</tr>", re.I)
 _ACTIVE_CLOCK_RE = re.compile(r'class="[^"]*is-activeColor1[^"]*"[^>]*>\s*(\d{1,2}:\d{2})\s*<', re.I)
 _UPDATED_RE = re.compile(r"オッズ更新時間\s*(\d{1,2}:\d{2})")
 _CLOCK_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_HEADER_H3_RE = re.compile(r'<h3[^>]*class="[^"]*title16_titleDetail__add2020[^"]*"[^>]*>([\s\S]*?)</h3>', re.I)
+_STABILIZER_RE = re.compile(r'<span[^>]*class="[^"]*label2[^"]*"[^>]*>\s*安定板使用\s*</span>', re.I)
+_DISTANCE_RE = re.compile(r"(\d{3,4})\s*m", re.I)
 
 
 def _strip_text(raw: str) -> str:
@@ -174,6 +177,15 @@ def parse_odds3t(html: str) -> dict | None:
     upd = _UPDATED_RE.search(html)
     odds_updated = _norm_clock(upd.group(1)) if upd else None
     closed = "締切時オッズ" in html and odds_updated is None
+    stabilizer = bool(_STABILIZER_RE.search(html))
+    distance = None
+    hdr_m = _HEADER_H3_RE.search(html)
+    if hdr_m:
+        dist_m = _DISTANCE_RE.search(_strip_text(hdr_m.group(1)))
+        if dist_m:
+            dist_val = int(dist_m.group(1))
+            if 1000 <= dist_val <= 3000:
+                distance = dist_val
 
     return {
         "names": names,
@@ -181,6 +193,8 @@ def parse_odds3t(html: str) -> dict | None:
         "odds_updated": odds_updated,
         "closed": closed,
         "scratched": scratched,
+        "stabilizer": stabilizer,
+        "distance": distance,
         "trifecta": trifecta,
     }
 
@@ -482,6 +496,10 @@ def capture_due_races(
         }
         if quinella is not None:
             row["quinella"] = quinella
+        if parsed.get("stabilizer"):
+            row["stabilizer"] = True
+        if parsed.get("distance") is not None and parsed["distance"] != 1800:
+            row["distance"] = parsed["distance"]
         feed["races"][key] = row
         feed["updated_at"] = row["fetched_at"]
         feed["target_lead_sec"] = TARGET_LEAD_SEC
@@ -490,8 +508,14 @@ def capture_due_races(
         updated += 1
         q_valid = sum(v is not None for v in quinella) if quinella is not None else 0
         q_note = f", quinella {q_valid}/15" if quinella is not None else ""
+        c_bits = []
+        if row.get("stabilizer"):
+            c_bits.append("stabilizer")
+        if "distance" in row:
+            c_bits.append(f"{row['distance']}m")
+        c_note = f", {' '.join(c_bits)}" if c_bits else ""
         print(
-            f"{key}: captured {valid_count}/120 odds{q_note} at {fetched.strftime('%H:%M:%S')} JST "
+            f"{key}: captured {valid_count}/120 odds{q_note}{c_note} at {fetched.strftime('%H:%M:%S')} JST "
             f"(deadline {eff_deadline}, lead {lead_sec}s, official_upd {parsed['odds_updated']})",
             flush=True,
         )

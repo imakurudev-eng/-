@@ -211,10 +211,85 @@ def exhibit(par, tickets, own, lanes, items):
     return chain(step)
 
 
-def forecast(model, params, races):
+ROUGH_FEATURES = ("w3_c1", "wv3_c1", "hw3_c2", "tw3_c2", "bw_w4", "bw_wv4")
+
+
+def usable_rough_water(rough, params, model):
+    return (
+        isinstance(rough, dict)
+        and rough.get("version") == 1
+        and rough.get("curve") == "log1p"
+        and rough.get("features") == list(ROUGH_FEATURES)
+        and rough.get("base_version") == (model.get("version") if isinstance(model, dict) else None)
+        and rough.get("long_model") == (params.get("long", {}).get("model") if isinstance(params, dict) else None)
+        and isinstance(rough.get("weights"), list)
+        and len(rough["weights"]) == 3
+        and all(isinstance(row, list) and len(row) == len(ROUGH_FEATURES) for row in rough["weights"])
+    )
+
+
+def _weather_meta(contexts):
+    meta = contexts[0][12] if contexts and len(contexts[0]) > 12 and contexts[0][12] is not None else None
+    if not meta or len(meta) < 4:
+        return [np.nan, np.nan, np.nan]
+    return [float(meta[i]) if meta[i] is not None else np.nan for i in (1, 2, 3)]
+
+
+def rough_water(par, tickets, lanes, meta):
+    """Adjust live mixed forecasts (n, 120) under rough water (wind > 3 m/s or wave > 3 cm).
+
+    meta: (n, 3) array of [wind_m, wind_dir_code, wave_cm] (nan where unknown).
+    Calm races (wind <= 3 and wave <= 3) are returned unchanged.
+    """
+    meta = np.asarray(meta, dtype=float)
+    wind, wdir, wave = meta[:, 0], meta[:, 1], meta[:, 2]
+    w_ok, wv_ok = np.isfinite(wind), np.isfinite(wave)
+    w3 = np.where(w_ok & (wind > 3.0), np.log1p(np.minimum(12.0, np.maximum(0.0, wind - 3.0))), 0.0)
+    w4 = np.where(w_ok & (wind > 4.0), np.log1p(np.minimum(11.0, np.maximum(0.0, wind - 4.0))), 0.0)
+    wv3 = np.where(wv_ok & (wave > 3.0), np.log1p(np.minimum(15.0, np.maximum(0.0, wave - 3.0))), 0.0)
+    wv4 = np.where(wv_ok & (wave > 4.0), np.log1p(np.minimum(14.0, np.maximum(0.0, wave - 4.0))), 0.0)
+    active = (w3 > 0.0) | (wv3 > 0.0)
+    if not active.any():
+        return tickets.copy()
+    hw3 = np.where((w3 > 0.0) & np.isfinite(wdir) & (wdir >= 11.0) & (wdir <= 15.0), w3, 0.0)
+    tw3 = np.where((w3 > 0.0) & np.isfinite(wdir) & (wdir >= 3.0) & (wdir <= 7.0), w3, 0.0)
+
+    out = tickets.copy()
+    idx = np.flatnonzero(active)
+    sub_lanes = np.asarray(lanes)[idx]
+    c1 = (sub_lanes == 0).astype(float)
+    c2 = (sub_lanes == 1).astype(float)
+    c_feats = np.stack([w3[idx, None] * c1, wv3[idx, None] * c1, hw3[idx, None] * c2, tw3[idx, None] * c2], 2)
+    sub_w4, sub_wv4 = w4[idx, None], wv4[idx, None]
+    weights = [np.asarray(row, dtype=float) for row in par["weights"]]
+    logs = split(tickets[idx])
+
+    for a in range(0, len(idx), 4000):
+        b = min(len(idx), a + 4000)
+        sl_logs = [part[a:b] for part in logs]
+        sl_cf, sl_w4, sl_wv4 = c_feats[a:b], sub_w4[a:b], sub_wv4[a:b]
+
+        def step(picks):
+            k = picks.shape[1]
+            base = sl_logs[k][(slice(None), *picks.T)] if k else sl_logs[0][:, None]
+            w = weights[k]
+            lift = np.einsum("nbf,f->nb", sl_cf, w[:4])[:, None, :]
+            temp = (w[4] * sl_w4 + w[5] * sl_wv4)[:, None, :]
+            left = np.isfinite(base)
+            bz = np.where(left, base, 0.0)
+            bm = bz.sum(2, keepdims=True) / np.maximum(1, left.sum(2, keepdims=True))
+            bw = np.where(left, bz - bm, 0.0)
+            return softmax(base + lift + temp * bw, axis=2)
+
+        out[idx[a:b]] = chain(step)
+    return out
+
+
+def forecast(model, params, races, rough=None):
     """(n, 120) forecasts as in the browser, mixed like the model while exhibition times come in.
 
     races: (slots, contexts, form) or (slots, contexts, form, numbers of the long-run forecast or None).
+    rough: optional rough_water.json parameters applied in live mode when long is present and wind > 3 or wave > 3.
     """
     longs = [race[3] if len(race) > 3 else None for race in races]
     races = [race[:3] for race in races]
@@ -241,5 +316,8 @@ def forecast(model, params, races):
         live, known = with_long("live", alone, seen)
         if known and "exhibit" in params["long"]:
             live[known] = exhibit(params["long"]["exhibit"], live[known], (alone[known], card[seen[known]]), lanes[known], items[seen[known]])
+        if known and usable_rough_water(rough, params, model):
+            metas = np.array([_weather_meta(races[seen[k]][1]) for k in known], dtype=float)
+            live[known] = rough_water(rough, live[known], lanes[known], metas)
         out[seen] = (1 - f) * out[seen] + f * live
     return out

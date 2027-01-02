@@ -209,11 +209,75 @@ function exhibit(par, p, after, card, lanes, items) {
   });
 }
 
+const ROUGH_FEATURES = ["w3_c1", "wv3_c1", "hw3_c2", "tw3_c2", "bw_w4", "bw_wv4"];
+
+export function usableRoughWater(rough, params, model) {
+  return Boolean(
+    rough?.version === 1 &&
+    rough.curve === "log1p" &&
+    String(rough.features) === String(ROUGH_FEATURES) &&
+    rough.base_version === model?.version &&
+    rough.long_model === params?.long?.model &&
+    Array.isArray(rough.weights) &&
+    rough.weights.length === 3 &&
+    rough.weights.every(row => Array.isArray(row) && row.length === ROUGH_FEATURES.length)
+  );
+}
+
+function roughWeather(meta) {
+  const wind = Array.isArray(meta) && typeof meta[1] === "number" && Number.isFinite(meta[1]) ? meta[1] : NaN;
+  const wdir = Array.isArray(meta) && typeof meta[2] === "number" && Number.isFinite(meta[2]) ? meta[2] : NaN;
+  const wave = Array.isArray(meta) && typeof meta[3] === "number" && Number.isFinite(meta[3]) ? meta[3] : NaN;
+  const w3 = wind > 3 ? Math.log1p(Math.min(12, wind - 3)) : 0;
+  const w4 = wind > 4 ? Math.log1p(Math.min(11, wind - 4)) : 0;
+  const wv3 = wave > 3 ? Math.log1p(Math.min(15, wave - 3)) : 0;
+  const wv4 = wave > 4 ? Math.log1p(Math.min(14, wave - 4)) : 0;
+  const hw3 = w3 > 0 && wdir >= 11 && wdir <= 15 ? w3 : 0;
+  const tw3 = w3 > 0 && wdir >= 3 && wdir <= 7 ? w3 : 0;
+  return { wind, wave, w3, w4, wv3, wv4, hw3, tw3 };
+}
+
+export function roughWaterActive(rough, params, model, long, slots, contexts) {
+  if (!long || !usableRoughWater(rough, params, model)) return false;
+  if (liveFraction(slots.filter(s => s[3] != null).length) <= 0) return false;
+  const { w3, wv3 } = roughWeather(contexts?.[0]?.[12]);
+  return w3 > 0 || wv3 > 0;
+}
+
+// Adjust live mixed forecasts under rough water (wind > 3 m/s or wave > 3 cm).
+// Calm races (wind <= 3 and wave <= 3) return `p` unchanged.
+function roughWater(rough, p, lanes, meta) {
+  const { w3, w4, wv3, wv4, hw3, tw3 } = roughWeather(meta);
+  if (w3 === 0 && wv3 === 0) return p;
+  const logs = split(p);
+  return chain(picks => {
+    const base = given(logs, picks);
+    const w = rough.weights[picks.length];
+    let finiteSum = 0;
+    let finiteCount = 0;
+    for (let i = 0; i < 6; i++) {
+      if (Number.isFinite(base[i])) {
+        finiteSum += base[i];
+        finiteCount++;
+      }
+    }
+    const bm = finiteCount > 0 ? finiteSum / finiteCount : 0;
+    const temp = w[4] * w4 + w[5] * wv4;
+    return softmax(BOATS.map(i => {
+      if (!Number.isFinite(base[i])) return -Infinity;
+      const lane = lanes[i];
+      const lift = lane === 0 ? w[0] * w3 + w[1] * wv3 : lane === 1 ? w[2] * hw3 + w[3] * tw3 : 0;
+      return base[i] + lift + temp * (base[i] - bm);
+    }));
+  });
+}
+
 const blend = (a, b, f) => a.map((rows, i) => rows.map((row, j) => row.map((v, k) => f(v, b[i][j][k]))));
 
 // Same result shape as predictRace(). Without exhibition times this is the forecast from the race card.
 // long: the race's numbers from longLogs(), or null to do without.
-export function refinedRace(model, params, slots, contexts, form, long = null) {
+// rough: optional rough_water.json parameters applied in live mode when long is present and wind > 3 or wave > 3.
+export function refinedRace(model, params, slots, contexts, form, long = null, rough = null) {
   const own = { ...model, rank_heads: { pre: params.pre.heads, live: params.live.heads } };
   const share = liveFraction(slots.filter(s => s[3] != null).length);
   const rows = cardItems(slots, contexts).map((row, i) => [...form[i], ...row]);
@@ -226,7 +290,10 @@ export function refinedRace(model, params, slots, contexts, form, long = null) {
     const mixed = cube(predictRace(own, slots, contexts));
     const lanes = effectiveLiveCourses(slots);
     const after = refine(params.live, share < 1 ? blend(mixed, before, (m, b) => (m - (1 - share) * b) / share) : mixed, lanes, rows);
-    const live = extra ? exhibit(extra, withLong("live", after), after, card, lanes, rows) : withLong("live", after);
+    let live = extra ? exhibit(extra, withLong("live", after), after, card, lanes, rows) : withLong("live", after);
+    if (long && usableRoughWater(rough, params, model)) {
+      live = roughWater(rough, live, lanes, contexts?.[0]?.[12]);
+    }
     result = share < 1 ? blend(result, live, (a, b) => (1 - share) * a + share * b) : live;
   }
   const tickets = [];

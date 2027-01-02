@@ -2,20 +2,20 @@
 
 新しい作業を完了したら、**先頭の「現在の本番状態」を更新し、「作業履歴」の一番上に追記**してください。
 
-## 現在の本番状態（2026-12-30 20:50 JST 時点）
+## 現在の本番状態（2027-01-03 00:01 JST 時点）
 
-- **いちばん新しい公開（本件）**: 長期データの予想 v3（木とネットの平均、ID `e9e63e9a7abed6a1`）＋展示タイムの小さな補正。12/30夜の処理から有効になる。下の「直近の修正」は、その前のv2の記録。
-- **最新 `main` ベース**: `d1ffe54`（`b42c46a` 反映後の初回夜間・朝処理 `3ed1cd4`・`d1ffe54` が完走済み）＋ `AGENTS.md` 追記（`boat_long` の `site_races()`/`archive_races()` 37列 `fan` 整合と実データパリティ確認、LightGBM `save_binary()` 再開時の `init_score` 別保存＋`set_init_score()` 必須化を追記。アプリ・モデル・v7固定ファイル・ルート `index.html`・`eva/`・過去実績は無変更）。
-- **直近の修正（本件）**: 非公開 `imakurudev-eng/boatrace-archive`（2005〜2026-12-28・118.7万R）の系統的分析で実証された特徴量・モデリング改善を `boat_long` v2（`b42c46a`）として本番統合。初回夜間処理（`d1ffe54`）で **`long_forecast.json`（2026-12-30・16場192R・`as_of: 2026-12-29`・`model: f6d01a7520903537`）と `program_scores.json`（`long_model: f6d01a7520903537`）の自動切替完了を確認済み**。
+- **いちばん新しい公開（本件）**: 安定板使用・2周短縮（1200m）のゼロ追加リクエスト取得＆UI警告＋直前荒天水面補正（`boatrace/data/rough_water.json`、726 B / gzip 395 B）。既存の `v6＋調子補正＋長期データの予想＋exhibit` の上で、長期予想混成時かつ直前風速 > 3m または波高 > 3cm の荒天レースのみに限定適用（穏やか水面・事前予想は完全 0.00000 変動）。
+- **最新 `main` ベース**: `c4441fd`（`9105862` 大村 `測定不能`・`回り足` 対応＆手動進入バグ修正、`c4441fd` `AGENTS.md` ルール追記）。
+- **直近の修正（本件）**: 非公開 `imakurudev-eng/boatrace-archive`（2005〜2026-12-28・118.7万R）の系統的分析で実証された特徴量・モデリング改善を `boat_long` v2（`b42c46a`）および v3（`e9e63e9a7abed6a1`）として本番統合済み。
 - **その前の修正**: `fcf2378`（長期データの予想 v1 混成）・`f5a75fb`（全場中止時の公式K読み取り修正）・`8f6008a`（作業ログ更新）が `main` 反映済み。
 - **さらに前の修正**: `702e5b0`（BOATRATE 調子補正）、`f89124a`・`8d6f075`（TURFRATE 割安な複勝・3連単的中確率順・単勝複勝オッズ保存）、`fedb841`（中止レース扱い等）はいずれも `main` 反映済み。
 - **配信専用ブランチ**:
   - `race-records`（過去予想実績。push 競合時の3回リトライ追加）
-  - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本日実配信稼働中）
+  - `boat-odds`（BOATRATE 当日締切4分前公式3連単・2連複オッズ `odds.json`、gzip < 500 KiB — 本件から安定板使用レースに `"stabilizer": true`、短縮レースに `"distance": 1200` も追加リクエスト 0 回で自動記録）
   - `jra-odds`（TURFRATE JRA 当日締切4分前公式3連単オッズ：軽量インデックス `odds.json`＋レース別 `odds/{rid}.json`、各ファイル gzip < 500 KiB。12/26 は不具合で0R、同日夜に修正し、12/27 は全24Rを取得。次の開催から、同じファイルの `wide` に公式ワイドオッズ、`odds.json` の各レースの `win_place` に単勝・複勝オッズも入る）
   - `jra-weights` / `jra-results`（マージ安全な `push_json_feed` 化＋2枠リレー運用）
 - **稼働モデル**:
-  - BOATRATE: **v6＋調子補正＋長期データの予想（v3。12/30夜の処理まではv2の値）＋展示タイムの小さな補正**（v6は `as_of: 2026-12-06`、補正の係数は12/26までのレースで決定、長期モデル v2 `f6d01a7520903537` は2016-01-01〜2026-12-28 の 587,633R で学習、`form_state.json`: `as_of: 2026-12-29`、`racer_features.json`: `as_of: 2026-12-29`、`today_races.json`: `2026-12-30`、`long_forecast.json`: `2026-12-30` / `as_of: 2026-12-29` / `model: f6d01a7520903537`）
+  - BOATRATE: **v6＋調子補正＋長期データの予想（v3、`e9e63e9a7abed6a1`）＋展示タイムの小さな補正＋直前荒天水面補正（`rough_water.json`、直前風 > 3m または波 > 3cm のみ発動）**（v6は `as_of: 2026-12-06`、補正係数は 12/26 までのレースで決定、長期モデル v3 `e9e63e9a7abed6a1`、荒天水面補正 `rough_water.json` は 2026-12-26 までの本番再現 OOS で学習）
   - TURFRATE (JRA): **v3**（`as_of: 2026-12-06`、`jra_data.json`: `to: 2026-12-27`、`today_races.json`: `169.4 KiB` gzip + `today_runs.json`: `14.0 KiB` gzip に分離済み（合算 `183.3 KiB`、分離前 `196.2 KiB` より `-12.9 KiB` 軽量化））。レース画面に初めに出る勝率は「オッズ込み」（過去の市場の評価から学んだ点数と発走前の単勝オッズ。`docs/turfrate-market.md`）で、v3は「AIだけ」を押すと出る。予想実績の公式集計はv3のまま、同一レース並置比較セクション（`blend_compare`）を追加
 - **進行中・監視中のイベント**:
   - **BOATRATE v7 前向き検証**: `2026-12-22`〜`2027-01-20` JST（**実施中**。`scripts/shadow/v7-protocol.json` 固定済み。期間開始後のモデル・プロトコル変更・再学習は禁止）。目標 PRE ≥ 3,500R / LIVE ≥ 500R（公式直前照合 `matched` のみ評価対象）。
@@ -34,7 +34,7 @@
   - **場ごとの展示の数字（一周・まわり足・直線）の締切前の記録**: 2027-01-01〜2027-03-31、オッズ収集の中で毎日読む（1日110回まで）。`boat-odds` の `exhibition_trial.json`。周回を短くしたレースは一周が `--.--` や `測定不能`（大村）なので、まわり足と直線だけを記録する（一周は null）。3つそろったレースだけ、同じ数字を `odds.json` の各レースの `site` にも載せ、画面の「独自展示入り」の予想（試験中、標準の予想とは別）だけが使う。標準の予想に入れるかは、3月末ごろに効果を見て利用者が決める。
 - **維持すべき重要最適化（退行禁止）**:
   - `11f7ea34` モバイルメモリ最適化（`boatrace/racer-windows.mjs`, `boatrace/venue-data.mjs` LRU, 遅延 `getSearchIndex()`, `forecast-records.mjs` 閉鎖DOM解放＋3日キャッシュ上限）
-  - `a2070ba` 初回転送量削減（通常起動 514.6 KiB / `#compare` 597.2 KiB、目標 722 KiB 以下。12/30 16場開催での実測は通常起動 542.3 KiB / `#compare` 632.8 KiB gzip）と特徴量障害時の原子的な旧世代保持・自動フォールバック
+  - `a2070ba` 初回転送量削減（通常起動 514.6 KiB / `#compare` 597.2 KiB、目標 722 KiB 以下。2027-01-02 実測は通常起動 572.1 KiB / `#compare` 665.2 KiB gzip）と特徴量障害時の原子的な旧世代保持・自動フォールバック
 
 ---
 
@@ -52,7 +52,38 @@
 
 ## 作業履歴（新しい順）
 
-### 2027-01-02 18:12 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `295109b`） | 大村の周回短縮 `測定不能`・`回り足` 対応と手動進入コース計算・展示2艇注記バグを修正
+### 2027-01-03 00:01 JST | Antigravity (Gemini) | コミット `HEAD`（ベース `c4441fd`） | 安定板・1200m短縮の自動記録＆UI警告と、OOS実証済み直前荒天水面補正（`rough_water.json`）を実装・公開
+- **担当範囲**: 利用者承認（B案）に基づく、①安定板使用（`安定板使用`）および2周短縮（`1200m`）の公式データ分析・ゼロ追加リクエスト収集・UI警告実装、②`boatrace-archive`（719,076R）＋`boatrace_history.sqlite`（実レース前 `P` プレビュー 112,260R）を用いた完全リークなし OOS 学習・検証と、本番パイプライン（`v6＋調子補正＋長期予想＋exhibit`）上での有意改善が実証された直前荒天水面補正（`boatrace/data/rough_water.json`）の実装・公開。v6/v7 固定ファイル、`model_params.json`、`refine_params.json`、`site_exhibition.json`、`boat_long_model.json.gz`、ルート `index.html`、`eva/`、過去 `race-records`、ワークフローは一切無変更。
+- **実証分析の要約（完全 OOS・本番同一パイプライン `v6+form+long+exhibit` 上）**:
+  - 公式 K ファイルには `安定板` の記載が 0 件のため、まず `boat_live_odds.py` の既存 `odds3t` HTML から追加 HTTP リクエスト 0 回で `stabilizer`・`distance` を取得・蓄積する仕組みを構築（実ページ検証済: 2027-01-02 23-1R 通常 / 19-6R 1800m+安定板 / 24-2R 1200m+安定板）。
+  - 本番の直前予想は `v6_live（36.7%）＋長期予想 long（63.6%）＋exhibit` 混成のため、前夜計算の `long` 側が直前気象（風速・場相対風向・波高）を 63.6% 希釈しており、荒天水面で1着確率の過信・風向差（追い風2コース差し増／向かい風1・2コース減）の過小評価が残ることを実証。
+  - **荒天限定 6特徴量 `log1p` 飽和モデル**（`w3_c1, wv3_c1, hw3_c2, tw3_c2, bw_w4, bw_wv4` × 3着順＝18係数、L2=800、`wind > 3m` または `wave > 3cm` かつ `long` 混成時のみ発動）を月次ウォークフォワード 43,961R（2026-03〜2026-12、各月とも過去データのみで学習）で検証した結果：
+    - **全レース（43,961R）**: 3連単 LogLoss **`-0.000476`（95% CI `[-0.000722, -0.000237]`）**、**10/10 か月全月改善**、TOP15 `+0.01pt`、1着 ECE **`0.002138 → 0.001514`（-29.2%）**。
+    - **荒れ水面（風≥4m | 波≥4cm | 1200m、12,582R）**: **`-0.001663`（95% CI `[-0.002494, -0.000828]`）**、TOP15 `+0.05pt`。
+    - **強風（風≥5m、5,942R）**: **`-0.003105`（95% CI `[-0.004846, -0.001403]`）**、TOP15 `+0.19pt`。
+    - **追い風強風（≥5m、2,791R）**: **`-0.00525`（95% CI `[-0.00795, -0.00241]`）**、TOP15 `+0.14pt`。
+    - **高波（波≥6cm、1,741R）**: **`-0.005708`（95% CI `[-0.010481, -0.001031]`）**、TOP15 `+0.06pt`。
+    - **2周短縮（1200m、1,227R）**: **`-0.00310`**、TOP15 `+0.24pt`。
+    - **穏やか水面（風≤3m・波≤3cm・1800m、31,356R）＆事前予想**: **完全 `0.00000`（ビット同一）**。
+    - なお `long` なし単独（`v6+form`）では風係数の符号が反転するため、`long` 混成時かつ `base_version`・`long_model` 一致時のみ有効化する安全ゲートを設けた。また `1200m` 直接係数は気象統制後の増分が有意でないため入れず、UI警告＋荒天気象経由の自動補正とした。
+- **主な変更ファイル**:
+  - `scripts/boat_live_odds.py`（`parse_odds3t()` へ `stabilizer`・`distance` 抽出追加、`capture_due_races()` で通常時 0 バイト増のまま `stabilizer: true`・非1800m `distance` を記録）
+  - `boatrace/live-race.mjs`・`boatrace/live-odds.mjs`（OpenAPI `distance` および `odds.json` の `meta.stabilizer` / `meta.distance` を保持・公開）
+  - `scripts/fit_boat_rough.py`（新規・手動学習＆ウォークフォワード95% CIゲート付き `rough_water.json` 生成スクリプト）、`boatrace/data/rough_water.json`（新規・726 B / gzip 395 B）
+  - `scripts/boat_refine.py`・`boatrace/refine.mjs`（`usableRoughWater` / `roughWaterActive` / `roughWater` 追加、Python↔JS `< 1e-9` 一致）
+  - `boatrace/app.js`・`boatrace/index.html`（`rough_water.json` 読み込み＆`refinedRace()` 適用、荒天補正発動時の「荒天水面補正反映」表示、`安定板使用`・`1200m短縮` のチップ／戦術警戒／予想の要点表示、キャッシュ版番更新 `refine.mjs?v=4`・`live-race.mjs?v=20270102-1`・`live-odds.mjs?v=20270102-1`・`app.js?v=20270102-3`）
+  - `scripts/stage_venues.py`（`BUNDLE_NAMES` へ `rough_water.json` 追加）、`scripts/forecast_boat.mjs`、`scripts/verify_boat_real_parity.py`、`scripts/verify_parity.mjs`
+  - `scripts/test_boat_live_odds.py`、`scripts/test_boat_live_odds.mjs`、`scripts/test_boat_refine.py`、`scripts/check_refresh_browser.py`（単体・パリティ・ブラウザ E2E テスト追加）
+- **検証結果**:
+  - 構文・サイズ: 全 `boatrace/*.{js,mjs}`・`jra/*.{js,mjs}` `node --check` 合格、`check_web_size.py`（リポジトリ＆`.work/pages-check`）合格（`rough_water.json` 395 B gzip、`app.js` 63,408 B gzip、`refine.mjs` 5,184 B gzip）。
+  - 単体テスト: `PUBLIC_SITE=.work/pages-check node --test` **81/81** 合格（0 skip）、`numpy` 未導入の標準ライブラリ環境で `test_fetch_original_exh`＋`test_boat_live_odds`＋`test_check_web_size` **45/45**＆`scripts/shadow/test_pace.py` **16/16** 合格、フル Python テスト `scripts/` **117/117**・`scripts/jra/` **87/87**・`scripts/shadow/` **47/47**（計 **251/251**）全件合格。
+  - 実データパリティ: `verify_boat_real_parity.py` v6（300R・調子補正＆`rough_water.json` 込・120通り）最大差 **`4.44e-15`**・v7（301R・120通り）最大差 **`4.44e-15`**（ともに `< 1e-9` 合格）。
+  - ブラウザ E2E・メモリ: `check_boat_browser.py` 390px・320px 全合格（通常起動 `572.1 KiB` / `#compare` `665.2 KiB` gzip、上限 `722 KiB` 以内）、`check_mobile_memory.py` **5/5** 合格、`check_refresh_browser.py` **37/37** 合格（新設 `boat_stabilizer_and_shortened_alerts_render`・`boat_rough_water_adjusts_live_forecast` 含む）。
+- **次担当への引き継ぎ・注意点**:
+  - `boatrace/data/rough_water.json` は `base_version` と `long_model` に紐づくため、将来 `model_params.json` や `boat_long_model.json.gz`（2027年2月下旬の `feat/boat-long-live-v3` 統合など）を更新した際は、不一致の間は自動で無効化される。必要に応じて `scripts/fit_boat_rough.py` で再生成すること（手で書き換えない）。
+  - 今後 `boat-odds` の `odds.json` に実測の `"stabilizer": true` が冬場を通じて十分蓄積されたら、`fit_boat_rough.py` で安定板直接フラグの OOS 効果を追加検証できる。
+
+### 2027-01-02 18:12 JST | Antigravity (Gemini) | コミット `9105862`（ベース `295109b`） | 大村の周回短縮 `測定不能`・`回り足` 対応と手動進入コース計算・展示2艇注記バグを修正
 - **担当範囲**: 展示タイム・独自展示タイムの深掘り点検（実データ・数理・コード）で見つかった実害バグの修正（利用者承認の A案）。v6/v7 固定ファイル、`model_params.json`、`refine_params.json`、`site_exhibition.json`、過去予想実績、`index.html`（ルート）・`eva/`、ワークフロー、通常（手動進入なし）公式レースの予想確率は一切無変更。
 - **主な変更ファイル**:
   - `scripts/fetch_original_exh.py`（`TIMES_RE` の一周欠損側に `(?:測定|計測)不能` を追加）

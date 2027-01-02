@@ -82,6 +82,15 @@ test("extractRaceAutoOdds validates date, lineup ids, and numeric odds >= 1.0 (3
   assert.equal(ok.quinellaMap.get("5=6"), 38.5);
   assert.equal(ok.quinellaMap.has("1=3"), false);
   assert.equal(ok.meta.quinellaCount, 2);
+  assert.equal(ok.meta.stabilizer, false);
+  assert.equal(ok.meta.distance, null);
+
+  // Stabilizer & shortened race distance metadata pass through
+  const roughFeed = { ...feed, races: { "23-1": { ...feed.races["23-1"], stabilizer: true, distance: 1200 } } };
+  const okRough = extractRaceAutoOdds(roughFeed, active);
+  assert.ok(okRough);
+  assert.equal(okRough.meta.stabilizer, true);
+  assert.equal(okRough.meta.distance, 1200);
 
   // Backwards compatibility: older snapshots without quinella still return valid trifecta
   const oldFeed = { ...feed, races: { "23-1": { ...feed.races["23-1"], quinella: undefined } } };

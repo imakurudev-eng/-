@@ -126,6 +126,8 @@ export function extractRaceAutoOdds(feed, activeRace) {
       fetchedAt: row.fetched_at || null,
       leadSec: Number.isFinite(row.lead_sec) ? row.lead_sec : null,
       scratched: Array.isArray(row.scratched) ? row.scratched : [],
+      stabilizer: Boolean(row.stabilizer),
+      distance: Number.isInteger(row.distance) && row.distance > 0 ? row.distance : null,
       count: map.size,
       quinellaCount: quinellaMap ? quinellaMap.size : 0,
     },

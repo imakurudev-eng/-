@@ -5,9 +5,9 @@ import { packWindows, withCourseWindows } from "./racer-windows.mjs?v=1";
 import { venueData } from "./venue-data.mjs?v=20261221-1";
 import { mountProgramBoard, renderCoverage } from "./program-board.mjs?v=20261229-2";
 import { CLASS_MAP, assembleModelContext, effectiveLiveCourses, explainSingle, harville, liveFraction, normalizeWin, predictRace, summarizeRace } from "./race-model.mjs?v=7-support1";
-import { formRows, longLogs, refinedRace, usableRefinement } from "./refine.mjs?v=3";
-import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20261229-1";
-import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20261228-1";
+import { formRows, longLogs, refinedRace, roughWaterActive, usableRefinement, usableRoughWater } from "./refine.mjs?v=4";
+import { HIGH_CLASS_RE, computeVenueTrend, fetchVenueEnvironment, getJstDate, getSameDayPriorRuns, liveStatus, loadRaceDay, reconcileDay, pickDefaultRace, pickDefaultVenue, resolveExtWeightAge, resolveGradeP, resolveRaceGrade } from "./live-race.mjs?v=20270102-1";
+import { allocateBoatStakes, buildBoatFormations, computeSyntheticOdds, evaluateBoatResultEv, extractRaceAutoOdds, fetchBoatOddsFeed, formatBoatCopyMemo, formatBoatStakeMemo, isOlderFeed, isProvisionalOdds, oddsScheduleInfo, rankTopEvTrifectas, rankValueQuinellas, trifectaReturns } from "./live-odds.mjs?v=20270102-1";
 
 const dataGeneration = document.querySelector('meta[name="boat-data-generation"]')?.content;
 const activeRosterMeta = document.querySelector('meta[name="boat-active-roster"]')?.content || "";
@@ -62,6 +62,7 @@ let EVALUATION = null;
 let EVAL_HISTORY = null;
 let BOAT_FEATURES = null;
 let REFINEMENT = null; // numbers of refine.mjs that fit MODEL, or null: the forecast model alone
+let ROUGH_WATER = null; // live rough-water adjustment (rough_water.json) when matching MODEL and REFINEMENT
 let LONG_FORECAST = null; // all of long_forecast.json, only where the venue files do not bring it
 let FORM_STATE = null; // all of form_state.json with the full roster. Before that every venue file brings its part
 let TODAY = null;
@@ -1052,6 +1053,12 @@ function siteTimes() {
   return times?.length === 6 && times.every(row => row?.length === 3 && row.every(Number.isFinite)) ? times : null;
 }
 
+function activeRaceConditions() {
+  const meta = activeAutoOdds()?.meta;
+  const distance = meta?.distance ?? ACTIVE_RACE?.race?.distance ?? null;
+  return { stabilizer: Boolean(meta?.stabilizer), shortened: distance != null && distance < 1800, distance };
+}
+
 // Chance, payout and EV of each 3連単 with odds, for the forecast on display.
 function boatReturns(sim = lastBoatSim) {
   if (!sim?.race?.trifecta) return new Map();
@@ -1089,9 +1096,12 @@ function resumeBoatOdds() {
   if (ACTIVE_RACE.date === getJstDate() && state !== "upcoming" && state !== "captured") refreshBoatOdds();
 }
 
-// Redraw what depends on the odds, or all of it when the venue's own times changed.
+// Redraw what depends on the odds, or all of it when the venue's own times or race conditions changed.
 function showBoatOdds() {
-  const newTimes = String(siteTimes()) !== String(lastBoatSim.site);
+  const cond = activeRaceConditions();
+  const newCond = cond.stabilizer !== Boolean(lastBoatSim.stabilizer) || cond.shortened !== Boolean(lastBoatSim.shortened);
+  if (newCond) renderRaceSummary();
+  const newTimes = String(siteTimes()) !== String(lastBoatSim.site) || newCond;
   // Rebuilding would remove the field being typed in. focusout redraws it.
   boatGridStale = Boolean(document.activeElement?.matches(`#race-trifecta-grid input${newTimes ? ", #race-table-wrap input" : ""}`));
   if (boatGridStale) {
@@ -1927,7 +1937,8 @@ function renderRaceSimulation() {
   // The long-run forecast expects its own entry, so it stays out of a race whose courses were changed by hand.
   const long = form && !appState.raceSlots.some(s => s.manualCourse)
     ? longLogs(LONG_FORECAST ?? venues.get(stadium.jcd)?.long, REFINEMENT, resultsUntil(), stadium.jcd, raceDay, activeR?.rno, racers.map(r => r.reg)) : null;
-  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form, long) : predictRace(MODEL, boats, contexts);
+  const roughOn = Boolean(form && previewEnabled && roughWaterActive(ROUGH_WATER, REFINEMENT, MODEL, long, slots, contexts));
+  const predict = boats => form ? refinedRace(MODEL, REFINEMENT, boats, contexts, form, long, ROUGH_WATER) : predictRace(MODEL, boats, contexts);
   const withoutExhibition = slots.map(s => [s[0], s[1], s[2], null, ...s.slice(4, 11), null, ...s.slice(12)]);
   const fallback = useExhibition => {
     const raw = slots.map(([, course, motor, time], i) => {
@@ -2095,7 +2106,8 @@ function renderRaceSimulation() {
           : ACTIVE_RACE
             ? `${modePrefix}出走表モード（公式番組表のみ）`
             : `${modePrefix}出走表モード（手入力）`;
-  lastBoatSim = { race, site, refundSet, previewMissSet, isRefundCode, coverageMode, modeLabel: mode, conditional: conditionalStarters };
+  const raceCond = activeRaceConditions();
+  lastBoatSim = { race, site, stabilizer: raceCond.stabilizer, shortened: raceCond.shortened, refundSet, previewMissSet, isRefundCode, coverageMode, modeLabel: mode, conditional: conditionalStarters };
   const summary = document.getElementById("race-forecast-summary");
   const missingHistory = racers.flatMap((r, i) => r.reg && !racerById.has(r.reg) ? [i + 1] : []);
   const ranked = race.probabilities.map(([p], i) => ({ p, i })).sort((a, b) => b.p - a.p);
@@ -2123,6 +2135,8 @@ function renderRaceSimulation() {
   };
   const modeAlerts = MODEL?.risk_alerts?.[fraction > 0 ? "live" : "pre"] ?? [];
   const uncertainty = modeAlerts.map(key => detectedConditions[key]).filter(Boolean);
+  if (raceCond.stabilizer) uncertainty.push("安定板使用");
+  if (raceCond.shortened) uncertainty.push(`${raceCond.distance}m短縮`);
   const evidence = [];
   if (currentRatings) {
     const row = currentRatings[lead.i];
@@ -2143,7 +2157,7 @@ function renderRaceSimulation() {
       <span class="meta-chip">15点すべて外れる確率 <strong>${percent(1 - mass)}</strong></span>
       ${missingHistory.length ? `<span class="meta-chip">選手履歴なし <strong>${missingHistory.join("・")}号艇</strong>（参考値）</span>` : ""}
     </div>
-    <p class="section-sub">${times.length > 0 && times.length < 3 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>
+    <p class="section-sub">${times.length > 0 && times.length < 3 ? "展示モデルは3艇以上で反映 ／ " : ""}${escapeHTML(coverageMode)}${roughOn ? " ／ 荒天水面補正反映" : ""}${activeR?.result ? " ／ 確定後の再計算" : ""}${refundSet.size ? " ／ 返還あり・参考値" : ""}。確率上位15点、表示フィルター適用前。</p>
     ${withSite ? `<p class="section-sub">場の独自展示（一周・まわり足・直線）を足した試験中の予想です。12月の1,508レースでは、確率の精度は少し良くなり、的中率は変わりませんでした。</p>` : ""}`;
   summary.hidden = false;
   renderBoatTicketGrids(lastBoatSim, { exacta: true });
@@ -2244,6 +2258,13 @@ function renderRaceTactics(stadium, racers, slots, effCourses, windVal, waveVal,
     const rel = pv?.windRelation ? `・${pv.windRelation}` : "";
     const windHint = pv?.windRelation === "向かい風" ? "捲り警戒" : (pv?.windRelation === "追い風" ? "差し・流れ注意" : "波乱注意");
     alerts.push(`<span class="alert-pill is-danger">強風/高波（風${windVal ?? "-"}m${rel}・波${waveVal ?? "-"}cm：${windHint}）</span>`);
+  }
+
+  // Stabilizer & shortened-lap alerts
+  const raceCond = activeRaceConditions();
+  if (raceCond.stabilizer || raceCond.shortened) {
+    const condTags = [raceCond.stabilizer ? "安定板使用" : "", raceCond.shortened ? `2周短縮(${raceCond.distance}m)` : ""].filter(Boolean).join("・");
+    alerts.push(`<span class="alert-pill is-danger">${condTags}（展示差のブレ拡大・荒れ水面注意）</span>`);
   }
 
   // Tide alert for tidal stadiums
@@ -2487,6 +2508,9 @@ function renderRaceSummary() {
   if (race.deadline) chips.push(`<span class="badge-soft num">締切 ${escapeHTML(race.deadline)} JST</span>`);
   if (race.finished) chips.push(`<span class="badge-soft">終了済</span>`);
   if (race.scratchedRace) chips.push(`<span class="alert-pill is-danger">欠場あり（${(race.missingFrames || []).join("・")}枠）</span>`);
+  const cond = activeRaceConditions();
+  if (cond.stabilizer) chips.push('<span class="alert-pill is-danger" title="荒天・高波対応のため全艇に安定板を装着（展示タイム差のブレ拡大に注意）">安定板使用</span>');
+  if (cond.shortened) chips.push(`<span class="alert-pill is-warn" title="2周短縮レース（${cond.distance}m）">${cond.distance}m短縮</span>`);
   if (pv?.weather) chips.push(`<span class="badge-soft">${escapeHTML(pv.weather)}</span>`);
   if (pv?.windSpeed != null) {
     const rel = pv.windRelation && pv.windRelation !== pv.windDir ? `・${escapeHTML(pv.windRelation)}` : "";
@@ -4618,9 +4642,10 @@ async function init() {
       const latest = DATA.meta.model_as_of;
       const expectedFeatAsOf = DATA.meta.features_as_of ?? latest;
       const featureAsset = partialRoster ? "racer_features_active" : "racer_features";
-      let [model, params, state, long, features] = await Promise.all([
+      let [model, params, rough, state, long, features] = await Promise.all([
         optional("model_params"),
         optional("refine_params"),
+        optional("rough_water"),
         partialRoster ? null : optional("form_state"),
         partialRoster ? null : optional("long_forecast"),
         optional(featureAsset).then(f => {
@@ -4646,6 +4671,7 @@ async function init() {
         }
         MODEL = model;
         REFINEMENT = usableRefinement(params, model) ? params : null;
+        ROUGH_WATER = REFINEMENT && usableRoughWater(rough, REFINEMENT, model) ? rough : null;
         if (!partialRoster) FORM_STATE ??= state ?? {};
         if (!partialRoster) LONG_FORECAST ??= long;
         showBoardModel();
@@ -4662,6 +4688,7 @@ async function init() {
         featureBundleFailed = true;
         MODEL = null;
         REFINEMENT = null;
+        ROUGH_WATER = null;
         BOAT_FEATURES = null;
         showDataWarning("特徴量またはモデルデータの取得に失敗したため、不完全な状態での予測を停止しています。ページを再読み込みしてください。");
         document.getElementById("eval-footnote").textContent = "検証結果の更新を確認中です。ページを再読み込みしてください。";

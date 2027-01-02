@@ -38,6 +38,8 @@ def _sample_odds_html(
     updated="8:32",
     scratched_frame=None,
     closed=False,
+    stabilizer=False,
+    distance=1800,
 ):
     head = (
         '<thead><tr><th>レース</th>'
@@ -81,7 +83,10 @@ def _sample_odds_html(
         if closed
         else f'<p class="tab4_refreshText"> オッズ更新時間 {updated} </p>'
     )
-    return f"<html><body>{upd_tag}<table>{dl_bar}</table><table>{head}<tbody class=\"is-p3-0\">{''.join(rows_html)}</tbody></table></body></html>"
+    dist_html = f"<span>{distance}m</span>" if distance != 1800 else f"{distance}m"
+    hdr_tag = f'<h3 class="title16_titleDetail__add2020">予選 {dist_html}</h3>'
+    stab_tag = '<span class="label2 is-type1">安定板使用</span>' if stabilizer else ""
+    return f"<html><body>{hdr_tag}{stab_tag}{upd_tag}<table>{dl_bar}</table><table>{head}<tbody class=\"is-p3-0\">{''.join(rows_html)}</tbody></table></body></html>"
 
 
 class BoatLiveOddsTest(unittest.TestCase):
@@ -93,6 +98,8 @@ class BoatLiveOddsTest(unittest.TestCase):
         self.assertEqual(parsed["odds_updated"], "08:32")
         self.assertFalse(parsed["closed"])
         self.assertEqual(parsed["scratched"], [])
+        self.assertFalse(parsed["stabilizer"])
+        self.assertEqual(parsed["distance"], 1800)
         self.assertEqual(len(parsed["trifecta"]), 120)
         self.assertEqual(parsed["trifecta"][ORDERS.index((1, 2, 3))], 12.3)
         self.assertEqual(parsed["trifecta"][ORDERS.index((6, 5, 4))], 1234.5)
@@ -102,6 +109,37 @@ class BoatLiveOddsTest(unittest.TestCase):
         parsed_scr = parse_odds3t(html_scr)
         self.assertEqual(parsed_scr["scratched"], [4])
         self.assertEqual(sum(v is not None for v in parsed_scr["trifecta"]), 60)
+
+    def test_parse_and_capture_stabilizer_and_shortened_distance(self):
+        parsed_stab = parse_odds3t(_sample_odds_html(stabilizer=True, distance=1800))
+        self.assertTrue(parsed_stab["stabilizer"])
+        self.assertEqual(parsed_stab["distance"], 1800)
+
+        parsed_short = parse_odds3t(_sample_odds_html(stabilizer=True, distance=1200))
+        self.assertTrue(parsed_short["stabilizer"])
+        self.assertEqual(parsed_short["distance"], 1200)
+
+        day = "2027-01-02"
+        names = ["岩崎正哉", "淺香文武", "浅見宗孝", "黄金井力", "田頭虎親", "廣瀬真也"]
+        program = {"date": day, "venues": {"24": [
+            [1, "08:35", "予選", [[i, 4000 + i, n] for i, n in enumerate(names, 1)]],
+            [2, "08:35", "予選", [[i, 4000 + i, n] for i, n in enumerate(names, 1)]],
+        ]}}
+        cards = build_race_cards(program, day)
+        feed = {"date": day, "updated_at": None, "target_lead_sec": 240, "races": {}}
+        t_capture = datetime.fromisoformat(f"{day}T08:31:05+09:00")
+        def fetch(url):
+            if "odds2tf" in url:
+                return None
+            if "rno=2&" in url:
+                return _sample_odds_html(deadline="08:35", updated="8:31", stabilizer=True, distance=1200)
+            return _sample_odds_html(deadline="08:35", updated="8:31", stabilizer=False, distance=1800)
+        count = capture_due_races(day, cards, feed, now_fn=lambda: t_capture, fetcher=fetch, pause=0)
+        self.assertEqual(count, 2)
+        self.assertNotIn("stabilizer", feed["races"]["24-1"])
+        self.assertNotIn("distance", feed["races"]["24-1"])
+        self.assertTrue(feed["races"]["24-2"]["stabilizer"])
+        self.assertEqual(feed["races"]["24-2"]["distance"], 1200)
 
     def test_names_match_allows_bcard_4char_truncation_and_rejects_mismatch(self):
         boats = [

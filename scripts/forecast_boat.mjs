@@ -7,8 +7,12 @@ import { formRows, longLogs, refinedRace, usableRefinement } from "../boatrace/r
 
 const { day, races, entries: venueEntries, long } = JSON.parse(fs.readFileSync(0, "utf8"));
 const read = name => JSON.parse(fs.readFileSync(new URL(`../boatrace/data/${name}.json`, import.meta.url)));
+const readOptional = name => {
+  try { return read(name); } catch { return null; }
+};
 const model = read("model_params");
 const params = read("refine_params");
+const rough = readOptional("rough_water");
 const state = read("form_state");
 const data = read("boatrace_data");
 const features = read("racer_features");
@@ -50,7 +54,7 @@ function forecast({ venue, number, entries, grade, clock, preview }) {
   const form = usable && formRows(state, features.as_of, venue, day, entries.map(e => [e[1], e[4], e[6]]), venueEntries[venue]);
   const logs = usable && longLogs(long, params, features.as_of, venue, day, number, entries.map(e => e[1]));
   const row = race => race.trifecta.toSorted(([a], [b]) => a.localeCompare(b)).map(([, p]) => p);
-  return { plain: row(plain), refined: form ? row(refinedRace(model, params, slots, contexts, form, logs)) : null, mixed: Boolean(form && logs) };
+  return { plain: row(plain), refined: form ? row(refinedRace(model, params, slots, contexts, form, logs, rough)) : null, mixed: Boolean(form && logs) };
 }
 
 process.stdout.write(JSON.stringify(races.map(forecast)));

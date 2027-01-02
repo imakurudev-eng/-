@@ -245,6 +245,83 @@ class RefineTest(unittest.TestCase):
                               'process.stdout.write(JSON.stringify(input.map(x => Boolean(usableRefinement(...x)))));', cases),
                          [True] + [False] * 6)
 
+    def test_rough_water_schema_gating_physics_and_browser_parity(self):
+        rough = json.loads((DATA / "rough_water.json").read_bytes())
+        self.assertTrue(boat_refine.usable_rough_water(rough, self.params, self.model))
+        self.assertEqual(rough["check"]["months_improved"], [10, 10])
+        self.assertLess(rough["check"]["all_ci95"][1], 0)
+        self.assertLess(rough["check"]["rough_ci95"][1], 0)
+
+        # Gating rejects mismatched version, model, long_model, curve, features
+        gate_cases = [
+            [rough, self.params, self.model],
+            [{**rough, "version": 2}, self.params, self.model],
+            [{**rough, "base_version": 7}, self.params, self.model],
+            [{**rough, "long_model": "other"}, self.params, self.model],
+            [{**rough, "curve": "linear"}, self.params, self.model],
+            [{**rough, "features": rough["features"][1:]}, self.params, self.model],
+            [None, self.params, self.model],
+        ]
+        self.assertEqual(node('import { usableRoughWater } from "./boatrace/refine.mjs"; '
+                              'process.stdout.write(JSON.stringify(input.map(x => usableRoughWater(...x))));', gate_cases),
+                         [True] + [False] * 6)
+
+        # Parity across calm, windy, headwind, tailwind, high-wave, extreme gusts, missing weather, partial exh, and no-long
+        rng = np.random.default_rng(17)
+        weathers = [
+            (None, None, None), (2.0, 4, 1.0), (3.0, 13, 3.0),  # calm / missing -> exact identity
+            (4.0, 17, 2.0), (6.0, 5, 4.0), (7.0, 13, 6.0), (9.0, 4, 8.0), (15.0, 12, 20.0), (2.0, 17, 7.0),
+        ]
+        races = []
+        for idx in range(36):
+            times = (0, 2, 4, 6)[idx % 4]
+            wind, wdir, wave = weathers[idx % len(weathers)]
+            courses = rng.permutation(6) + 1
+            meta = [0, wind, wdir, wave, 18.0, 0, 0, 0, 1, 0, 0]
+            slots, contexts = [], []
+            for i in range(6):
+                ext = [0, 0, 0.15, 45.0, 40.0, 45.0, 35.0, 52.0, 35, 0.33]
+                seen = [int(courses[i]) if idx % 3 == 0 else None, 0.12, 0.0, 0, 0, 0]
+                slots.append([i + 1, i + 1, 38.0, round(6.70 + 0.04 * i, 2) if i < times else None,
+                              35.0, 5.8, 40.0, 5.5, 38.0, "123", ext, seen if times else None])
+                contexts.append([[[[0, 0, 0, 0, .17]] * 3, 5.8, 0], [100, 20, 35, 50], [30, 5, 10, 15], [0, 0, 0], 0, False,
+                                 "general", 3, 3, [*DEFAULT_RECENT[:3], 0.16, *DEFAULT_RECENT[4:]], DEFAULT_TACTICAL, [0] * 4, meta])
+            form = rng.normal(0, .2, (6, len(boat_form.ITEMS))).round(4).tolist()
+            long = rng.integers(250, 1200, 120).tolist() if idx % 5 != 0 else None
+            races.append([slots, contexts, form, long])
+
+        with_rough = boat_refine.forecast(self.model, self.params, races, rough=rough)
+        without_rough = boat_refine.forecast(self.model, self.params, races, rough=None)
+        self.assertLess(np.abs(with_rough.sum(1) - 1).max(), 1e-12)
+        for idx, (slots, contexts, _, long) in enumerate(races):
+            wind, _, wave = contexts[0][12][1:4]
+            active = long is not None and sum(s[3] is not None for s in slots) >= 3 and ((wind or 0) > 3 or (wave or 0) > 3)
+            if not active:
+                np.testing.assert_array_equal(with_rough[idx], without_rough[idx])
+            else:
+                self.assertGreater(np.abs(with_rough[idx] - without_rough[idx]).max(), 1e-5)
+
+        actual = node('import { refinedRace, roughWaterActive } from "./boatrace/refine.mjs"; '
+                      'process.stdout.write(JSON.stringify(input.races.map(race => { '
+                      'const r = refinedRace(input.model, input.params, ...race, input.rough); '
+                      'const on = roughWaterActive(input.rough, input.params, input.model, race[3], race[0], race[1]); '
+                      'return [r.trifecta.toSorted(([a], [b]) => a.localeCompare(b)).map(([, p]) => p), r.probabilities, on]; })));',
+                      {"races": races, "model": self.model, "params": self.params, "rough": rough})
+        for idx, ((tickets, marginals, js_on), wanted) in enumerate(zip(actual, with_rough, strict=True)):
+            self.assertLess(np.abs(np.array(tickets) - wanted).max(), 1e-9)
+            self.assertLess(np.abs(np.array(marginals) - rank.marginal(wanted[None])[0]).max(), 1e-9)
+            wind, _, wave = races[idx][1][0][12][1:4]
+            py_on = races[idx][3] is not None and sum(s[3] is not None for s in races[idx][0]) >= 3 and ((wind or 0) > 3 or (wave or 0) > 3)
+            self.assertEqual(js_on, py_on)
+
+        # Physics monotonicity: tailwind boosts 2C win prob vs headwind; strong wind reduces 1C win prob
+        base_tickets = np.full((3, 120), 1.0 / 120.0)
+        lanes = np.tile(np.arange(6), (3, 1))
+        metas = np.array([[2.0, 17.0, 1.0], [7.0, 5.0, 5.0], [7.0, 13.0, 5.0]])  # calm, tailwind 7m, headwind 7m
+        adj = rank.marginal(boat_refine.rough_water(rough, base_tickets, lanes, metas))
+        self.assertLess(adj[1, 0, 0], adj[0, 0, 0])  # strong wind lowers 1C win prob
+        self.assertGreater(adj[1, 1, 0], adj[2, 1, 0])  # tailwind raises 2C win prob vs headwind
+
 
 if __name__ == "__main__":
     unittest.main()

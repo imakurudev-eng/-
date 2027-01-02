@@ -649,6 +649,81 @@ class Checks:
         assert "展示モデルは3艇以上で反映" in page.locator("#race-forecast-summary").text_content(), "2-boat notice missing"
         return page, errors
 
+    def boat_stabilizer_and_shortened_alerts_render(self):
+        """Stabilizer and shortened-distance markers from odds/OpenAPI must appear without overflow."""
+        page, remote, errors, raw = self.boat()
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        assert "安定板使用" not in page.locator("#today-race-summary").text_content()
+        feed = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")
+        feed["races"]["02-10"].update(stabilizer=True, distance=1200)
+        remote.pinned["odds.json"] = feed
+        page.clock.run_for(FIRST_CHECK)
+        until(page, lambda: "安定板使用" in page.locator("#today-race-summary").text_content(), "stabilizer chip missing", 4)
+        assert "1200m短縮" in page.locator("#today-race-summary").text_content()
+        assert "安定板使用" in page.locator("#race-forecast-summary").text_content()
+        assert "2周短縮(1200m)" in page.locator("#race-tactics-panel").text_content()
+        assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        return page, errors
+
+    def boat_rough_water_adjusts_live_forecast(self):
+        """Rough-water correction loads from rough_water.json, activates only on live wind>3/wave>3 with long, and stays inert when calm."""
+        page, _, errors, raw = self.boat()
+        loaded = []
+        page.on("request", lambda r: loaded.append(r.url))
+        # Inject a matching long-run forecast and form_state date for 2026-12-20 venue 02 race 10.
+        race10 = raw["programs"]["stadiums"]["2"]["races"]["10"]
+        ids = [race10["racers"][str(f)]["number"] for f in range(1, 7)]
+        rp = json.loads((self.site / "boatrace/data/refine_params.json").read_bytes())
+        meta = json.loads((self.site / "boatrace/data/boatrace_data.json").read_bytes())["meta"]
+        as_of = meta.get("features_as_of") or meta["model_as_of"]
+        logs = [350 + (17 * k) % 700 for k in range(120)]
+        # Make sure venue 02 shard carries matching form/long for 2026-12-20 so refinedRace uses long+rough!
+        def patch_venue(route):
+            resp = route.fetch()
+            body = json.loads(resp.text())
+            body["as_of"] = as_of
+            body["form"] = {"version": 1, "as_of": as_of, "racers": {}, "motors": {}, "hulls": {}, "meets": {}}
+            body["long"] = {"version": 1, "model": rp["long"]["model"], "date": "2026-12-20", "as_of": as_of,
+                            "venues": {"02": {"10": {"ids": ids, "logs": logs}}}}
+            route.fulfill(response=resp, body=json.dumps(body), content_type="application/json")
+        def patch_as_of(route):
+            resp = route.fetch()
+            body = json.loads(resp.text())
+            if "meta" in body:
+                body["meta"]["features_as_of"] = as_of
+                body["meta"]["form_as_of"] = as_of
+            if "as_of" in body:
+                body["as_of"] = as_of
+            route.fulfill(response=resp, body=json.dumps(body), content_type="application/json")
+        as_of = "2026-12-19"
+        for pat in ("**/boatrace_active.json*", "**/boatrace_data.json*", "**/racer_features_active.json*", "**/racer_features.json*", "**/form_state.json*"):
+            page.route(pat, patch_as_of)
+        page.route("**/data/venues/02-*.json*", patch_venue)
+        page.goto(self.url + "boatrace/#compare")
+        self.pick_boat(page)
+        assert any("rough_water.json" in u for u in loaded), "rough_water.json was not fetched"
+        summary = page.locator("#race-forecast-summary")
+        assert "荒天水面補正反映" not in summary.text_content(), "rough-water active on calm race"
+        page.evaluate("document.getElementById('race-editor').open = true")
+        page.fill("#race-wind-speed", "2")
+        page.fill("#race-wave-height", "1")
+        page.clock.run_for(300)
+        calm_c1 = page.evaluate("harness.sim().race.probabilities[0][0]")
+        assert "荒天水面補正反映" not in summary.text_content()
+        page.fill("#race-wind-speed", "8")
+        page.fill("#race-wave-height", "7")
+        page.clock.run_for(300)
+        rough_c1 = page.evaluate("harness.sim().race.probabilities[0][0]")
+        assert "荒天水面補正反映" in summary.text_content(), "rough-water note did not appear on wind=8m/wave=7cm"
+        assert rough_c1 < calm_c1 - 0.01, f"rough water did not reduce 1C win prob: {calm_c1:.4f} -> {rough_c1:.4f}"
+        page.fill("#race-wind-speed", "2")
+        page.fill("#race-wave-height", "1")
+        page.clock.run_for(300)
+        assert "荒天水面補正反映" not in summary.text_content()
+        assert abs(page.evaluate("harness.sim().race.probabilities[0][0]") - calm_c1) < 1e-9
+        return page, errors
+
     def boat_older_feed_is_ignored(self):
         page, remote, errors, raw = self.boat()
         remote.pinned["odds.json"] = self.boat_odds(raw, 10, "2026-12-20T14:50:10+09:00")

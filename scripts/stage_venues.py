@@ -8,8 +8,8 @@ from pathlib import Path
 
 
 SOURCE_NAMES = ("local_affinity.json", "local_course_counts.json")
-BUNDLE_NAMES = ("boatrace_data.json", "racer_features.json", "model_params.json", "refine_params.json", "form_state.json",
-                "long_forecast.json",
+BUNDLE_NAMES = ("boatrace_data.json", "racer_features.json", "model_params.json", "refine_params.json", "rough_water.json",
+                "form_state.json", "long_forecast.json",
                 "model_eval.json", "eval_history.json")
 RATING_STATE = ("ratings", "motors", "motor_last_days")  # of racer_features.json, read by the page from model v7 on
 
